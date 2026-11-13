@@ -165,7 +165,7 @@ class Planning:
         report('ik_solver_ready '+str(self.ik.solver_preparation))
         nav=__import__('yaml').safe_load(Path(cfg['paths']['navigation']).read_text())
         self.feedback_ttl=self.grasp['robot']['motion']['motion_feedback']['max_feedback_age_s']
-        self.nav_ttl=nav['bridge']['sensor_timeout_s']
+        self.nav_ttl=nav['bridge'].get('tf_timeout_s',nav['bridge']['sensor_timeout_s'])
         self.eye=EyeInHand(cfg['paths']['hand_eye'],self.fk,cfg['frames']['vehicle_to_mount'],self.feedback_ttl,fixed_joint(cfg['paths']['arm_description'],'arm_mount_to_base_link'),self.frames,compensation=self.grasp.get('calibration',{}).get('hand_eye_compensation_m',{}))
         self.eye.odom_max_age_ns=int(self.nav_ttl*1e9)
         report('collision_geometry')
@@ -470,7 +470,7 @@ class Planning:
             velocity[0]=min(velocity[0],self.cfg['search']['speed_rad_s'])
         if object_motion:
             duration=self.grasp['robot']['ready_pose']['duration']
-        minimum=float(self.grasp['robot'].get('motion',{}).get('minimum_duration_s',4.5))
+        minimum=float(self.grasp['robot'].get('motion',{}).get('minimum_duration_s',3.5))
         if not np.isfinite(minimum) or minimum<=0:
             raise ValueError('INVALID_MINIMUM_MOTION_DURATION')
         duration=max(minimum,float(duration))
@@ -1012,7 +1012,7 @@ class Planning:
         selection_status='INTERRUPTED_OR_ERROR'
         try:
             with planning_stage(self.compute_metrics,'selection_including_collision',trace,request,progress=progress):
-                candidate=_select_executable_grasp(self.ik,GeometryOnly(),GraspGroup(result['grasps']),cam_to_arm,g['pregrasp_offset_m'],g.get('retreat_offset_m',g['pregrasp_offset_m']),g['insertion_depth_m'],robot['max_grasp_depth_m'],g['min_base_z_m'],g['min_jaw_z_m'],'rars01',True,False,np.array([g['position_compensation_base_m'][axis] for axis in 'xyz']),g['ik_candidate_limit'],g['cartesian_ik'],g['candidate_selection'],max_grasp_width_m=robot['max_grasp_width_m'],target_shape_camera=shape,target_center_base=center,ranking_robot=self.grasp['robot'],retreat_speed_scale=.25 if self.cfg.get('operator_trial') else 1.,path_validator=validate,rejection_diagnostics=rejections,local_height_filters_enabled=self.cfg.get('local_height_filters_enabled',True),cancel_check=self.collision.check_deadline,selection_metrics=self.compute_metrics['candidate_validation'],candidate_diagnostics=audit,verbose=not self.cfg['execution'].get('short_journal_enabled',False))
+                candidate=_select_executable_grasp(self.ik,GeometryOnly(),GraspGroup(result['grasps']),cam_to_arm,g['pregrasp_offset_m'],g.get('retreat_offset_m',g['pregrasp_offset_m']),g['insertion_depth_m'],robot['max_grasp_depth_m'],g['min_base_z_m'],g['min_jaw_z_m'],'rars01',True,False,np.array([g['position_compensation_base_m'][axis] for axis in 'xyz']),g['ik_candidate_limit'],g['cartesian_ik'],g['candidate_selection'],max_grasp_width_m=robot['max_grasp_width_m'],target_shape_camera=shape,target_center_base=center,ranking_robot=self.grasp['robot'],retreat_speed_scale=1.,path_validator=validate,rejection_diagnostics=rejections,local_height_filters_enabled=self.cfg.get('local_height_filters_enabled',True),cancel_check=self.collision.check_deadline,selection_metrics=self.compute_metrics['candidate_validation'],candidate_diagnostics=audit,verbose=not self.cfg['execution'].get('short_journal_enabled',False))
             # Exhaust the normal cost-ordered candidates before any tree search.
             rrt_cfg=self.cfg['compute'].get('rrt_connect',{})
             if candidate is None and rrt_cfg.get('enabled',False) and blocked_paths:

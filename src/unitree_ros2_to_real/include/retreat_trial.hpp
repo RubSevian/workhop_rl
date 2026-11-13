@@ -23,16 +23,4 @@ class RetreatTrialApproval {
  const std::string& ticket()const{return ticket_;}
  private:std::string ticket_;bool approved_=false,consumed_=false;
 };
-// Same geometric polyline, including every original sample. Four interpolated
-// command intervals per original interval: 25% of original sampled velocity.
-inline std::vector<std::array<float,7>> SlowRetreat(const std::vector<std::array<float,7>>& points,size_t cap){
- if(cap<2||points.size()<2||points.size()-1>(cap-1)/4)throw std::invalid_argument("slow RETREAT exceeds existing duration/sample cap");
- std::vector<std::array<float,7>> out;out.reserve((points.size()-1)*4+1);out.push_back(points.front());
- for(size_t i=1;i<points.size();++i)for(int k=1;k<=4;++k){
-  std::array<float,7> q;for(size_t j=0;j<7;++j){
-   if(!std::isfinite(points[i-1][j])||!std::isfinite(points[i][j]))throw std::invalid_argument("nonfinite RETREAT");
-   q[j]=k==4?points[i][j]:float(double(points[i-1][j])+(double(points[i][j])-points[i-1][j])*k/4.);
-  }out.push_back(q);
- }return out;
-}
 }

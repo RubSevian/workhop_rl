@@ -60,6 +60,7 @@ class Mission:
         self.last_now = 0.
         self.last_compute_metrics = {}
         self.stale_input_diagnostic=None
+        self.invalid_input_diagnostic=None
         self.wait_goal_stale_since=None
         self.recovery_since=None;self.recovery_reason='';self.retry_operation=None;self.recovery_retry_active=False
         self.retry_at=0.;self.observation_retries=0
@@ -189,6 +190,29 @@ class Mission:
             grasp_plan=self.grasp_plan, object_anchor=self.object_anchor,q_search=self.q_search,
             full_attempt=self.full_attempt,grasp_attempt=self.grasp_attempt,reverse_segment=copy_trajectory(self.attempt_segments[-1]) if operation in ('reverse_search','retry_open') and self.attempt_segments else None,
             scan_index=self.scan_index,view_retreat=self.view_retreat_attempted if operation=='refine' else False)))
+
+    def compute_dispatched(self, request, now):
+        from .compute_admission import acceptance_timeout
+        if self.pending and self.pending['kind']=='compute' and self.pending['id']==request['id']:
+            self.pending.update(sent_ns=request['observed_ns'],
+                acceptance_deadline=now+acceptance_timeout(self.cfg),accepted=False)
+
+    def compute_receipt(self, ack, now):
+        from .compute_admission import matches
+        if not matches(ack,self.pending,self.session,self.nav_session,self.owner_session,self.revision):return False
+        p=self.pending
+        if (type(p.get('sent_ns')) is not int or p['sent_ns']<=0
+                or ack.get('request_stamp_ns')!=p.get('sent_ns') or type(ack.get('observed_ns')) is not int
+                or not p.get('sent_ns',0)<=ack['observed_ns']<=int(now*1e9)
+                or type(ack.get('accepted')) is not bool):return False
+        if p.get('accepted'):return False
+        if now>p.get('acceptance_deadline',now):
+            self.cancel(now,'COMPUTE_ACCEPTANCE_TIMEOUT:'+p['operation'],True)
+        elif ack['accepted']:
+            p.update(accepted=True,accepted_ns=ack['observed_ns'])
+        else:
+            self.cancel(now,'COMPUTE_REJECTED:'+str(ack.get('reason','UNKNOWN')),True)
+        return True
 
     def failed_grasp_attempt(self, reason, now):
         self.last_grasp_error=reason
@@ -522,6 +546,10 @@ class Mission:
             diagnostic.update(reason='INVALID_COMPUTE_TIMESTAMP',action='BLOCK')
             self.cancel(now,'INVALID_COMPUTE_TIMESTAMP',True)
             return False
+        if not p.get('accepted') and now>p.get('acceptance_deadline',float('inf')):
+            diagnostic.update(reason='COMPUTE_ACCEPTANCE_TIMEOUT',action='BLOCK')
+            self.cancel(now,'COMPUTE_ACCEPTANCE_TIMEOUT:'+p['operation'],True)
+            return False
         # A fresh result cannot renew an already expired mission/phase by
         # transitioning before the next timer tick checks its old deadline.
         mission_timeout=self.cfg['execution']['mission_timeout_s']
@@ -659,6 +687,11 @@ class Mission:
             return self.return_navigation.step(self, now, ros_now_ns)
         if self.state in TERMINAL:
             return self.drain()
+        if (self.pending and self.pending.get('kind')=='compute'
+                and not self.pending.get('accepted')
+                and now>self.pending.get('acceptance_deadline',float('inf'))):
+            self.cancel(now,'COMPUTE_ACCEPTANCE_TIMEOUT:'+self.pending['operation'],True)
+            return self.drain()
         r3, nav, owner = (self.inputs.get(n, {}) for n in ('r3','nav','owner'))
         active = (r3.get('operation_profile') == 'full_mission' and r3.get('state') == 'ACTIVE'
                   and r3.get('phase') in ('RL_ZERO','RL_ACTIVE') and r3.get('capabilities', {}).get('arm_motion') is True
@@ -710,6 +743,11 @@ class Mission:
               or r3.get('navigation_session_id') != self.nav_session):
             self.cancel(now, 'SESSION_CHANGED')
         elif not nav.get('navigation_ready') or not owner.get('feedback_ready') or not owner.get('target_valid'):
+            self.invalid_input_diagnostic=dict(observed_ns=int(now*1e9),state_before=self.state,
+                navigation_ready=nav.get('navigation_ready'),tf_error=nav.get('tf_error'),
+                tf_pair=copy.deepcopy(nav.get('tf_pair')),health_ages=copy.deepcopy(nav.get('health_ages')),
+                nav_block_reason=nav.get('block_reason'),feedback_ready=owner.get('feedback_ready'),
+                target_valid=owner.get('target_valid'),pending=copy.deepcopy(self.pending))
             self.cancel(now, 'TF_ODOM_ARM_OR_PERCEPTION_INVALID', True)
         elif self.state!='WAIT_GOAL' and (self.cfg['execution']['mission_timeout_s'] is not None and now-self.started > self.cfg['execution']['mission_timeout_s']):
             self.cancel(now, 'MISSION_TIMEOUT', True)
@@ -852,9 +890,10 @@ class Mission:
         # Keep the full approved trajectory in self.pending and its command;
         # LegPlanTrace records it once. Never resend thousands of points here.
         pending=None if self.pending is None else {
-            key:self.pending[key] for key in ('id','operation','kind','at') if key in self.pending}
+            key:self.pending[key] for key in ('id','operation','kind','at','accepted','accepted_ns','acceptance_deadline') if key in self.pending}
         return dict(automatic_retreat=bool(self.cfg['execution'].get('automatic_retreat',False)),operator_trial=bool(self.cfg.get('operator_trial')),retreat_operator_approval_required=self.state=='WAIT_RETREAT_APPROVAL',availability=self.availability,input_rejections=self.input_rejections,wait_goal_stale_since=self.wait_goal_stale_since,stale_input_diagnostic=self.stale_input_diagnostic,observation_recovery=dict(reason=self.recovery_reason,since=self.recovery_since,retry_operation=self.retry_operation,retry_active=self.recovery_retry_active,retries=self.observation_retries),test_mode='ready_observe' if self.ready_observe else 'full',last_observation=self.last_observation,last_compute_metrics=self.last_compute_metrics,grasp_verification='torque_width',grasp_assessment=self.inputs.get('owner',{}).get('grasp_assessment','UNKNOWN'),object_grasped=None,observed_ns=int(now*1e9), session_id=self.session, state=self.state,
                     reason=self.reason, navigation_session_id=self.nav_session,
+                    invalid_input_diagnostic=self.invalid_input_diagnostic,
                     state_entered_ns=int(self.entered*1e9), base_motion_window=dict(self.base_motion_window),
                     return_to_start=self.return_navigation.status(),
                     full_attempt=self.full_attempt,max_full_attempts=self.max_full_attempts,

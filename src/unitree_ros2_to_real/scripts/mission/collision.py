@@ -159,7 +159,8 @@ class Collision:
                         obj.meshPath,obj.meshScale,str(getattr(coal,'__version__','')))
                     self._solid_cache[key]=(obj.geometry,solid)
                     self.cache_hits+=int(hit);self.cache_misses+=int(not hit)
-        self._clear_cache=None;self._placements_ref=None;self._placements_q=None
+        self._clear_cache=None;self._motion_clear_cache=None;self.clearance_reuse_enabled=True
+        self._placements_ref=None;self._placements_q=None
         self._pair_q_indices={}
         for i,j in self.pairs:
             indices=[]
@@ -249,25 +250,36 @@ class Collision:
         if not validated:ta,tb=rigid(ta),rigid(tb)
         for outer,to,inner,ti in ((a,ta,b,tb),(b,tb,a,ta)):
             if not type(outer).__name__.startswith('BVHModel'):continue
-            self.local_corners(outer)
-            solid=self.mesh_solid(outer)
+            solid,lo,hi=self.containment_geometry(outer)
             if not solid.closed:continue
             rotation=to[:3,:3].T@ti[:3,:3]
             translation=to[:3,:3].T@(ti[:3,3]-to[:3,3])
             if type(inner).__name__.startswith('BVHModel'):
-                points=self.mesh_solid(inner).representatives
+                points=self.containment_geometry(inner)[0].representatives
             else:
                 # Supported analytic primitives are connected and centred on origin.
                 if type(inner).__name__ not in ('Box','Sphere','Capsule','Cylinder','Cone','Ellipsoid'):
                     raise ValueError('SOLID_PRIMITIVE_UNSUPPORTED')
                 points=np.zeros((1,3))
-            lo,hi=np.asarray(outer.aabb_local.min_),np.asarray(outer.aabb_local.max_)
             points=points@rotation.T+translation
             candidates=points[np.all(points>=lo,axis=1)&np.all(points<=hi,axis=1)]
             for point in candidates:
                 self.check_deadline()
                 if solid.contains(point):return True
         return False
+
+    def containment_geometry(self,shape):
+        """Cache immutable mesh metadata, never a pose-dependent collision result."""
+        cache=getattr(self,'_containment_geometry',None)
+        if cache is None:self._containment_geometry=cache={}
+        key=int(shape.id())
+        if key not in cache:
+            self.local_corners(shape)
+            solid=self.mesh_solid(shape) # _solid_cache retains the shape's lifetime.
+            lo=np.array(shape.aabb_local.min_,copy=True);hi=np.array(shape.aabb_local.max_,copy=True)
+            lo.setflags(write=False);hi.setflags(write=False)
+            cache[key]=(solid,lo,hi)
+        return cache[key]
 
     def distance(self,a,ta,b,tb):return self.query(a,ta,b,tb)[0]
 
@@ -334,8 +346,27 @@ class Collision:
                 if self._clear_cache.get((i,j))==cache_key:
                     self.last_stats['rigid_pair_reused']=self.last_stats.get('rigid_pair_reused',0)+1
                     continue
-            def remember_clear():
+            motion_cache=(getattr(self,'_motion_clear_cache',None)
+                if self.broadphase_enabled and getattr(self,'clearance_reuse_enabled',False)
+                and getattr(self.query,'__func__',None) is Collision.query else None)
+            reference=None if motion_cache is None else motion_cache.get((i,j))
+            if reference is not None:
+                clearance,old_i,old_j=reference
+                # Rigid displacement is affine in local coordinates. The norm
+                # on a bounding box is bounded by its maximum at the corners.
+                # Thus this covers EVERY point of both shapes, not just centres.
+                movement=(np.linalg.norm(world[i]-old_i,axis=1).max()
+                          +np.linalg.norm(world[j]-old_j,axis=1).max())
+                rounding=64*np.finfo(float).eps*max(1.,float(np.max(np.abs(world[[i,j]]))),
+                                                  float(np.max(np.abs(old_i))),float(np.max(np.abs(old_j))))
+                if clearance>self.margin+self.broadphase_padding+movement+rounding:
+                    self.last_stats['clearance_pair_reused']=self.last_stats.get('clearance_pair_reused',0)+1
+                    continue
+            def remember_clear(clearance=None):
                 if cache_key is not None:self._clear_cache[(i,j)]=cache_key
+                if (motion_cache is not None and clearance is not None
+                        and np.isfinite(clearance) and clearance>self.margin+self.broadphase_padding):
+                    motion_cache[(i,j)]=(float(clearance),world[i].copy(),world[j].copy())
             a,b=self.links[i],self.links[j]
             self.last_stats['current_pair']=[a,b]
             ga,gb=self.geom.geometryObjects[i].geometry,self.geom.geometryObjects[j].geometry
@@ -363,10 +394,10 @@ class Collision:
                 # Allowed mesh contacts accept zero/positive unsigned distance;
                 # containment without a surface hit still requires rejection.
                 if zero_contact and np.isfinite(lower) and (hit or proven_clear):
-                    remember_clear();continue
+                    remember_clear(lower if proven_clear else None);continue
                 if (proven_clear and np.isfinite(lower)
                         and (direct or lower>self.margin+self.broadphase_padding)):
-                    remember_clear();continue
+                    remember_clear(lower);continue
             # Ambiguous/unproven cases retain EXACT signed distance + collide,
             # including all primitives, custom queries and failure diagnostics.
             d,hit=self.query(ga,poses[i],gb,poses[j])
@@ -380,7 +411,7 @@ class Collision:
             if reason:
                 self.failure(reason,sample,[a,b],d,self.category(a,b),hit)
                 return dict(self.last_failure)
-            remember_clear()
+            remember_clear(d if not hit and not contained else None)
         return None
 
     def failure(self,reason,sample=-1,pair=None,distance=None,category=None,collision=False):
@@ -429,6 +460,7 @@ class Collision:
                 floor=np.eye(4);floor[2,3]=float(self.floor)-.5;obstacles.append(('floor',self.fcl.Box(100,100,1),floor))
                 for box in self.boxes:obstacles.append(('environment',self.fcl.Box(*box['size_m']),xyzrpy(box)))
             self._clear_cache={}
+            self._motion_clear_cache={}
             sample=0;previous=None
             carried_shape=self.fcl.Box(*self.payload_size) if payload else None
             for start,end in zip(p[:-1],p[1:]):
@@ -483,6 +515,7 @@ class Collision:
         except (ValueError,RuntimeError,KeyError,TypeError,OverflowError) as e:return self.failure(str(e))
         finally:
             self._clear_cache=None
+            self._motion_clear_cache=None
             self.last_stats['elapsed_s']=(time.monotonic_ns()-started)/1e9
             self.last_stats['thread_cpu_s']=(time.thread_time_ns()-cpu_started)/1e9
             self.last_stats['result_reason']=self.last_reason

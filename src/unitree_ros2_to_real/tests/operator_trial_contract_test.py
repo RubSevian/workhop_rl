@@ -143,6 +143,6 @@ class TrialTests(unittest.TestCase):
         owner=(SCRIPTS.parent/'src/rars_r3_owner.cpp').read_text()
         self.assertIn('Authority(now,is_home)',owner);self.assertIn('trial_approval_.Consume',owner)
         self.assertIn('mission_->Start',owner);self.assertIn('RevokeRetreatTrial("EMERGENCY")',owner)
-        self.assertIn('SlowRetreat(result.points,max_plan_samples_)',owner)
+        self.assertNotIn('SlowRetreat(',owner)
 
 if __name__=='__main__':unittest.main()

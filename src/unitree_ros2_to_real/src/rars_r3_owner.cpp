@@ -332,15 +332,12 @@ class ArmOwner final:public rclcpp::Node {
     if(!AutomaticRetreatPlanAllowed(automatic_retreat_,operation,health_phase_,kind,
                                    mission_->RetreatReady(now,home_->status())))
      throw std::runtime_error("AUTOMATIC_RETREAT_REQUIRES_STATIONARY_HOLD_AND_VALID_ASSESSMENT");
-    // Preserve commissioning speed when the existing trial launch flag is used.
-    if(operator_trial_)result.points=SlowRetreat(result.points,max_plan_samples_);
    }else if(operator_trial_&&is_retreat){
     mission_->ObserveAssessment(now,home_->status());
     if(kind!="move"||mission_->busy()||!mission_->holding()||!mission_->RetreatReady(now,home_->status())||
        (health_phase_!="WAIT_RETREAT_APPROVAL"&&health_phase_!="GRASP"))
       throw std::runtime_error("RETREAT_TRIAL_REQUIRES_STATIONARY_HOLD_AND_VALID_ASSESSMENT");
     if(!approved_trial){
-     result.points=SlowRetreat(result.points,max_plan_samples_);
      const auto ticket="t"+owner_session_+"_"+std::to_string(v["id"].as<uint64_t>())+"_"+std::to_string(Ns(now));
      trial_approval_.Stage(ticket);trial_plan_id_=v["id"].as<uint64_t>();
      trial_service_name_="/rars01/mission/approve_retreat/"+ticket;
@@ -498,7 +495,7 @@ class ArmOwner final:public rclcpp::Node {
    <<YAML::Key<<"state"<<YAML::Value<<trial_state_
    <<YAML::Key<<"plan_id"<<YAML::Value<<trial_plan_id_
    <<YAML::Key<<"approval_service"<<YAML::Value<<trial_service_name_
-   <<YAML::Key<<"speed_scale"<<YAML::Value<<0.25
+   <<YAML::Key<<"speed_scale"<<YAML::Value<<1.0
    <<YAML::Key<<"samples"<<YAML::Value<<(trial_pending_?trial_pending_->points.size():0)
    <<YAML::Key<<"duration_s"<<YAML::Value<<(trial_pending_?(trial_pending_->points.size()-1)/home_->config().command_rate_hz:0.)
    <<YAML::Key<<"goal_revision"<<YAML::Value<<health_goal_revision_

@@ -94,6 +94,16 @@ def validate_rrt_config(cfg):
 
 def load(path, workspace):
     cfg = yaml.safe_load(Path(path).read_text())['go2_mission']
+    if __package__:
+        from .compute_admission import acceptance_timeout
+    else:
+        # ROS launch also loads this file directly, outside the mission package.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('mission_compute_admission', Path(__file__).with_name('compute_admission.py'))
+        admission = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(admission)
+        acceptance_timeout = admission.acceptance_timeout
+    acceptance_timeout(cfg)
     cfg['target_binding']=validate_target_binding(cfg.get('target_binding',{}))
     if type(cfg.get('local_height_filters_enabled',True)) is not bool:
         raise ValueError('local_height_filters_enabled must be boolean')
@@ -119,7 +129,7 @@ def load(path, workspace):
     arm_age=cfg['frames'].get('arm_feedback_max_age_s',deployment['rars01']['feedback_timeout_s'])
     if type(arm_age) not in (int,float) or not math.isfinite(arm_age) or not 0<arm_age<=.5:
         raise ValueError('invalid frames.arm_feedback_max_age_s (maximum 0.5 s)')
-    cfg['limits']={'legs_age_s':legs_age,'sensor_age_s':navigation['bridge']['sensor_timeout_s'],
+    cfg['limits']={'legs_age_s':legs_age,'sensor_age_s':navigation['bridge'].get('tf_timeout_s',navigation['bridge']['sensor_timeout_s']),
                    'arm_age_s':arm_age,
                    'tf_position_tolerance_m':navigation['bridge']['tf_pair_position_tolerance_m'],
                    'tf_quaternion_tolerance':navigation['bridge']['tf_pair_quaternion_tolerance']}

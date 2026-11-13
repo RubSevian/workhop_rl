@@ -74,6 +74,7 @@ class Perception(Node):
         self.stop_event=threading.Event();self.worker_thread=None
         self.health=self.create_publisher(String,'/rars01/mission/perception_health',1)
         self.results=self.create_publisher(String,'/rars01/mission/computed',1)
+        self.receipts=self.create_publisher(String,'/rars01/mission/compute_receipt',10)
         self.result_guard=self.create_guard_condition(self.publish_completed)
         self.joints=self.create_publisher(JointState,'/rars01/joint_states',1)
         owner_type=String
@@ -246,17 +247,29 @@ class Perception(Node):
         except (ValueError,KeyError,TypeError):return
 
     def request(self,msg):
-        if self.backend is None or self.busy or self.count_publishers('/rars01/mission/compute')!=1:return
+        from mission.compute_admission import receipt
+        if self.count_publishers('/rars01/mission/compute')!=1:return
         try:
             if len(msg.data)>2000000:raise ValueError('oversized')
             d=json.loads(msg.data);stamp=d['observed_ns']
-            if getattr(self,'controlled_stop',False) and (d.get('operation')!='home' or self.r3_phase not in CONTROLLED_HOME_PHASES or not self.vision_cancel_complete):return
-            if not 0<=(time.monotonic_ns()-stamp)/1e9<=self.cfg['execution']['heartbeat_ttl_s']:return
-            if d['id']<=self.last_request:return
-            if self.request_session and d['session_id']!=self.request_session:return
+            # Validate receipt fields before mutating the queue or cancellation identity.
+            ack=receipt(d,False,'',time.monotonic_ns())
+            reason=('BACKEND_NOT_READY' if self.backend is None else
+                    'BUSY' if self.busy else
+                    'CONTROLLED_STOP' if getattr(self,'controlled_stop',False) and (d.get('operation')!='home' or self.r3_phase not in CONTROLLED_HOME_PHASES or not self.vision_cancel_complete) else
+                    'REQUEST_STALE' if not 0<=(time.monotonic_ns()-stamp)/1e9<=self.cfg['execution']['heartbeat_ttl_s'] else
+                    'REQUEST_NOT_NEW' if d['id']<=self.last_request else
+                    'SESSION_CHANGED' if self.request_session and d['session_id']!=self.request_session else
+                    'QUEUE_FULL' if self.jobs.full() else '')
+            if reason:
+                ack['reason']=reason
+                self.receipts.publish(String(data=json.dumps(ack)))
+                if self.short_journal is not None:self.short_journal.put('compute_rejected',receipt=ack)
+                return
             self.request_session=d['session_id'];self.last_request=d['id'];self.busy=True;self.started=time.monotonic()
             self.compute_cancel.begin(d)
             self.jobs.put_nowait(d)
+            self.receipts.publish(String(data=json.dumps(receipt(d,True,'ACCEPTED',time.monotonic_ns()))))
             journal=getattr(self,'short_journal',None)
             if journal is not None:
                 journal.put('compute_started',request_id=d['id'],mission_session_id=d['session_id'],operation=d['operation'])

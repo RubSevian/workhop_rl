@@ -91,6 +91,7 @@ class Coordinator(Node):
             self.status_subscriptions[name]=subscription
             if name=='owner':self.owner_subscription=subscription
         self.create_subscription(String,'/rars01/mission/computed',self.result,1)
+        self.create_subscription(String,'/rars01/mission/compute_receipt',self.compute_receipt,10)
         self.native_leg_input=None
         if self.cfg['frames'].get('leg_state_transport','raw')=='native_batch':
             from go2_scene_interfaces.msg import SceneLegBatch
@@ -242,6 +243,15 @@ class Coordinator(Node):
             if self.body_source.provider.fault and self.engine.state not in ('IDLE',*TERMINAL):
                 self.engine.cancel(time.monotonic(),str(error),True)
         report_scene(self,self.scene_error or 'READY')
+
+    def compute_receipt(self,msg):
+        if not self.physical or self.blockers or self.count_publishers('/rars01/mission/compute_receipt')!=1:return
+        try:
+            ack=json.loads(msg.data)
+            handled=self.engine.compute_receipt(ack,time.monotonic())
+            if self.short_journal is not None:
+                self.short_journal.put('compute_receipt',receipt=ack,handled=handled)
+        except (ValueError,KeyError,TypeError):return
 
     def result(self,msg):
         if not self.physical or self.blockers:return
@@ -396,7 +406,11 @@ class Coordinator(Node):
                 if self.cancel_nav.service_is_ready():self.cancel_nav.call_async(Trigger.Request())
             elif ready:
                 data['observed_ns']=time.monotonic_ns()
-                if kind=='compute':self.compute_pub.publish(String(data=json.dumps(data,allow_nan=False,separators=(',',':'))))
+                if kind=='compute':
+                    from mission.compute_admission import encode_request
+                    encoded,data['observed_ns']=encode_request(data,time.monotonic_ns)
+                    e.compute_dispatched(data,time.monotonic())
+                    self.compute_pub.publish(String(data=encoded))
                 elif kind=='return_navigation_goal':
                     goal=PointStamped();goal.header.frame_id='map'
                     goal.header.stamp=Time(nanoseconds=data['stamp_ns']).to_msg()
