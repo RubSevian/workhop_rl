@@ -8,7 +8,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 import numpy as np
 SCRIPTS=Path(__file__).resolve().parents[1]/'scripts'
 sys.path.insert(0,str(SCRIPTS))
@@ -59,7 +59,7 @@ class StartupTests(unittest.TestCase):
         node.busy=False;node.stop_event=threading.Event();node.last_request=0;node.request_session=''
         from mission.compute_cancel import ComputeCancellation
         node.compute_cancel=ComputeCancellation()
-        node.jobs=queue.Queue(1);node.completed=queue.Queue(1)
+        node.jobs=queue.Queue(1);node.completed=queue.Queue(1);node.receipts=Mock();node.short_journal=None
         node.count_publishers=Mock(return_value=1);node.get_logger=Mock(return_value=Mock())
         return node
 
@@ -103,7 +103,7 @@ class StartupTests(unittest.TestCase):
         self.assertEqual(n.backend.collision.cancel_reason,'CONTROLLED_STOP');self.assertIsNone(n.backend.collision.work_deadline_ns);n.backend.stop_task_perception.assert_called_once()
         n.busy=False
         def request(i,operation):
-            n.request(SimpleNamespace(data=json.dumps(dict(id=i,operation=operation,session_id='session',observed_ns=time.monotonic_ns()))))
+            n.request(SimpleNamespace(data=json.dumps(dict(id=i,operation=operation,session_id='session',navigation_session_id='nav',owner_session_id='arm',goal_revision=1,observed_ns=time.monotonic_ns()))))
         request(1,'detect');self.assertTrue(n.jobs.empty())
         request(2,'home');self.assertEqual(n.jobs.get_nowait()['operation'],'home');n.busy=False
         status('CONTROLLED_STOP','PD_CAPTURE',time.monotonic_ns());request(3,'home');self.assertTrue(n.jobs.empty())
@@ -170,7 +170,7 @@ class StartupTests(unittest.TestCase):
         node.cfg={'startup':{'shutdown_timeout_s':1.},'execution':{}};node.backend=None;node.startup_checks={}
         from mission.compute_cancel import ComputeCancellation
         node.compute_cancel=ComputeCancellation()
-        node.stop_event=threading.Event();node.jobs=queue.Queue(1);node.completed=queue.Queue(1)
+        node.stop_event=threading.Event();node.jobs=queue.Queue(1);node.completed=queue.Queue(1);node.receipts=Mock();node.short_journal=None
         node.get_logger=lambda:SimpleNamespace(info=lambda msg:ready.set(),error=lambda msg:None,warning=lambda msg:None)
         with patch.dict(sys.modules,{'mission.planning':SimpleNamespace(Planning=Backend)}),patch.object(Node,'destroy_node',return_value=True):
             node.worker_thread=threading.Thread(target=node.work)

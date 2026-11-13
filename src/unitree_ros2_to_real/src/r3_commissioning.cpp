@@ -324,7 +324,7 @@ std::vector<std::string> R3Supervisor::RemoteSequenceBlockers(SafetyTime now) co
  if(capabilities_.allow_rl&&!profile_.policy_timing_reviewed)b.emplace_back("policy_timing_not_reviewed");
  return b;
 }
-void R3Supervisor::CancelRemoteSequence(){remote_sequence_=false;release_requested_=false;sequence_hold_started_=false;}
+void R3Supervisor::CancelRemoteSequence(){remote_sequence_=false;release_requested_=false;sequence_hold_started_=false;preoutput_readiness_waiting_=false;}
 R3Reply R3Supervisor::StartRemoteSequence(SafetyTime now) {
  const auto b=RemoteSequenceBlockers(now);
  if(!b.empty()){std::ostringstream out;for(const auto& x:b)out<<x<<',';return Fail(out.str());}
@@ -363,6 +363,21 @@ R3SequenceAction R3Supervisor::RemoteSequenceNext(SafetyTime now) {
  if(output_enabled_)std::erase(blockers,std::string("navigation_not_ready"));
  // While the SDK releases ownership, stale Sport blocks output but does not cancel the bounded RPC.
  if(release_requested_&&!output_enabled_)std::erase(blockers,std::string("sport_state_not_fresh_known"));
+ // Before actuator ownership only NAV/coordinator availability may recover.
+ // Physical readiness, remote freshness and stops retain immediate rejection.
+ const bool recoverable=!output_enabled_&&!blockers.empty()&&std::all_of(blockers.begin(),blockers.end(),[](const auto& b){
+  return b=="navigation_not_ready"||b=="perception_not_ready";
+ });
+ if(!output_enabled_&&preoutput_readiness_waiting_&&
+    preoutput_readiness_wait_age_s(now)>=preoutput_readiness_timeout_s&&
+    (blockers.empty()||recoverable)){
+  Fault("preoutput_readiness_timeout",now);return R3SequenceAction::NONE;
+ }
+ if(recoverable){
+  if(!preoutput_readiness_waiting_){preoutput_readiness_waiting_=true;preoutput_readiness_since_=now;}
+  return R3SequenceAction::NONE;
+ }
+ if(blockers.empty())preoutput_readiness_waiting_=false;
  if(!blockers.empty()){
   std::ostringstream reason;reason<<"remote_sequence_precondition:";
   for(size_t i=0;i<blockers.size();++i){if(i)reason<<',';reason<<blockers[i];}

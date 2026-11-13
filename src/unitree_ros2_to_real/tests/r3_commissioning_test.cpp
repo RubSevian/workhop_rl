@@ -184,6 +184,45 @@ void automatic_sequence_tests(){
  R3Supervisor emergency(p);emergency.Observe(input(0,SportMode::ACTIVE),t(0));emergency.StartRemoteSequence(t(0));
  emergency.Emergency(t(0));assert(!emergency.remote_sequence_active());
 }
+void preoutput_readiness_tests(){
+ auto full=[](double at,SportMode sport=SportMode::RELEASED){auto in=input(at,sport);in.navigation_ready=in.perception_ready=in.arm_emergency_validated=true;return in;};
+ auto begin=[&](R3Supervisor& s){s.Observe(full(0,SportMode::ACTIVE),t(0));assert(s.StartRemoteSequence(t(0)).success);
+  s.Observe(full(0,SportMode::ACTIVE),t(0));
+  assert(s.RemoteSequenceNext(t(0))==R3SequenceAction::RELEASE_SPORT);};
+ R3Supervisor recovered(profile(),OperationProfile::FULL_MISSION);begin(recovered);
+ auto in=full(1);in.perception_ready=false;recovered.Observe(in,t(1));
+ assert(recovered.RemoteSequenceNext(t(1))==R3SequenceAction::NONE);
+ assert(recovered.preoutput_readiness_waiting()&&!recovered.fault_latched()&&!recovered.output_enabled());
+ assert(!recovered.EnableOutput(true,t(1)).success); // Waiting never grants output.
+ in=full(2.99);recovered.Observe(in,t(2.99));
+ assert(recovered.RemoteSequenceNext(t(2.99))==R3SequenceAction::ENABLE_OUTPUT);
+ assert(!recovered.preoutput_readiness_waiting()&&!recovered.fault_latched());
+ assert(recovered.EnableOutput(true,t(2.99)).success);
+ // Both NAV and coordinator may recover, but the 2s deadline cannot be renewed
+ // by changing which one is unavailable, or by a late positive report.
+ for(bool late_ready:{false,true}){
+  R3Supervisor expired(profile(),OperationProfile::FULL_MISSION);begin(expired);
+  in=full(1);in.perception_ready=false;expired.Observe(in,t(1));expired.RemoteSequenceNext(t(1));
+  in=full(2.9);in.navigation_ready=false;expired.Observe(in,t(2.9));expired.RemoteSequenceNext(t(2.9));
+  in=full(3);in.perception_ready=late_ready;expired.Observe(in,t(3));
+  assert(expired.RemoteSequenceNext(t(3))==R3SequenceAction::NONE);
+  assert(expired.fault_latched()&&!expired.output_enabled());
+  assert(expired.last_fault()=="preoutput_readiness_timeout");
+ }
+ // A physical blocker during the grace interval still faults immediately.
+ R3Supervisor physical(profile(),OperationProfile::FULL_MISSION);begin(physical);
+ in=full(1);in.perception_ready=false;physical.Observe(in,t(1));physical.RemoteSequenceNext(t(1));
+ in=full(1.1);in.perception_ready=false;in.arm_home_ready=false;physical.Observe(in,t(1.1));physical.RemoteSequenceNext(t(1.1));
+ assert(physical.fault_latched()&&!physical.output_enabled());
+ assert(physical.last_fault().find("arm_home_not_ready")!=std::string::npos);
+ for(bool emergency:{false,true}){
+  R3Supervisor stopped(profile(),OperationProfile::FULL_MISSION);begin(stopped);
+  in=full(1);in.perception_ready=false;stopped.Observe(in,t(1));stopped.RemoteSequenceNext(t(1));
+  if(emergency)stopped.Emergency(t(1.1));else stopped.ControlledAbort(t(1.1));
+  assert(!stopped.remote_sequence_active()&&!stopped.preoutput_readiness_waiting()&&!stopped.output_enabled());
+ }
+ std::cout<<"PASS pre-output readiness: recovery before 2s, exact deadline/late recovery, alternating blockers, no output during wait, immediate physical fault and X/B cancellation\n";
+}
 void discovery_wait_tests(){
  LowCmdDiscoveryWait wait(20,.5);
  R3Supervisor s(profile());s.Observe(input(0,SportMode::ACTIVE),t(0));assert(s.StartRemoteSequence(t(0)).success);
@@ -496,7 +535,7 @@ void stop_before_output_tests() {
  assert(emergency.fault_latched()&&!emergency.output_enabled());
  assert(!emergency.Takeover(t(1)).success&&!emergency.EnableOutput(true,t(1)).success);
 }
-int main(int argc,char** argv){stop_before_output_tests();
+int main(int argc,char** argv){preoutput_readiness_tests();stop_before_output_tests();
  if(argc==2){auto yaml=YAML::LoadFile(argv[1]);assert(LoadR3Profile(yaml).policy_observation_timeout_s==.06&&LoadR3Profile(yaml).sport_startup_only);
   const auto configured=LoadR3Profile(yaml);
   assert((configured.NavigationBounds()==std::array<double,3>{.35,.35,.1}));

@@ -326,18 +326,27 @@ class Coordinator(Node):
                     and r3.get('phase') in CONTROLLED_HOME_PHASES and not r3.get('fault_latched'))
         perception_ready=(e.inputs.get('perception',{}).get('home_compute_ready') and e.fresh('nav',now)
                           if stop_phase else e.wait_goal_stale_since is None and e.perception_service_ready(now))
-        ready=(self.physical and not self.blockers and e.fresh('perception',now)
-               and perception_ready
-               and e.fresh('owner',now)
-               and e.inputs['owner'].get('mission_capable') is True and e.inputs['owner'].get('feedback_ready') is True
-               and e.inputs['owner'].get('target_valid') is True
-               and self.cancel.service_is_ready() and self.home.service_is_ready()
-               and all(self.count_publishers(topic)==1 for topic in self.topics.values()))
+        owner=e.inputs.get('owner',{})
+        readiness_checks=dict(physical=bool(self.physical),configuration=not self.blockers,
+            perception_fresh=e.fresh('perception',now),perception_service=bool(perception_ready),
+            owner_fresh=e.fresh('owner',now),owner_mission_capable=owner.get('mission_capable') is True,
+            owner_feedback=owner.get('feedback_ready') is True,owner_target=owner.get('target_valid') is True,
+            cancel_service=self.cancel.service_is_ready(),home_service=self.home.service_is_ready())
+        publisher_counts={name:self.count_publishers(topic) for name,topic in self.topics.items()}
+        readiness_checks.update({'publisher:'+name:count==1 for name,count in publisher_counts.items()})
+        readiness_blockers=[name for name,valid in readiness_checks.items() if not valid]
+        ready=not readiness_blockers
+        if readiness_blockers!=getattr(self,'last_readiness_blockers',None):
+            detail=dict(ready=ready,blockers=readiness_blockers,publisher_counts=publisher_counts,
+                perception_reason=e.inputs.get('perception',{}).get('reason'),scene_error=self.scene_error)
+            self.get_logger().info('MISSION_READINESS '+json.dumps(detail,ensure_ascii=False))
+            if journal is not None:journal.put('readiness_change',**detail)
+            self.last_readiness_blockers=list(readiness_blockers)
         timing.mark('readiness')
         health=dict(observed_ns=int(now*1e9),session_id=e.session,
                     navigation_session_id=e.inputs.get('nav',{}).get('session_id',''),
                     goal_revision=e.revision,phase=e.state,ready=bool(ready),physical=bool(self.physical),base_locked=e.state in ARM_PHASES|TERMINAL,blockers=self.blockers,
-                    scene_error=self.scene_error)
+                    scene_error=self.scene_error,readiness_blockers=readiness_blockers,publisher_counts=publisher_counts)
         health.update(return_request_ns=e.return_navigation.request_ns,
                       return_target=e.return_navigation.target(),
                       home_completed_ns=e.base_motion_window['home_completed_ns'],

@@ -422,6 +422,10 @@ class R3Node final:public rclcpp::Node {
   event.data.Add("sport_rpc_ms",sdk_rpc_ms_);
   event.data.Add("sport_query_failures",sdk_failures_);
   event.data.Add("sport_query_detail",sdk_detail_);
+  event.data.Add("perception_graph_age_s",Age(now,graph_stamp_));
+  event.data.Add("perception_mission_age_s",Age(now,mission_readiness_stamp_));
+  event.data.Add("perception_mission_reported_ready",mission_perception_ready_);
+  event.data.Add("perception_cancel_service_ready",manipulation_cancel_available_);
   event.data.Add("blockers",supervisor_->Blockers(now));
   transitions_.Push(std::move(event));
  }
@@ -469,7 +473,18 @@ class R3Node final:public rclcpp::Node {
   if(read_only_||!automatic_sequence_||sdk_release_pending_||(policy_rt_&&!policy_rt_->Ready()))return;
   // A pending read-only query must finish before the single release request.
   if(sdk_worker_->busy()&&!output_)return;
+  // Start/advance DDS settling even while coordinator readiness is recovering.
+  auto discovery=LowCmdWaitResult::WAITING;
+  const bool released=supervisor_->SportReleased(now);
+  if(supervisor_->remote_sequence_active()&&!output_&&(released||lowcmd_wait_->active())){
+   discovery=lowcmd_wait_->Update(now,released,count_publishers("/lowcmd"));
+   if(discovery==LowCmdWaitResult::TIMEOUT){
+    sequence_message_="LowCmd discovery timeout after Sport release";
+    supervisor_->Fault("remote_sequence_failed: "+sequence_message_,now);lowcmd_wait_->Reset();return;
+   }
+  }
   const auto action=supervisor_->RemoteSequenceNext(now);R3Reply result{true,""};
+  if(supervisor_->preoutput_readiness_waiting())sequence_message_="waiting up to 2s for NAV/mission readiness; output disabled";
   switch(action) {
    case R3SequenceAction::RELEASE_SPORT:
     if(network_interface_.empty()){result={false,"SDK interface missing"};break;}
@@ -477,10 +492,7 @@ class R3Node final:public rclcpp::Node {
     if(!lease_->acquired()){lease_.reset();result={false,"output lease busy before release"};break;}
     StartSdk(true,now);break;
    case R3SequenceAction::ENABLE_OUTPUT: {
-    const bool released=supervisor_->SportReleased(now);
-    const auto waiting=lowcmd_wait_->Update(now,released,count_publishers("/lowcmd"));
-    if(waiting==LowCmdWaitResult::TIMEOUT){result={false,"LowCmd discovery timeout after Sport release"};break;}
-    if(waiting==LowCmdWaitResult::WAITING){sequence_message_="waiting for fresh Sport release and no LowCmd publishers";break;}
+    if(discovery!=LowCmdWaitResult::CLEAR){sequence_message_="waiting for fresh Sport release and no LowCmd publishers";break;}
     result=SetOutput(true,now);
     if(result.success){lowcmd_wait_->Reset();sequence_message_="LowCmd discovery clear; output enabled";}
     break;
@@ -838,6 +850,12 @@ class R3Node final:public rclcpp::Node {
   snapshot.Add("own_output_healthy", inputs_.own_output_healthy);
   snapshot.Add("navigation_ready", inputs_.navigation_ready);
   snapshot.Add("perception_ready", inputs_.perception_ready);
+  snapshot.Add("perception_graph_fresh", graph_stamp_!=SafetyTime{}&&Age(now,graph_stamp_)>=0&&Age(now,graph_stamp_)<=supervisor_->profile().graph_timeout_s);
+  snapshot.Add("perception_mission_age_s", Age(now,mission_readiness_stamp_));
+  snapshot.Add("perception_mission_reported_ready", mission_perception_ready_);
+  snapshot.Add("perception_cancel_service_ready", manipulation_cancel_available_);
+  snapshot.Add("preoutput_readiness_waiting", supervisor_->preoutput_readiness_waiting());
+  snapshot.Add("preoutput_readiness_wait_age_s", supervisor_->preoutput_readiness_wait_age_s(now));
   snapshot.Add("arm_emergency_validated", inputs_.arm_emergency_validated);
   snapshot.Add("stop_home_deadline_ns", supervisor_->stop_home_deadline_ns());
   snapshot.Add("stop_blocker", supervisor_->stop_blocker());

@@ -185,7 +185,7 @@ class PairingTests(unittest.TestCase):
     def test_history_and_attempts_are_bounded(self):
         for i in range(600):self.source.push(odom(self.now+i))
         self.assertEqual(len(self.source.pending),512)
-        self.now+=2_000_000_000
+        self.now+=int(self.cfg['limits']['sensor_age_s']*1e9)+1000
         self.assertIsNone(self.source.select('nav'));self.assertEqual(len(self.source.pending),0)
         self.now+=1_000_000_000
         for i in range(20):

@@ -95,6 +95,9 @@ class R3Supervisor {
  R3SequenceAction RemoteSequenceNext(SafetyTime now);
  void CancelRemoteSequence();
  bool remote_sequence_active() const {return remote_sequence_;}
+ bool preoutput_readiness_waiting() const {return preoutput_readiness_waiting_;}
+ double preoutput_readiness_wait_age_s(SafetyTime now) const {return preoutput_readiness_waiting_?std::chrono::duration<double>(now-preoutput_readiness_since_).count():0.;}
+ static constexpr double preoutput_readiness_timeout_s=2.;
  std::vector<std::string> RemoteSequenceBlockers(SafetyTime now) const;
  R3Reply EnableOutput(bool enable,SafetyTime now);
  R3Reply RequestHold(SafetyTime now);
@@ -191,6 +194,7 @@ class R3Supervisor {
  int last_commanded_leg_mode_=-1;
  std::string stop_blocker_,arm_emergency_detail_;
  bool remote_sequence_=false,release_requested_=false,sequence_hold_started_=false;
+ bool preoutput_readiness_waiting_=false;SafetyTime preoutput_readiness_since_{};
  SafetyTime sequence_hold_stamp_{};
  bool seen_=false,output_enabled_=false,output_stopped_=true,fault_=false,abort_sequence_=false;
  bool sport_startup_checked_=false,sport_release_verified_=false;

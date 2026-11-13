@@ -22,6 +22,37 @@ class HeartbeatContracts(unittest.TestCase):
     def setUp(self):
         self.cfg = load(CONFIG, ROOT)
 
+    def test_coordinator_reports_each_gate_and_logs_only_changes(self):
+        import ast,json
+        from types import SimpleNamespace as NS
+        from unittest.mock import Mock
+        tree=ast.parse((PACKAGE/'scripts/grasp_mission.py').read_text())
+        cls=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='Coordinator')
+        tick=next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=='tick')
+        start=next(i for i,n in enumerate(tick.body) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='readiness_checks' for t in n.targets))
+        end=next(i for i,n in enumerate(tick.body[start:],start) if isinstance(n,ast.Expr) and isinstance(n.value,ast.Call) and isinstance(n.value.func,ast.Attribute) and n.value.func.attr=='mark')
+        code=compile(ast.Module(body=tick.body[start:end],type_ignores=[]),'actual-coordinator-readiness','exec')
+        owner=dict(mission_capable=True,feedback_ready=True,target_valid=True)
+        fresh={'owner':True,'perception':True}
+        node=NS(physical=True,blockers=[],cancel=NS(service_is_ready=lambda:True),home=NS(service_is_ready=lambda:True),
+            topics={'owner':'/owner'},count_publishers=lambda _:1,get_logger=Mock(return_value=Mock()),scene_error='')
+        engine=NS(fresh=lambda name,now:fresh[name],inputs={'perception':{'reason':'READY'}})
+        journal=Mock()
+        scope=dict(self=node,e=engine,now=100.,owner=owner,perception_ready=True,journal=journal,json=json)
+        exec(code,scope);self.assertTrue(scope['ready']);self.assertEqual(scope['readiness_blockers'],[])
+        exec(code,scope);self.assertEqual(journal.put.call_count,1)
+        for key in ('mission_capable','feedback_ready','target_valid'):
+            owner[key]=False;exec(code,scope)
+            self.assertFalse(scope['ready']);self.assertEqual(len(scope['readiness_blockers']),1)
+            owner[key]=True
+        fresh['perception']=False;exec(code,scope)
+        self.assertEqual(scope['readiness_blockers'],['perception_fresh'])
+        fresh['perception']=True;node.home.service_is_ready=lambda:False;exec(code,scope)
+        self.assertEqual(scope['readiness_blockers'],['home_service'])
+        node.home.service_is_ready=lambda:True;node.count_publishers=lambda _:2;exec(code,scope)
+        self.assertEqual(scope['readiness_blockers'],['publisher:owner'])
+        node.count_publishers=lambda _:1;exec(code,scope);self.assertTrue(scope['ready'])
+
     def test_mission_lease_is_separate_from_other_heartbeat_limits(self):
         self.assertEqual(self.cfg['execution']['heartbeat_ttl_s'],.25)
         self.assertEqual(self.cfg['execution']['mission_health_ttl_s'],.5)
@@ -127,7 +158,7 @@ class HeartbeatContracts(unittest.TestCase):
 
     def test_source_specific_admission_and_later_freshness_share_one_clock(self):
         for name, ttl in [('nav', .60), ('perception', 1.50), ('r3', .50),
-                          ('owner', .25), ('base', 1.00), ('scene', 1.00)]:
+                          ('owner', .25), ('base', 2.00), ('scene', 2.00)]:
             with self.subTest(name=name):
                 for age, accepted in [(ttl-.001, True), (ttl, True), (ttl+.001, False)]:
                     m=Mission(copy.deepcopy(self.cfg), 'test')
@@ -143,7 +174,7 @@ class HeartbeatContracts(unittest.TestCase):
             self.assertTrue(m.observe('nav', {'observed_ns': int((100+delay)*1e9)}, 100+delay+.05))
         self.assertFalse(m.observe('nav', {'observed_ns': 101_000_000_000}, 101.65))
         self.assertTrue(m.observe('nav', {'observed_ns': 102_000_000_000}, 102.49))
-        self.assertFalse(m.observe('base', {'observed_ns': 101_990_000_000}, 103.001))
+        self.assertFalse(m.observe('base', {'observed_ns': 101_990_000_000}, 103.991))
         self.assertFalse(m.observe('owner', {'observed_ns': 102_000_000_000}, 102.251))
 
     def test_status_alive_does_not_make_scene_valid(self):
@@ -151,7 +182,7 @@ class HeartbeatContracts(unittest.TestCase):
         self.assertTrue(m.observe('perception', {'observed_ns': 100_000_000_000, 'ready': False}, 100.49))
         self.assertFalse(m.perception_service_ready(100.49))
         self.assertFalse(m.fresh('perception', 101.501))
-        self.assertFalse(m.observe('scene', {'observed_ns': 100_000_000_000}, 101.001))
+        self.assertFalse(m.observe('scene', {'observed_ns': 100_000_000_000}, 102.001))
 
     def test_future_duplicate_and_out_of_order_never_renew_lease(self):
         m=Mission(self.cfg, 'test')
@@ -176,7 +207,7 @@ class HeartbeatContracts(unittest.TestCase):
         for key in ('r3_status_ttl_s','nav_status_ttl_s','perception_status_ttl_s'):cfg['execution'].pop(key)
         for name in ('r3','owner','nav','perception','compute'):
             self.assertEqual(source_ttl(cfg,name),.25)
-        self.assertEqual(source_ttl(cfg,'scene'),1.00)
+        self.assertEqual(source_ttl(cfg,'scene'),2.00)
         self.assertEqual(cfg['execution']['camera_max_age_s'],2.00)
 
     def test_bad_ttl_is_rejected_and_launch_direct_import_still_works(self):
