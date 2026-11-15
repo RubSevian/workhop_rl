@@ -4,6 +4,7 @@
 #include "mission_health_freshness.hpp"
 #include "retreat_trial.hpp"
 #include "optional_yaml_scalar.hpp"
+#include "process_memory_lock.hpp"
 #include <regex>
 #include <sstream>
 #include <future>
@@ -64,6 +65,9 @@ class ArmOwner final:public rclcpp::Node {
   if(cfg["initial_feedback_grace_ms"])config.initial_feedback_grace=std::chrono::milliseconds(cfg["initial_feedback_grace_ms"].as<int>());
   connect_=declare_parameter<bool>("connect_serial",false);
   const bool read_only=declare_parameter<bool>("read_only",true);
+  rcl_interfaces::msg::ParameterDescriptor immutable;immutable.read_only=true;
+  memory_lock_.Require(declare_parameter<bool>("memory_lock_required",!read_only,immutable));
+  if(!read_only&&!memory_lock_.required())throw std::runtime_error("Physical arm owner requires memory_lock_required=true");
   AutoHomeConfig home;home.enabled=auto_cfg["enabled"].as<bool>()&&!read_only;
   home.emergency_disable_validated=deployment["emergency_disable_validated"]&&deployment["emergency_disable_validated"].as<bool>();
   home.emergency_disable_enabled=deployment["emergency_disable_enabled"]?deployment["emergency_disable_enabled"].as<bool>():home.emergency_disable_validated;
@@ -142,6 +146,14 @@ class ArmOwner final:public rclcpp::Node {
   timer_=create_wall_timer(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(1/config.command_rate_hz)),[this]{Poll();});
   RCLCPP_INFO(get_logger(),"RARS owner: device=%s read_only=%d delay=%.3fs rate=%.3fHz HOME=[0,0,0,0,0,0,0]",config.port_name.c_str(),read_only,home.startup_delay_s,home.command_rate_hz);
   for(size_t i=0;i<7;++i)RCLCPP_INFO(get_logger(),"saved calibration motor%zu direction=%g offset=%g",i+1,config.motors[i].direction,config.motors[i].zero_offset);
+ }
+ void PrepareMemory() {
+  if(!memory_lock_.required())return;
+  PrefaultControlStack();memory_lock_.Activate();PrefaultControlStack();memory_lock_.VerifyAndPublish();
+  const auto memory=memory_lock_.evidence();
+  RCLCPP_INFO(get_logger(),"MEMORY_LOCK_READY VmSize_kib=%llu VmRSS_kib=%llu VmLck_kib=%llu limit_bytes=%llu; serial not connected",
+   (unsigned long long)memory.virtual_kib,(unsigned long long)memory.resident_kib,
+   (unsigned long long)memory.locked_kib,(unsigned long long)memory.limit_bytes);
  }
  private:
  void ObserveController(){
@@ -373,6 +385,7 @@ class ArmOwner final:public rclcpp::Node {
   trial_pending_.reset();trial_approval_.Revoke();trial_service_.reset();trial_service_name_.clear();
  }
  void Poll(){
+  if(!memory_lock_.allows_control())return; // No serial connect/enable before startup memory admission.
   if(trial_pending_&&(!Authority(ArmClock::now())||(health_phase_!="WAIT_RETREAT_APPROVAL"&&health_phase_!="GRASP")))RevokeRetreatTrial("AUTHORITY_REVOKED");
   AdmitPlan();
   // ROS already schedules this callback at ArmConfiguration.command_rate_hz.
@@ -525,6 +538,11 @@ class ArmOwner final:public rclcpp::Node {
    <<YAML::Key<<"gripper_command_torque_nm"<<YAML::Value<<(mission_?mission_->command().torque[6]:0)
    <<YAML::Key<<"gripper_hold_target"<<YAML::Value<<(mission_?mission_->command().q[6]:0)
    <<YAML::Key<<"owner_state"<<YAML::Value<<AutoHomeStateName(s.state)
+   <<YAML::Key<<"memory_lock_required"<<YAML::Value<<memory_lock_.required()
+   <<YAML::Key<<"memory_locked"<<YAML::Value<<memory_lock_.ready()
+   <<YAML::Key<<"memory_locked_kib"<<YAML::Value<<memory_lock_.evidence().locked_kib
+   <<YAML::Key<<"memory_virtual_kib"<<YAML::Value<<memory_lock_.evidence().virtual_kib
+   <<YAML::Key<<"memory_lock_limit_bytes"<<YAML::Value<<memory_lock_.evidence().limit_bytes
    <<YAML::Key<<"connected"<<YAML::Value<<s.communication.connected
    <<YAML::Key<<"enabled_local"<<YAML::Value<<s.communication.enabled
    <<YAML::Key<<"enable_attempted"<<YAML::Value<<s.enable_attempted
@@ -583,6 +601,7 @@ class ArmOwner final:public rclcpp::Node {
  double health_callback_gap_s_=-1.,health_producer_gap_s_=-1.,health_age_at_callback_s_=-1.,health_decode_s_=-1.;
  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr r3_sub_,nav_sub_,health_sub_,plan_sub_;
  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr cancel_;
+ ProcessMemoryLock memory_lock_;
  bool connect_=false;AutoHomeState last_state_=AutoHomeState::READ_ONLY;
  std::unique_ptr<SerialOwnerLease> owner_lease_,lease_;
  std::unique_ptr<FileAutoHomeJournal> journal_;
@@ -596,4 +615,4 @@ class ArmOwner final:public rclcpp::Node {
  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr temperatures_;
  ArmClock::time_point next_temperature_{};
 };
-int main(int argc,char** argv){rclcpp::init(argc,argv);try{rclcpp::spin(std::make_shared<ArmOwner>());}catch(const std::exception& e){RCLCPP_ERROR(rclcpp::get_logger("rars_r3"),"Failed closed: %s",e.what());rclcpp::shutdown();return 1;}rclcpp::shutdown();}
+int main(int argc,char** argv){rclcpp::init(argc,argv);try{auto owner=std::make_shared<ArmOwner>();owner->PrepareMemory();rclcpp::spin(owner);}catch(const std::exception& e){RCLCPP_ERROR(rclcpp::get_logger("rars_r3"),"Failed closed: %s",e.what());rclcpp::shutdown();return 1;}rclcpp::shutdown();}

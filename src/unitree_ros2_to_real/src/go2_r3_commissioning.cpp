@@ -87,6 +87,8 @@ class R3Node final:public rclcpp::Node {
   std::optional<OperationProfile> explicit_profile;
   if(!profile_name.empty())explicit_profile=ParseOperationProfile(profile_name);
   read_only_=declare_parameter<bool>("read_only",explicit_profile?!ResolveOperationCapabilities(*explicit_profile).physical_leg_output:true,immutable);
+  memory_lock_.Require(declare_parameter<bool>("memory_lock_required",!read_only_,immutable));
+  if(!read_only_&&!memory_lock_.required())throw std::runtime_error("Physical leg output requires memory_lock_required=true");
   automatic_sequence_=declare_parameter<bool>("remote_auto_sequence",r["runtime"]["remote_auto_sequence"].as<bool>(),immutable);
   const bool legacy_remote=declare_parameter<bool>("remote_test_mode",false,immutable);
   control_mode_=declare_parameter<std::string>("control_mode","",immutable);
@@ -162,6 +164,7 @@ class R3Node final:public rclcpp::Node {
   if(execution!="monotonic_thread"&&execution!="ros_executor")throw std::runtime_error("Invalid policy_execution");
   if(!read_only_&&execution!="monotonic_thread")throw std::runtime_error("Physical policy requires monotonic_thread");
   direct_policy_=execution=="monotonic_thread"&&!probe_shared_executor_;
+  if(memory_lock_.required()&&!direct_policy_)throw std::runtime_error("Memory-locked policy requires its dedicated worker");
   profile.controlled_stop_lie_down_trial=declare_parameter<bool>("controlled_stop_lie_down_trial",profile.controlled_stop_lie_down_trial,immutable);
   supervisor_=std::make_unique<R3Supervisor>(profile,operation);
   sdk_query_schedule_=std::make_unique<SportQuerySchedule>(profile.sport_startup_only,profile.sdk_query_period_ms);
@@ -368,7 +371,7 @@ class R3Node final:public rclcpp::Node {
   if constexpr(live_shadow) { Refresh(now); return false; }
   ConsumeLowState(now);
   const auto event=lowstate_control_->TakeDecision(*lowstate_channel_,now);Refresh(now,false);
-  if(event==R3RemoteEvent::TAKEOVER&&policy_rt_&&!policy_rt_->Ready())return false;
+  if(event==R3RemoteEvent::TAKEOVER&&(!memory_lock_.allows_control()||(policy_rt_&&!policy_rt_->Ready())))return false;
   switch(event) {
    case R3RemoteEvent::TAKEOVER: {
     if(supervisor_->system_state()==SystemState::SYSTEM_HOLD) {
@@ -430,6 +433,7 @@ class R3Node final:public rclcpp::Node {
   transitions_.Push(std::move(event));
  }
  R3Reply SetOutput(bool enable,SafetyTime now) {
+  if(enable&&!memory_lock_.allows_control())return {false,"MEMORY_LOCK_NOT_READY: output disabled"};
   if(enable&&policy_rt_&&!policy_rt_->Ready())return {false,"policy RT registration pending"};
   if(compute_probe&&enable)return {false,"compute probe has no actuator output"};
   if(enable&&sdk_release_pending_)return {false,"SDK release still pending"};
@@ -470,7 +474,7 @@ class R3Node final:public rclcpp::Node {
  }
  void SequenceTick(SafetyTime now) {
   if(!supervisor_->remote_sequence_active()||output_)lowcmd_wait_->Reset();
-  if(read_only_||!automatic_sequence_||sdk_release_pending_||(policy_rt_&&!policy_rt_->Ready()))return;
+  if(read_only_||!automatic_sequence_||sdk_release_pending_||!memory_lock_.allows_control()||(policy_rt_&&!policy_rt_->Ready()))return;
   // A pending read-only query must finish before the single release request.
   if(sdk_worker_->busy()&&!output_)return;
   // Start/advance DDS settling even while coordinator readiness is recovering.
@@ -637,7 +641,32 @@ class R3Node final:public rclcpp::Node {
  public:
  void InitializePolicyWorker() {
   const auto& settings=InitializePolicyThread();
-  if(policy_rt_)policy_rt_->Enter();
+  thread_local bool prepared=false;
+  if(!prepared) {
+   // The constructor warms the JIT; this warms thread-local allocator/workspace
+   // and stack on the worker that will actually run the periodic policy.
+   if(memory_lock_.required()) {
+    PrefaultControlStack();
+    const auto warm=[this] {
+     torch::InferenceMode inference;
+     auto& agent=core_.agent();agent.ResetPolicyState();
+     for(int i=0;i<20;++i) {
+      const auto q=agent.Act();
+      if(q.numel()!=12||!torch::isfinite(q).all().item<bool>())
+       throw std::runtime_error("Policy worker warm-up returned invalid targets");
+     }
+     agent.ResetPolicyState();
+    };
+    warm();memory_lock_.Activate();PrefaultControlStack();warm();
+    memory_lock_.VerifyAndPublish();
+    const auto evidence=memory_lock_.evidence();
+    RCLCPP_INFO(get_logger(),"MEMORY_LOCK_READY VmSize_kib=%llu VmRSS_kib=%llu VmLck_kib=%llu VmSwap_kib=%llu limit_bytes=%llu; worker warm-up complete; output disabled",
+     (unsigned long long)evidence.virtual_kib,(unsigned long long)evidence.resident_kib,
+     (unsigned long long)evidence.locked_kib,(unsigned long long)evidence.swap_kib,(unsigned long long)evidence.limit_bytes);
+   }
+   prepared=true;
+  }
+  if(policy_rt_)policy_rt_->Enter(memory_lock_);
   thread_local bool logged=false;
   if(!logged){RCLCPP_INFO(get_logger(),"Policy worker effective OpenMP max=%d interop=%d (thread initialized)",settings.openmp_max,settings.interop);logged=true;}
  }
@@ -726,11 +755,14 @@ class R3Node final:public rclcpp::Node {
     CopyPolicyInput(a.obs.command,std::array<float,3>{float(cmd[0]),float(cmd[1]),float(cmd[2])});
     if(reset){CopyPolicyInput(a.obs.command,std::array<float,3>{});a.ResetPolicyState();}
     PolicyStateTransaction policy_state(a);
-    const auto began=SafetyClock::now();const auto cpu_began=trace?ThreadCpuNs():-1;
+    rusage usage_before{},usage_after{};
+    const bool have_usage_before=getrusage(RUSAGE_THREAD,&usage_before)==0;
+    const auto began=SafetyClock::now();const auto cpu_began=ThreadCpuNs();
     auto action=a.Act();const auto* action_data=PolicyOutputData(action);
     std::array<float,12> q;for(int i=0;i<12;++i)q[i]=action_data[io_motor_to_policy[i]];
-    const auto cpu_ended=trace?ThreadCpuNs():-1;
+    const auto cpu_ended=ThreadCpuNs();
     const auto ended=SafetyClock::now();const double elapsed=std::chrono::duration<double,std::milli>(ended-began).count();
+    const bool have_usage=have_usage_before&&getrusage(RUSAGE_THREAD,&usage_after)==0;
     if(trace) {
      trace->prepare_ms=Age(began,ticket->started)*1000.;
      trace->compute_cpu_ms=cpu_began>=0&&cpu_ended>=cpu_began?(cpu_ended-cpu_began)/1.e6:-1;
@@ -739,6 +771,9 @@ class R3Node final:public rclcpp::Node {
     }
     const auto result_wait_started=SafetyClock::now();
     ControlLock lock(mutex_,control_latency_.get(),__LINE__);const auto completed=SafetyClock::now();
+    policy_compute_cpu_ms_=cpu_began>=0&&cpu_ended>=cpu_began?(cpu_ended-cpu_began)/1.e6:-1;
+    policy_minor_faults_=have_usage?usage_after.ru_minflt-usage_before.ru_minflt:-1;
+    policy_major_faults_=have_usage?usage_after.ru_majflt-usage_before.ru_majflt:-1;
     if(!supervisor_->fault_latched()) {
      policy_result_wait_s_=Age(completed,result_wait_started);
      policy_prepare_s_=Age(began,ticket->started);
@@ -766,7 +801,7 @@ class R3Node final:public rclcpp::Node {
      if(compute_probe)trace->result_age_s=probe_result_stamp_==SafetyTime{}?-1:Age(completed,probe_result_stamp_);
      try{motion_trace_->Submit(*trace);}catch(...){motion_trace_->Stop();}
     }
-    if(!accepted)RCLCPP_WARN(get_logger(),"Policy result rejected: compute_ms=%g job_age_s=%g observation_age_s=%g captured_arm_age_s=%g captured_target_age_s=%g state=%s fault=%s",elapsed,Age(completed,ticket->started),Age(completed,ticket->observation_stamp),Age(completed,ticket->arm_stamp),Age(completed,ticket->target_stamp),R3StateName(supervisor_->state()),supervisor_->last_fault().c_str());
+    if(!accepted)RCLCPP_WARN(get_logger(),"Policy result rejected: compute_ms=%g cpu_ms=%g minor_faults=%ld major_faults=%ld job_age_s=%g observation_age_s=%g captured_arm_age_s=%g captured_target_age_s=%g state=%s fault=%s",elapsed,policy_compute_cpu_ms_,policy_minor_faults_,policy_major_faults_,Age(completed,ticket->started),Age(completed,ticket->observation_stamp),Age(completed,ticket->arm_stamp),Age(completed,ticket->target_stamp),R3StateName(supervisor_->state()),supervisor_->last_fault().c_str());
    }catch(const std::exception& e){ControlLock lock(mutex_,control_latency_.get(),__LINE__);if(compute_probe){++probe_exceptions_;probe_reset_=true;probe_error_=e.what();}else supervisor_->PolicyFailed(*ticket,std::string("policy_exception: ")+e.what(),SafetyClock::now());}
   }
   ControlLock lock(mutex_,control_latency_.get(),__LINE__);TraceState(SafetyClock::now());
@@ -777,6 +812,14 @@ class R3Node final:public rclcpp::Node {
   auto blockers=supervisor_->Blockers(now);ControlDiagnostics snapshot;
   snapshot.Add("policy_rt_registered",policy_rt_&&policy_rt_->ready.load());
   snapshot.Add("policy_rt_ready",policy_rt_&&policy_rt_->Ready());
+  const auto memory=memory_lock_.evidence();
+  snapshot.Add("memory_lock_required",memory_lock_.required());
+  snapshot.Add("memory_locked",memory_lock_.ready());
+  snapshot.Add("memory_locked_kib",memory.locked_kib);
+  snapshot.Add("memory_resident_kib",memory.resident_kib);
+  snapshot.Add("memory_virtual_kib",memory.virtual_kib);
+  snapshot.Add("memory_lock_limit_bytes",memory.limit_bytes);
+  if(!memory_lock_.allows_control())blockers.push_back("memory_lock_not_ready");
   snapshot.Add("observed_ns",std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());
   snapshot.Add("lowstate_receive_gap_max_ms",lowstate_timing_.ReceiveGapMaxMs());
   snapshot.Add("lowstate_age_at_io_max_ms",lowstate_timing_.IoAgeMaxMs());
@@ -891,6 +934,9 @@ class R3Node final:public rclcpp::Node {
   snapshot.Add("motion_diagnostics_dropped", (motion_trace_?motion_trace_->dropped():0));
   snapshot.Add("model_loaded", core_.loaded());
   snapshot.Add("policy_ms", last_policy_ms_);
+  snapshot.Add("policy_compute_cpu_ms",policy_compute_cpu_ms_);
+  snapshot.Add("policy_minor_faults",policy_minor_faults_);
+  snapshot.Add("policy_major_faults",policy_major_faults_);
   snapshot.Add("policy_release_delay_s",policy_release_delay_s_);
   snapshot.Add("policy_input_wait_s",policy_input_wait_s_);
   snapshot.Add("policy_start_gap_s",policy_start_gap_s_);
@@ -968,6 +1014,7 @@ class R3Node final:public rclcpp::Node {
   }catch(const std::exception& e){RCLCPP_ERROR_THROTTLE(get_logger(),*get_clock(),1000,"Status formatting failed: %s",e.what());}
  }
 
+ ProcessMemoryLock memory_lock_;
  std::unique_ptr<PolicyRtRegistration> policy_rt_;
  std::unique_ptr<ControlLatency> control_latency_;
  PriorityMutex mutex_;RealControllerCore core_;LowStateReader lowstate_;
@@ -1004,6 +1051,7 @@ class R3Node final:public rclcpp::Node {
  rclcpp::Subscription<rars01_state_interfaces::msg::ArmFastState>::SharedPtr arm_fast_sub_;
  bool nav_input_unique_=false;
  std::unique_ptr<NavigationRequestGate> navigation_gate_;double last_policy_ms_=0,home_tolerance_=.15;size_t sent_=0;
+ double policy_compute_cpu_ms_=-1;long policy_minor_faults_=-1,policy_major_faults_=-1;
  SafetyTime last_deadman_{};R3RemoteEvent last_event_=R3RemoteEvent::NONE;
  rclcpp::Publisher<unitree_go::msg::LowCmd>::SharedPtr output_;
  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_;

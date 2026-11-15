@@ -2,6 +2,7 @@
 // Cooperative policy-thread lease, promoted from the offline-qualified protocol.
 // Only the owning guardian changes scheduling; no RT inheritance by IO/DDS.
 #include "policy_rt_lease.hpp"
+#include "process_memory_lock.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <iostream>
 #include <thread>
@@ -28,7 +29,7 @@ class PolicyRtRegistration {
     for(int i=0;i<=19;++i)if(!(fields>>value))throw std::runtime_error("RT identity malformed");
     return std::stoull(value);
   }
-  void Enter() {
+  void Enter(const ProcessMemoryLock& memory) {
     static thread_local bool registered=false;if(registered)return;
     const int pid=getpid(),tid=syscall(SYS_gettid),parent=getppid();
     std::ifstream f("/proc/"+std::to_string(parent)+"/comm");std::string comm;std::getline(f,comm);
@@ -41,7 +42,13 @@ class PolicyRtRegistration {
     std::ostringstream message;
     message<<"\n{\"ready\":true,\"pid\":"<<pid<<",\"tid\":"<<tid
       <<",\"pid_start\":"<<Start(pid)<<",\"tid_start\":"<<Start(tid)
-      <<",\"uid\":"<<getuid()<<",\"lease_fd\":"<<lease.fd<<"}\n";
+      <<",\"uid\":"<<getuid()<<",\"lease_fd\":"<<lease.fd
+      <<",\"memory_lock_required\":"<<(memory.required()?"true":"false")
+      <<",\"memory_locked\":"<<(memory.ready()?"true":"false")
+      <<",\"memory_locked_kib\":"<<memory.evidence().locked_kib
+      <<",\"memory_resident_kib\":"<<memory.evidence().resident_kib
+      <<",\"memory_virtual_kib\":"<<memory.evidence().virtual_kib
+      <<",\"memory_lock_limit_bytes\":"<<memory.evidence().limit_bytes<<"}\n";
     // One short write: chained iostream insertions can interleave with ROS
     // logging and destroy the guardian's identity record before RT admission.
     const auto record=message.str();ssize_t written;

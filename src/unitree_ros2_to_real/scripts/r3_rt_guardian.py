@@ -47,6 +47,44 @@ def sha(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def memory_status(pid, proc_root=Path('/proc')):
+    values = {}
+    for line in (proc_root / str(pid) / 'status').read_text().splitlines():
+        name, _, text = line.partition(':')
+        if name in ('VmSize', 'VmRSS', 'VmLck', 'VmSwap'):
+            fields = text.split()
+            if len(fields) != 2 or fields[1] != 'kB':
+                raise RuntimeError('Invalid native memory units')
+            values[name] = int(fields[0])
+    if set(values) != {'VmSize', 'VmRSS', 'VmLck', 'VmSwap'} or any(v < 0 for v in values.values()):
+        raise RuntimeError('Native memory evidence missing/invalid')
+    return values
+
+
+def validate_memory_lock(pid, ready, read_only, proc_root=Path('/proc')):
+    required = ready.get('memory_lock_required')
+    if type(required) is not bool or type(read_only) is not bool:
+        raise RuntimeError('Native memory admission fields absent')
+    if not required:
+        if not read_only:
+            raise RuntimeError('Physical controller memory locking is mandatory')
+        return dict(required=False, locked=False)
+    locked, resident, virtual = (ready.get('memory_'+key+'_kib') for key in ('locked', 'resident', 'virtual'))
+    if (ready.get('memory_locked') is not True
+            or any(type(v) is not int or v <= 0 for v in (locked, resident, virtual))
+            or not resident <= locked <= virtual):
+        raise RuntimeError('Native memory lock attestation refused')
+    # Compare coverage, not a fixed number of bytes: valid unmapping reduces
+    # both VmSize and VmLck. Only kernel-special mappings may stay unlocked.
+    unlocked = virtual - locked
+    for _ in range(2):
+        current = memory_status(pid, proc_root)
+        if (current['VmLck'] >= resident and current['VmSwap'] == 0
+                and current['VmSize'] - current['VmLck'] <= unlocked):
+            return dict(required=True, locked=True, **current)
+    raise RuntimeError('Native memory lock coverage lost: '+json.dumps(current))
+
+
 def change_scheduler(proc, ready, lease, executable_sha, priority):
     """Same lease serialization and identity/readback contract as tested setter."""
     fcntl.flock(lease, fcntl.LOCK_EX)
@@ -207,10 +245,12 @@ def main():
                 pass
     try:
         deadline = time.monotonic()+config["registration_timeout_s"]
-        while (ready is None or (compute_probe and status is None)) and proc.poll() is None and time.monotonic() < deadline and not stop:
+        while (ready is None or status is None) and proc.poll() is None and time.monotonic() < deadline and not stop:
             pump();time.sleep(config["poll_period_s"])
         if not ready or ready['pid'] != proc.pid:
             raise RuntimeError('Native policy registration absent')
+        if status is None:
+            raise RuntimeError('Native status absent before memory admission')
         if compute_probe and (status is None or status.get('compute_probe') is not True
                 or status.get('read_only') is not True or status.get('output_enabled') is not False
                 or status.get('sent_packets') != 0
@@ -219,12 +259,14 @@ def main():
                 or (not live_shadow and (node.count_publishers('/lowcmd')
                     or node.count_publishers('/api/sport/request')))):
             raise RuntimeError('Read-only compute probe admission refused')
+        memory = validate_memory_lock(proc.pid, ready, status.get('read_only'))
+        event(memory_admission=memory)
         lease = os.open(f'/proc/{proc.pid}/fd/{ready["lease_fd"]}', os.O_RDWR|os.O_CLOEXEC)
         event(admission=change_scheduler(proc, ready, lease, executable_sha, config["priority"]), argv=command, exe_sha256=executable_sha)
         # Guard readiness separately: after this write native A/output may run.
         armed = True
         os.pwrite(lease, struct.pack('<Q', 1), 8)
-        began = time.monotonic();cpu_window = None;last_save = 0
+        began = time.monotonic();cpu_window = None;last_save = 0;last_memory_check = 0
         print('R3 policy FIFO20 confirmed; IO/inputs/DDS remain OTHER0. Startup disarmed.', flush=True)
         while proc.poll() is None:
             pump();now = time.monotonic_ns()
@@ -265,6 +307,9 @@ def main():
                     cpu_window = (now, current['cpu_ns'])
                 if status and status.get('fault_latched'):
                     raise RuntimeError('Native FSM fault: '+str(status.get('fault')))
+                if now-last_memory_check >= round(config['save_period_s']*1e9):
+                    memory = validate_memory_lock(proc.pid, ready, status.get('read_only'))
+                    last_memory_check = now
             except Exception as exc:
                 if failure is None:
                     failure = str(exc);event(failure=failure)
@@ -278,7 +323,7 @@ def main():
                     break
             if now-last_save > round(config["save_period_s"]*1e9):
                 (out / 'state.json').write_text(json.dumps(dict(pid=proc.pid, ready=ready, failure=failure,
-                    stop_requested=stop, policy_fifo20=not demoted, status=status, mono_ns=now))+'\n')
+                    stop_requested=stop, policy_fifo20=not demoted, memory=memory, status=status, mono_ns=now))+'\n')
                 last_save = now
             time.sleep(config["poll_period_s"])
     except BaseException as exc:
