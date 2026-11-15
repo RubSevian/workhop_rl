@@ -28,6 +28,13 @@ def acceptance_timeout(cfg):
     return float(value)
 
 
+def request_max_age(cfg):
+    value=cfg['execution'].get('compute_request_max_age_s',1.0)
+    if type(value) not in (int,float) or not math.isfinite(value) or not 0<value<acceptance_timeout(cfg):
+        raise ValueError('INVALID_COMPUTE_REQUEST_MAX_AGE')
+    return float(value)
+
+
 def receipt(request, accepted, reason, now_ns):
     return dict({k: request[k] for k in IDENTITY}, operation=request['operation'],
                 accepted=accepted, reason=reason, observed_ns=now_ns,

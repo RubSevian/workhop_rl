@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from compute_result_transport_test import pending
 from mission.compute_admission import receipt,encode_request
+from mission.publisher_cache import PublisherCache
 
 
 def test_wire_request_keeps_selected_approval_and_does_not_mutate_full_plan():
@@ -97,11 +98,12 @@ def test_perception_admission_reports_rejection_and_enqueues_only_once():
     for reason in ('','BUSY','BACKEND_NOT_READY','REQUEST_STALE','QUEUE_FULL'):
         emitted=[]
         f,request,_=dispatched();request['observed_ns']=time.monotonic_ns()-(1_000_000_000 if reason=='REQUEST_STALE' else 0)
-        obj=SimpleNamespace(backend=None if reason=='BACKEND_NOT_READY' else object(),busy=reason=='BUSY',
+        obj=SimpleNamespace(backend=None if reason=='BACKEND_NOT_READY' else object(),busy=reason=='BUSY',publisher_cache=PublisherCache(('compute',)),
             count_publishers=lambda _:1,cfg=f.m.cfg,last_request=0,request_session='',jobs=queue.Queue(1),
             receipts=SimpleNamespace(publish=lambda msg:emitted.append(json.loads(msg.data))),
             compute_cancel=SimpleNamespace(begin=lambda _:None),short_journal=None)
         if reason=='QUEUE_FULL':obj.jobs.put({'existing':True})
+        obj.refresh_publisher_cache=lambda:obj.publisher_cache.refresh(obj.count_publishers)
         ns['request'](obj,SimpleNamespace(data=json.dumps(request)))
         assert emitted[-1]['reason']==(reason or 'ACCEPTED')
         assert emitted[-1]['accepted']==(not reason)
@@ -110,3 +112,28 @@ def test_perception_admission_reports_rejection_and_enqueues_only_once():
             ns['request'](obj,SimpleNamespace(data=json.dumps(request)))
             assert emitted[-1]['accepted'] is False and obj.jobs.empty()
         elif reason!='QUEUE_FULL':assert obj.jobs.empty()
+
+
+def test_delivery_deadline_independent_of_heartbeat_and_duplicate_publisher():
+    tree=ast.parse((Path(__file__).parents[1]/'scripts/grasp_perception.py').read_text())
+    cls=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='Perception')
+    callback=next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=='request')
+    clock=SimpleNamespace(monotonic_ns=lambda:10_000_000_000,monotonic=lambda:10.)
+    ns=dict(json=json,queue=queue,time=clock,String=lambda **kw:SimpleNamespace(**kw),CONTROLLED_HOME_PHASES=())
+    exec(compile(ast.Module(body=[callback],type_ignores=[]),'production_callback','exec'),ns)
+    for age,count,expected in ((.270,1,'ACCEPTED'),(1.,1,'ACCEPTED'),(1.001,1,'REQUEST_STALE'),
+                               (-.001,1,'REQUEST_STALE'),(.1,2,'PUBLISHER_NOT_UNIQUE:compute:2')):
+        emitted=[];f,request,_=dispatched();request['observed_ns']=10_000_000_000-round(age*1e9)
+        cache=PublisherCache(('compute',))
+        # Use the same deterministic monotonic clock for the graph observation.
+        refresh=cache.refresh
+        cache.refresh=lambda query:refresh(query,clock.monotonic_ns)
+        obj=SimpleNamespace(backend=object(),busy=False,publisher_cache=cache,count_publishers=lambda _:count,
+            cfg=f.m.cfg,last_request=0,request_session='',jobs=queue.Queue(1),
+            receipts=SimpleNamespace(publish=lambda msg:emitted.append(json.loads(msg.data))),
+            compute_cancel=SimpleNamespace(begin=lambda _:None),short_journal=None)
+        obj.refresh_publisher_cache=lambda:obj.publisher_cache.refresh(obj.count_publishers)
+        ns['request'](obj,SimpleNamespace(data=json.dumps(request)))
+        assert emitted[-1]['reason']==expected
+        assert obj.jobs.qsize()==(expected=='ACCEPTED')
+        assert emitted[-1]['request_age_s']==age

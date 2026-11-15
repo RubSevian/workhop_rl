@@ -122,15 +122,15 @@ class CameraProcess:
         with self.condition:
             now=time.time_ns();alive=self.process.is_alive()
             timing,valid,error=self.health if self.health else (None,False,'')
-            ages={key:(now-timing[key])/1e9 if timing and key in timing else None
-                  for key in ('color_system_ns','depth_system_ns')}
+            ages={key:(now-timing[key])/1e9 if timing and type(timing.get(key)) is int and timing[key]>0 else None
+                  for key in ('color_global_ns','depth_global_ns')}
             reason=('CAMERA_CLOSED' if self.closed else
                     'CAMERA_PROCESS_ERROR' if self.error else
                     'CAMERA_PROCESS_EXITED' if not alive else
                     'CAMERA_HEALTH_MISSING' if not self.health else
                     'CAMERA_DECODE_INVALID' if not valid else
                     'CAMERA_ACQUISITION_ERROR' if error else
-                    'CAMERA_TIMESTAMP_MISSING' if any(v is None for v in ages.values()) else
+                    'CAMERA_CAPTURE_TIMESTAMP_UNAVAILABLE' if any(v is None for v in ages.values()) else
                     'CAMERA_TIMESTAMP_FUTURE' if any(v<0 for v in ages.values()) else
                     'CAMERA_FRAME_STALE' if any(v>ttl for v in ages.values()) else 'READY')
             received=getattr(self,'health_received_ns',None)
@@ -142,7 +142,7 @@ class CameraProcess:
                     'receiver_lock_wait_s','max_receiver_lock_wait_s')},
                 error=self.error or error,decode_valid=bool(valid),ttl_s=ttl,
                 observed_wall_ns=now,source_timestamps=dict(timing or {}),
-                color_age_s=ages['color_system_ns'],depth_age_s=ages['depth_system_ns'],
+                color_age_s=ages['color_global_ns'],depth_age_s=ages['depth_global_ns'],
                 ipc_health_age_s=(time.monotonic_ns()-received)/1e9 if received else None)
 
     def fresh(self, ttl):

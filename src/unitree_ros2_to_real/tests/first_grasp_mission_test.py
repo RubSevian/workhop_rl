@@ -1042,7 +1042,7 @@ class Integration(unittest.TestCase):
         buffer.arm([0.]*7,now,'arm');buffer.leg([0.,.8,-1.5]*4,now)
         self.assertEqual(buffer.snapshot(now).body,body)
         skew=SceneBuffer(cfg);skew.bodies.append(body)
-        skew.arm([0.]*7,now-60_000_000,'arm');skew.leg([0.,.8,-1.5]*4,now)
+        skew.arm([0.]*7,now-round(cfg['frames']['max_state_skew_s']*1e9)-1,'arm');skew.leg([0.,.8,-1.5]*4,now)
         with self.assertRaisesRegex(ValueError,'SKEW'):skew.snapshot(now)
 
     def test_historical_camera_pose_keeps_live_feedback_required(self):
@@ -1072,7 +1072,7 @@ class Integration(unittest.TestCase):
         planner.collision=NS(check_deadline=lambda:None);planner.compute_metrics={}
         planner.cfg=copy.deepcopy(CFG);planner.cfg['execution']['camera_admission_candidates']=1
         planner.feedback_ttl=.1;planner.last_frame_mono_ns=0
-        timing=dict(color_system_ns=9_500_000_000,depth_system_ns=9_500_000_000)
+        timing=dict(color_system_ns=9_500_000_000,depth_system_ns=9_500_000_000,color_global_ns=9_500_000_000,depth_global_ns=9_500_000_000)
         planner.camera=NS(get_frame=lambda:(np.zeros((2,2,3)),np.ones((2,2))),last_frame_timing=timing)
         planner.grasp={'camera':{'fps':30}}
         planner.eye=NS(chain=lambda *args:(np.eye(4),np.eye(4)))
@@ -1083,6 +1083,7 @@ class Integration(unittest.TestCase):
             self.assertEqual(sample['capture_mono_ns'],4_500_000_000)
             with self.assertRaisesRegex(ValueError,'RGBD_STALE_OR_REPEATED'):planner.frame(context)
             planner.last_frame_mono_ns=0;timing['color_system_ns']=timing['depth_system_ns']=10_000_000_000-int(CFG['execution']['camera_max_age_s']*1e9)-1_000_000
+            timing['color_global_ns']=timing['color_system_ns'];timing['depth_global_ns']=timing['depth_system_ns']
             with self.assertRaisesRegex(ValueError,'RGBD_STALE_OR_REPEATED'):planner.frame(context)
 
     def test_body_source_ignores_unrelated_tf_writers(self):

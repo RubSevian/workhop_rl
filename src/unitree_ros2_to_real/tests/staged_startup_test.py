@@ -30,7 +30,7 @@ class Camera:
         assert not self.closed
         time.sleep(.003);self.reads+=1
         stamp=time.time_ns()
-        self.last_frame_timing={'color_system_ns':stamp,'depth_system_ns':stamp}
+        self.last_frame_timing={'color_system_ns':stamp,'depth_system_ns':stamp,'color_global_ns':stamp,'depth_global_ns':stamp}
         return np.zeros((4,4,3),dtype=np.uint8),np.zeros((4,4),dtype=np.uint16)
 
 class StartupTests(unittest.TestCase):
@@ -60,6 +60,12 @@ class StartupTests(unittest.TestCase):
         from mission.compute_cancel import ComputeCancellation
         node.compute_cancel=ComputeCancellation()
         node.jobs=queue.Queue(1);node.completed=queue.Queue(1);node.receipts=Mock();node.short_journal=None
+        from mission.publisher_cache import EndpointCache
+        node.publisher_cache=EndpointCache(('/go2/mission/status','/go2/locomotion_status','/state_estimation'),.5)
+        node.lock=threading.Lock();node.odom_owner_gid=None
+        node.body_source=SimpleNamespace(provider=SimpleNamespace(last=None,fault=''))
+        node.get_publishers_info_by_topic=Mock(return_value=[SimpleNamespace(endpoint_gid=b'fixture-owner')])
+        node.refresh_publisher_cache()
         node.count_publishers=Mock(return_value=1);node.get_logger=Mock(return_value=Mock())
         return node
 
@@ -316,7 +322,7 @@ class StartupTests(unittest.TestCase):
         p.startup_checks=dict(geometry=True,yolo=True,graspnet=True,camera=False)
         camera=Camera();original=camera.get_frame;stamp=time.time_ns()
         def repeated():
-            frames=original();camera.last_frame_timing={'color_system_ns':stamp,'depth_system_ns':stamp};return frames
+            frames=original();camera.last_frame_timing={'color_system_ns':stamp,'depth_system_ns':stamp,'color_global_ns':stamp,'depth_global_ns':stamp};return frames
         camera.get_frame=repeated
         with patch('mission.camera_process.CameraProcess',
                    side_effect=lambda cfg,start_timeout,stop_timeout,mode:CameraPump(camera,stop_timeout,mode)):

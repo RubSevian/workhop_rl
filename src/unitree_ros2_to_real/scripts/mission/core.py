@@ -14,6 +14,7 @@ from .return_navigation import ReturnNavigation, RETURN_PHASES
 
 OBSERVATIONS = {'detect', 'observe_grasp', 'grasp_plan'}
 PRESET_COMPUTES = {'retry_home_open', 'scan_pose', 'scan_step', 'scan_return', 'refine', 'home'}
+OBSERVATION_WAIT_PHASES = {'BASE_SETTLE','ARM_SCAN_POSE','ARM_SEARCH','VIEW_REFINEMENT','PLAN_GRASP','RETURN_HOME'}
 
 def retryable_observation(reason):
     return transient_scene_error(reason) or reason in ('RGBD_STALE_OR_REPEATED', 'RGBD_SCENE_UNMATCHABLE', 'RGBD_TF_FEEDBACK_STALE')
@@ -210,6 +211,13 @@ class Mission:
             self.cancel(now,'COMPUTE_ACCEPTANCE_TIMEOUT:'+p['operation'],True)
         elif ack['accepted']:
             p.update(accepted=True,accepted_ns=ack['observed_ns'])
+        elif (ack.get('reason')=='PUBLISHER_CHECK_STALE'
+                and self.state in OBSERVATION_WAIT_PHASES
+                and p['operation'] in OBSERVATIONS|PRESET_COMPUTES):
+            # Explicitly rejected work never ran. A later retry gets a new id,
+            # while the existing stationary-recovery deadline stays bounded.
+            operation=p['operation'];self.pending=None
+            self.defer_observation('PUBLISHER_CHECK_STALE',now,operation)
         else:
             self.cancel(now,'COMPUTE_REJECTED:'+str(ack.get('reason','UNKNOWN')),True)
         return True
@@ -269,7 +277,7 @@ class Mission:
         if self.state in ('WAIT_GOAL','NAVIGATING'):return False
         perception=self.inputs['perception']
         reason='' if perception.get('ready') else perception.get('reason','PERCEPTION_INVALID')
-        stationary=(self.state in ('BASE_SETTLE','ARM_SCAN_POSE','ARM_SEARCH','VIEW_REFINEMENT','PLAN_GRASP','RETURN_HOME')
+        stationary=(self.state in OBSERVATION_WAIT_PHASES
                     and (not self.pending or (self.pending['kind']=='compute'
                          and self.pending['operation'] in OBSERVATIONS|PRESET_COMPUTES)))
         if stationary:

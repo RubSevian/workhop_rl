@@ -20,11 +20,11 @@ class FakeCamera:
     def get_frame(self):
         time.sleep(.01)
         stamp=self.cfg.get('stamp',time.time_ns())
-        self.last_frame_timing=dict(color_system_ns=stamp,depth_system_ns=stamp)
+        self.last_frame_timing=dict(color_system_ns=stamp,depth_system_ns=stamp,color_global_ns=stamp,depth_global_ns=stamp)
         return np.ones((2,2,3),dtype=np.uint8),np.ones((2,2),dtype=np.float32)
     def acquire_frames(self):
         time.sleep(.01);return self.cfg.get('stamp',time.time_ns())
-    def frame_timing(self,stamp):return dict(color_system_ns=stamp,depth_system_ns=stamp)
+    def frame_timing(self,stamp):return dict(color_system_ns=stamp,depth_system_ns=stamp,color_global_ns=stamp,depth_global_ns=stamp)
     def decode_frames(self,stamp):
         self.last_frame_timing=self.frame_timing(stamp)
         return np.ones((2,2,3),dtype=np.uint8),np.ones((2,2),dtype=np.float32)
@@ -37,19 +37,19 @@ class Tests(unittest.TestCase):
         from types import SimpleNamespace as NS
         c=CameraProcess.__new__(CameraProcess);c.condition=threading.Condition()
         c.closed=False;c.error='';c.process=NS(is_alive=lambda:True)
-        stamp=time.time_ns();c.health=({'color_system_ns':stamp,'depth_system_ns':stamp},True,'')
+        stamp=time.time_ns();c.health=({'color_system_ns':stamp,'depth_system_ns':stamp,'color_global_ns':stamp,'depth_global_ns':stamp},True,'')
         self.assertTrue(c.diagnostics(.6)['ready'])
-        c.health=({'color_system_ns':stamp-1_000_000_000,'depth_system_ns':stamp},True,'')
+        c.health=({'color_system_ns':stamp-1_000_000_000,'depth_system_ns':stamp,'color_global_ns':stamp-1_000_000_000,'depth_global_ns':stamp},True,'')
         d=c.diagnostics(.6);self.assertEqual(d['reason'],'CAMERA_FRAME_STALE')
         self.assertGreater(d['color_age_s'],.6);self.assertLess(d['depth_age_s'],.6)
-        c.health=({'color_system_ns':time.time_ns()+10_000_000_000,'depth_system_ns':stamp},True,'')
+        c.health=({'color_system_ns':time.time_ns()+10_000_000_000,'depth_system_ns':stamp,'color_global_ns':time.time_ns()+10_000_000_000,'depth_global_ns':stamp},True,'')
         self.assertEqual(c.diagnostics(.6)['reason'],'CAMERA_TIMESTAMP_FUTURE')
         stamp=time.time_ns()-1_500_000_000
-        c.health=({'color_system_ns':stamp,'depth_system_ns':stamp},True,'')
+        c.health=({'color_system_ns':stamp,'depth_system_ns':stamp,'color_global_ns':stamp,'depth_global_ns':stamp},True,'')
         self.assertTrue(c.diagnostics(2.)['ready'])
         self.assertEqual(c.diagnostics(2.)['source_timestamps']['color_system_ns'],stamp)
         stamp=time.time_ns()-2_100_000_000
-        c.health=({'color_system_ns':stamp,'depth_system_ns':stamp},True,'')
+        c.health=({'color_system_ns':stamp,'depth_system_ns':stamp,'color_global_ns':stamp,'depth_global_ns':stamp},True,'')
         self.assertEqual(c.diagnostics(2.)['reason'],'CAMERA_FRAME_STALE')
         c.health=(None,False,'');self.assertEqual(c.diagnostics(.6)['reason'],'CAMERA_DECODE_INVALID')
         c.health=(None,True,'SDK error');self.assertEqual(c.diagnostics(.6)['reason'],'CAMERA_ACQUISITION_ERROR')

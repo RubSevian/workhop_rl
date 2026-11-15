@@ -17,7 +17,7 @@ class Source:
         return dict(index=self.raw,stamp=self.stamp or time.time_ns())
     def frame_timing(self,frame):
         if frame is None:return None
-        return dict(color_system_ns=frame['stamp'],depth_system_ns=frame['stamp'])
+        return dict(color_system_ns=frame['stamp'],depth_system_ns=frame['stamp'],color_global_ns=frame['stamp'],depth_global_ns=frame['stamp'])
     def decode_frames(self,frame):
         self.decoded.append(frame['index']);self.last_frame_timing=self.frame_timing(frame)
         return np.full((2,2,3),frame['index']),np.full((2,2),frame['index'])

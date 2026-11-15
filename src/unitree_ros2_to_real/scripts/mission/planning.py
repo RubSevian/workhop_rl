@@ -101,11 +101,16 @@ class CameraPump:
                 processing_cpu_s=self.processing_cpu_s)
     def fresh(self,ttl):
         with self.condition:
+            from .camera_timing import capture_times
+            timing=self.raw_timing if self.processing_mode=='latest_raw' else (self.latest[2] if self.latest else None)
+            try:color_stamp,depth_stamp=capture_times(timing)
+            except ValueError:return False
             if self.processing_mode=='latest_raw':
                 return (not self.error and self.decode_valid and self.raw_timing is not None
-                    and 0<=(time.time_ns()-self.raw_timing['color_system_ns'])/1e9<=ttl
-                    and 0<=(time.time_ns()-self.raw_timing['depth_system_ns'])/1e9<=ttl)
-            return not self.error and self.latest is not None and 0<=(time.time_ns()-self.latest[2]['color_system_ns'])/1e9<=ttl
+                    and 0<=(time.time_ns()-color_stamp)/1e9<=ttl
+                    and 0<=(time.time_ns()-depth_stamp)/1e9<=ttl)
+            return (not self.error and self.latest is not None and 0<=(time.time_ns()-color_stamp)/1e9<=ttl
+                and 0<=(time.time_ns()-depth_stamp)/1e9<=ttl)
     def get_frame(self):
         with self.condition:
             request=0
@@ -169,7 +174,13 @@ class Planning:
         self.eye=EyeInHand(cfg['paths']['hand_eye'],self.fk,cfg['frames']['vehicle_to_mount'],self.feedback_ttl,fixed_joint(cfg['paths']['arm_description'],'arm_mount_to_base_link'),self.frames,compensation=self.grasp.get('calibration',{}).get('hand_eye_compensation_m',{}))
         self.eye.odom_max_age_ns=int(self.nav_ttl*1e9)
         report('collision_geometry')
-        self.collision=Collision(cfg,self.geometry)
+        if initialize_perception and cfg.get('compute',{}).get('collision_process',False):
+            from .collision_process import CollisionProcess,CollisionSupervisor
+            parameters={key:gcfg[key] for key in geometry_fields}
+            parameters.update(maximum_width_m=self.grasp['robot']['rars01']['max_grasp_width_m'],
+                              motor_angle_limit_rad=abs(gcfg['angle_open']))
+            self.collision=CollisionProcess(CollisionSupervisor(cfg),cfg,parameters)
+        else:self.collision=Collision(cfg,self.geometry)
         self.startup_checks['geometry']=True
         report(f'collision_geometry_ready cache_hits={self.collision.cache_hits} cache_misses={self.collision.cache_misses}')
         self.last_detection=None;self.scan_joints=None;self.last_frame_mono_ns=0
@@ -217,15 +228,21 @@ class Planning:
                 self.grasp['camera'].get('processing_mode','continuous'))
             deadline=self.camera_start_ns/1e9+self.cfg['startup']['camera_probe_timeout_s']
             count=0;last=0
+            timestamp_error=''
             while count<self.cfg['startup']['camera_probe_frames']:
-                if time.monotonic()>deadline:raise ValueError('CAMERA_PROBE_TIMEOUT')
+                if time.monotonic()>deadline:raise ValueError(timestamp_error or 'CAMERA_PROBE_TIMEOUT')
                 try:color,depth=self.camera.get_frame()
                 except ValueError as error:
                     if str(error)=='RGBD_TIMEOUT':continue
                     raise
                 timing=self.camera.last_frame_timing
-                stamp=timing['color_system_ns'];depth_stamp=timing['depth_system_ns']
-                if (stamp<=last or not 0<=(time.time_ns()-stamp)/1e9<=self.cfg['execution']['camera_max_age_s']
+                from .camera_timing import capture_times
+                try:stamp,depth_stamp=capture_times(timing)
+                except ValueError as error:
+                    timestamp_error=str(error);continue
+                timestamp_error=''
+                wall=time.time_ns()
+                if (stamp<=last or any(not 0<=(wall-s)/1e9<=self.cfg['execution']['camera_max_age_s'] for s in (stamp,depth_stamp))
                         or abs(stamp-depth_stamp)>1e9/self.grasp['camera']['fps']):continue
                 if (color.ndim!=3 or color.shape[2]!=3 or depth.shape!=color.shape[:2]
                         or not np.isfinite(color).all() or not np.isfinite(depth).all()
@@ -260,6 +277,10 @@ class Planning:
         self.geometry_only_controlled_stop=True
 
     def readiness(self):
+        collision=getattr(self,'collision',None)
+        if (not getattr(self,'_closed',False) and hasattr(collision,'is_alive')
+                and not collision.is_alive()):
+            return dict(ready=False,reason='COLLISION_PROCESS_EXITED')
         if getattr(self,'geometry_only_controlled_stop',False):
             ready=not getattr(self,'_closed',False) and self.startup_checks.get('geometry') is True and self.camera_mode=='standby'
             return dict(ready=ready,reason='READY' if ready else 'CONTROLLED_STOP_GEOMETRY_NOT_READY')
@@ -302,7 +323,8 @@ class Planning:
                     lambda frame:self._admit_frame(frame,lambda cap,ros:context(cap,ros,wait=False)),
                     self.collision.check_deadline,self.cfg['execution']['camera_max_age_s'],self.cfg['execution']['tick_s'])
             except ValueError as error:
-                if str(error) not in ('RGBD_STALE_OR_REPEATED','RGBD_SCENE_UNMATCHABLE'):raise
+                if str(error) not in ('RGBD_STALE_OR_REPEATED','RGBD_SCENE_UNMATCHABLE',
+                        'CAMERA_CAPTURE_TIMESTAMP_UNAVAILABLE','RGBD_CLOCK_SAMPLE_UNCERTAIN'):raise
                 metrics=self.compute_metrics
                 metrics['camera_admission_discarded']=metrics.get('camera_admission_discarded',0)+1
                 if attempt+1==attempts:raise
@@ -318,13 +340,32 @@ class Planning:
             metrics['frame_capture_wait_s']=metrics.get('frame_capture_wait_s',0.)+time.monotonic()-started
         timing=getattr(self.camera,'last_frame_timing',None)
         if color is None or depth is None or timing is None:raise ValueError('RGBD_TIMESTAMPS_MISSING')
-        stamp=timing['color_system_ns'];depth_stamp=timing['depth_system_ns']
+        from .camera_timing import capture_times
+        stamp,depth_stamp=capture_times(timing)
         # Both timestamps must identify the same paired frame. The tolerance is
         # one configured camera period, not an invented fresh stamp after CUDA.
         if abs(stamp-depth_stamp)>1e9/self.grasp['camera']['fps']:raise ValueError('RGBD_PAIR_SKEW')
-        wall,mono=time.time_ns(),time.monotonic_ns()
+        mono_before=time.monotonic_ns();wall=time.time_ns();mono_after=time.monotonic_ns()
+        span=mono_after-mono_before
+        if not 0<=span<=round(self.cfg['frames']['max_state_skew_s']*1e9):
+            raise ValueError('RGBD_CLOCK_SAMPLE_UNCERTAIN')
+        mono=(mono_before+mono_after)//2
+        metrics=getattr(self,'compute_metrics',{})
+        metrics['camera_timing']=dict(capture_source='sdk_global',color_global_ns=stamp,
+            depth_global_ns=depth_stamp,color_system_ns=timing.get('color_system_ns'),
+            depth_system_ns=timing.get('depth_system_ns'),color_device_us=timing.get('color_device_us'),
+            depth_device_us=timing.get('depth_device_us'),application_wall_ns=wall,application_mono_ns=mono,
+            host_clock_pair_span_ns=span,host_clock_offset_ns=wall-mono,
+            capture_to_application_s=(wall-stamp)/1e9,
+            capture_to_sdk_receive_s=None if not timing.get('color_system_ns') else (timing['color_system_ns']-stamp)/1e9)
+        device=timing.get('color_device_us');previous=getattr(self,'_camera_clock_sample',None)
+        sample=(id(self.camera),device,stamp)
+        if previous and previous[0]==sample[0] and type(device) is int and type(previous[1]) is int:
+            metrics['camera_timing']['mapping_offset_change_ns']=(stamp-previous[2])-1000*(device-previous[1])
+        self._camera_clock_sample=sample
         capture_mono=mono-(wall-stamp)
-        if capture_mono<=self.last_frame_mono_ns or not 0<=(mono-capture_mono)/1e9<=self.cfg['execution']['camera_max_age_s']:
+        if (capture_mono<=self.last_frame_mono_ns
+                or any(not 0<=(wall-s)/1e9<=self.cfg['execution']['camera_max_age_s'] for s in (stamp,depth_stamp))):
             raise ValueError('RGBD_STALE_OR_REPEATED')
         self.last_frame_mono_ns=capture_mono
         return color,depth,capture_mono,stamp,dict(timing)
@@ -1069,6 +1110,10 @@ class Planning:
         except Exception as error:errors.append(str(error))
         finally:
             self.worker=None;self.yolo_worker=None;self.last_detection=None
+        try:
+            collision=getattr(self,'collision',None)
+            if hasattr(collision,'close'):collision.close()
+        except Exception as error:errors.append(str(error))
         import gc
         gc.collect()
         torch=sys.modules.get('torch')

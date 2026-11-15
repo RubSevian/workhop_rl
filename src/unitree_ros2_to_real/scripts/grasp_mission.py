@@ -3,6 +3,7 @@
 import json
 from mission.plan_wire import encode_plan
 from mission.tick_timing import TickTiming
+from mission.publisher_cache import EndpointCache
 from pathlib import Path
 import time
 import uuid
@@ -80,6 +81,11 @@ class Coordinator(Node):
         if self.arm_state_transport=='typed':self.topics['owner']='/rars01/commissioning/fast_state'
         self.gids={};self.gid_since={};self.base_stamp=0;self.stop_home=None;self.stop_home_attempted=False;self.cancel_future=None;self.owner_cancel_ack=False
         self.home_dispatch=HomeDispatch();self.stop_home_status=None;self.stop_home_result='';self.cancel_retry_at=0.
+        graph_topics=[*self.topics.values(),'/rars01/mission/computed','/rars01/mission/compute_receipt',
+            '/state_estimation','/go2/scene/leg_samples' if self.cfg['frames'].get('leg_state_transport','raw')=='native_batch' else '/lowstate']
+        self.publisher_cache=EndpointCache(graph_topics,self.cfg['execution'].get('coordinator_publisher_check_max_age_s',1.))
+        self.refresh_publisher_cache()
+        self.create_timer(self.cfg['execution'].get('coordinator_publisher_check_period_s',.1),self.refresh_publisher_cache)
         self.status_subscriptions={}
         for name,topic in self.topics.items():
             kind=String
@@ -104,9 +110,34 @@ class Coordinator(Node):
         self.create_timer(self.cfg['execution']['tick_s'],self.tick)
         self.get_logger().info('Mission preloaded DISARMED; physical blockers: '+', '.join(self.blockers))
 
+    def get_publishers_info_by_topic(self,topic_name,no_mangle=False):
+        # Only the refresh timer queries DDS. All admission paths retain GIDs.
+        cache=getattr(self,'publisher_cache',None)
+        return () if cache is None or no_mangle else cache.endpoints(topic_name,time.monotonic_ns())
+
+    def count_publishers(self,topic_name):
+        return len(self.get_publishers_info_by_topic(topic_name))
+
+    def refresh_publisher_cache(self):
+        self.publisher_cache.refresh(lambda topic:super(Coordinator,self).get_publishers_info_by_topic(topic))
+        for name,topic in self.topics.items():
+            publishers=self.get_publishers_info_by_topic(topic)
+            if len(publishers)!=1:
+                self.engine.received.pop(name,None);continue
+            gid=bytes(publishers[0].endpoint_gid);old=self.gids.get(name)
+            if old is not None and old!=gid and self.engine.state not in ('IDLE',*TERMINAL):
+                self.engine.cancel(time.monotonic(),'PUBLISHER_CHANGED:'+name)
+            if old!=gid:
+                self.gids[name]=gid
+                self.gid_since[name]=time.monotonic_ns()
+                self.engine.received.pop(name,None)
+
     def return_to_start(self, request, response):
         if not self.physical or self.blockers:
             response.success=False;response.message='RETURN_PHYSICAL_NOT_READY';return response
+        graph_reason=self.publisher_cache.reason(time.monotonic_ns())
+        if graph_reason:
+            response.success=False;response.message='RETURN_'+graph_reason;return response
         if not all(self.count_publishers(topic)==1 for topic in self.topics.values()):
             response.success=False;response.message='RETURN_SOURCE_OWNER_NOT_UNIQUE';return response
         if self.return_goal_pub.get_subscription_count()<2:
@@ -226,8 +257,8 @@ class Coordinator(Node):
 
     def refresh_scene(self):
         try:
-            body=self.body_source.select(self.engine.inputs.get('nav',{}).get('session_id',''))
-            if body:self.scene_buffer.bodies.append(body)
+            bodies=self.body_source.select_many(self.engine.inputs.get('nav',{}).get('session_id',''))
+            self.scene_buffer.bodies.extend(bodies)
             dispatch_pending(self.owner_subscription,lambda msg:self.observe('owner',msg,None))
             scene=self.scene_buffer.snapshot(time.monotonic_ns())
             body=scene.body
@@ -309,6 +340,12 @@ class Coordinator(Node):
         timing.mark("tf")
         self.refresh_scene()
         timing.mark("scene")
+        # Scene/TF batch processing may outlast a status lease. Consume samples
+        # that actually arrived during that work before deciding freshness.
+        # Keep producer stamps, graph identity and the normal callback checks.
+        for name,subscription in self.status_subscriptions.items():
+            dispatch_pending(subscription,lambda msg,n=name:self.observe(n,msg,None))
+        timing.mark("input_recheck")
         now=time.monotonic();e=self.engine
         effects=e.step(now,self.get_clock().now().nanoseconds) if self.physical and not self.blockers else e.drain()
         timing.mark('engine_step')
@@ -332,6 +369,7 @@ class Coordinator(Node):
             owner_fresh=e.fresh('owner',now),owner_mission_capable=owner.get('mission_capable') is True,
             owner_feedback=owner.get('feedback_ready') is True,owner_target=owner.get('target_valid') is True,
             cancel_service=self.cancel.service_is_ready(),home_service=self.home.service_is_ready())
+        readiness_checks['publisher_graph']=not self.publisher_cache.reason(time.monotonic_ns())
         publisher_counts={name:self.count_publishers(topic) for name,topic in self.topics.items()}
         readiness_checks.update({'publisher:'+name:count==1 for name,count in publisher_counts.items()})
         readiness_blockers=[name for name,valid in readiness_checks.items() if not valid]
@@ -347,6 +385,7 @@ class Coordinator(Node):
                     navigation_session_id=e.inputs.get('nav',{}).get('session_id',''),
                     goal_revision=e.revision,phase=e.state,ready=bool(ready),physical=bool(self.physical),base_locked=e.state in ARM_PHASES|TERMINAL,blockers=self.blockers,
                     scene_error=self.scene_error,readiness_blockers=readiness_blockers,publisher_counts=publisher_counts)
+        health['publisher_graph']=self.publisher_cache.status(time.monotonic_ns())
         health.update(return_request_ns=e.return_navigation.request_ns,
                       return_target=e.return_navigation.target(),
                       home_completed_ns=e.base_motion_window['home_completed_ns'],
@@ -374,7 +413,8 @@ class Coordinator(Node):
         blocker=home_dispatch_blocker(e,now,physical=self.physical,blockers=self.blockers,
             cancel_ack=self.owner_cancel_ack,
             services_ready=self.cancel.service_is_ready() and self.home.service_is_ready(),
-            unique_publishers=all(self.count_publishers(topic)==1 for topic in self.topics.values()))
+            unique_publishers=(not self.publisher_cache.reason(time.monotonic_ns())
+                and all(self.count_publishers(topic)==1 for topic in self.topics.values())))
         if not blocker:
             try:stop_deadline=home_deadline(r3,time.monotonic_ns())
             except ValueError as error:blocker=str(error)

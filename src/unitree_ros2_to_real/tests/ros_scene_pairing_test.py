@@ -42,6 +42,7 @@ class PairingTests(unittest.TestCase):
     def setUp(self):
         self.now=10**12
         self.cfg=copy.deepcopy(CFG)
+        self.cfg['frames']['max_state_skew_s']=.05 # Unit cases below exercise 50 ms selection.
         self.buffer=BodyTransformBuffer(self.cfg['frames']['odometry_buffer_size'])
         self.buffer.set_transform_static(tf('map','camera_init'),'test')
         self.buffer.set_transform_static(tf('aft_mapped','vehicle'),'test')
@@ -127,6 +128,49 @@ class PairingTests(unittest.TestCase):
         self.source.push(odom(self.now))
         self.assertEqual(self.source.select('nav').ros_ns,self.now)
 
+    def test_slow_scene_tick_retains_intermediate_verified_pairs(self):
+        self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test')
+        self.source.push(odom(self.now));initial=self.source.select('nav')
+        self.assertIsNotNone(initial)
+        start=self.now
+        stamps=[start+i*10_000_000 for i in range(1,22)]
+        for stamp in stamps:
+            self.source.push(odom(stamp));self.buffer.set_transform(tf('camera_init','aft_mapped',stamp),'test')
+        self.now=stamps[-1]
+        selected=self.source.select_many('nav')
+        self.assertEqual([b.ros_ns for b in selected],stamps)
+        self.assertEqual([b.mono_ns for b in selected],stamps)
+        self.assertEqual(self.source.select_many('nav'),[])
+        self.assertEqual(initial.ros_ns,start)
+
+    def test_continuous_input_faster_than_history_budget_keeps_live_pose_and_capture(self):
+        self.cfg['frames']['max_state_skew_s']=.15
+        self.cfg['frames']['scene_pair_batch_budget_s']=.01
+        self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test')
+        self.source.push(odom(self.now));self.scene.bodies.append(self.source.select('nav'))
+        self.live();read=self.source.read
+        def costly_read(msg,nav):
+            body=read(msg,nav)
+            self.now+=12_000_000 # One verified pair already exceeds history budget.
+            return body
+        with patch.object(self.source,'read',side_effect=costly_read):
+            for _ in range(60):
+                start=self.now
+                stamps=[start+i*10_000_000 for i in range(1,6)]
+                for stamp in stamps:
+                    self.source.push(odom(stamp))
+                    self.buffer.set_transform(tf('camera_init','aft_mapped',stamp),'test')
+                    self.live(stamp)
+                self.now=stamps[-1]
+                selected=self.source.select_many('nav');self.scene.bodies.extend(selected)
+                self.assertEqual(selected[-1].ros_ns,stamps[-1],
+                    'History work must not starve the newest available exact pair')
+                self.assertLessEqual(self.now-selected[-1].mono_ns,50_000_000)
+                capture=self.now-40_000_000
+                snapshot=self.scene.snapshot(self.now,capture)
+                self.assertEqual(snapshot.body.mono_ns,capture)
+                self.assertIsNotNone(snapshot.capture_support)
+
     def test_pair_dropout_cannot_renew_freshness(self):
         self.live();self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test')
         self.source.push(odom(self.now));self.scene.bodies.append(self.source.select('nav'))
@@ -136,6 +180,87 @@ class PairingTests(unittest.TestCase):
             self.assertIsNone(self.source.select('nav'))
         self.assertEqual(self.source.provider.last.mono_ns,original)
         with self.assertRaisesRegex(ValueError,'STALE:body'):self.scene.snapshot(self.now)
+
+    def test_cached_odom_owner_avoids_dds_queries_and_rejects_expiry(self):
+        from mission.publisher_cache import EndpointCache
+        from unittest.mock import Mock
+        self.source.owner_cache=EndpointCache(('/state_estimation',),.5)
+        self.source.owner_cache.refresh(lambda _:[NS(endpoint_gid=b'one')],lambda:self.now)
+        self.node.get_publishers_info_by_topic=Mock(side_effect=AssertionError('unexpected DDS query'))
+        self.source.push(odom(self.now));self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test')
+        self.assertEqual(len(self.source.select_many('nav')),1)
+        for _ in range(100):self.assertEqual(self.source.select_many('nav'),[])
+        self.now+=10_000_000
+        self.source.push(odom(self.now));self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test')
+        self.assertEqual(self.source.select_many('nav')[-1].ros_ns,self.now)
+        self.node.get_publishers_info_by_topic.assert_not_called()
+        self.now+=500_000_001
+        self.source.push(odom(self.now));self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test')
+        with self.assertRaisesRegex(ValueError,'PUBLISHER_CHECK_STALE'):self.source.select_many('nav')
+        self.assertEqual(self.source.provider.fault,'')
+
+    def test_scene_history_batch_has_count_and_elapsed_limits(self):
+        self.source.provider.last=self.body(self.now)
+        self.source.last_input_stamp=self.now+1
+        self.cfg['frames']['scene_pair_batch_size']=3
+        sample=self.body(self.now+1)
+        with patch.object(self.source,'select',return_value=sample) as select:
+            self.assertEqual(len(self.source.select_many('nav')),3)
+            self.assertEqual(select.call_count,3)
+        self.cfg['frames']['scene_pair_batch_size']=32
+        self.cfg['frames']['scene_pair_batch_budget_s']=.01
+        with patch.object(self.source,'select',return_value=sample) as select,\
+                patch('mission.ros_scene.time.monotonic_ns',side_effect=[self.now,self.now+10_000_000,self.now+10_000_001]):
+            self.assertEqual(len(self.source.select_many('nav')),1)
+            self.assertEqual(select.call_count,1)
+        self.assertIsNone(self.source._batch_odom_owner)
+
+    def test_history_expiring_during_lookup_does_not_hide_current_pair(self):
+        start=self.now
+        self.buffer.set_transform(tf('camera_init','aft_mapped',start),'test')
+        self.source.push(odom(start));self.source.select('nav')
+        old,current=start+5_000_000,start+2_000_000_000
+        for stamp in (old,current):
+            self.source.push(odom(stamp));self.buffer.set_transform(tf('camera_init','aft_mapped',stamp),'test')
+        self.now=current;read=self.source.read
+        def delayed(msg,nav):
+            stamp=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
+            if stamp==old:self.now+=20_000_000
+            return read(msg,nav)
+        with patch.object(self.source,'read',side_effect=delayed):selected=self.source.select_many('nav')
+        self.assertEqual(selected[-1].ros_ns,current)
+        self.assertEqual(self.source.provider.fault,'')
+
+    def test_history_discontinuity_is_not_hidden_by_current_pair_reservation(self):
+        start=self.now
+        self.buffer.set_transform(tf('camera_init','aft_mapped',start),'test')
+        self.source.push(odom(start));self.source.select('nav')
+        for stamp,x in ((start+10_000_000,.26),(start+20_000_000,0.)):
+            message=odom(stamp);message.pose.pose.position.x=x;self.source.push(message)
+            transform=tf('camera_init','aft_mapped',stamp);transform.transform.translation.x=x
+            self.buffer.set_transform(transform,'test')
+        self.now=start+20_000_000
+        with self.assertRaisesRegex(ValueError,'ODOMETRY_DISCONTINUITY'):self.source.select_many('nav')
+        self.assertEqual(self.source.provider.fault,'ODOMETRY_DISCONTINUITY')
+
+    def test_unusable_old_tf_chains_do_not_starve_current_exact_pair(self):
+        from mission.ros_scene import PairCandidateMismatch
+        start=self.now
+        self.buffer.set_transform(tf('camera_init','aft_mapped',start),'test')
+        self.source.push(odom(start));self.source.select('nav')
+        count=self.cfg['frames']['tf_lookup_attempts_per_tick']+1
+        stamps=[start+i*10_000_000 for i in range(1,count+1)]
+        for stamp in stamps:
+            self.source.push(odom(stamp));self.buffer.set_transform(tf('camera_init','aft_mapped',stamp),'test')
+        self.now=stamps[-1];read=self.source.read
+        def delayed_chain(msg,nav):
+            stamp=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
+            if stamp<stamps[-1]:raise PairCandidateMismatch('old chain unavailable')
+            return read(msg,nav)
+        with patch.object(self.source,'read',side_effect=delayed_chain):selected=self.source.select_many('nav')
+        self.assertEqual([b.ros_ns for b in selected],[stamps[-1]])
+        self.assertEqual(selected[0].mono_ns,stamps[-1])
+        self.assertEqual(self.source.diagnostics['scene_batch']['current_pair_fallbacks'],1)
 
     def test_time_reset_latches_and_duplicate_does_not_refresh(self):
         self.source.push(odom(self.now));self.source.push(odom(self.now))
@@ -213,9 +338,12 @@ class PairingTests(unittest.TestCase):
         from grasp_perception import Perception
         stamp=self.now-200_000_000
         self.live(stamp);self.scene.bodies.append(self.body(stamp));self.live()
-        node=NS(lock=threading.Lock(),scene_buffer=self.scene,cfg=self.cfg,
+        node=NS(publisher_cache=NS(reason=lambda _:''),lock=threading.Lock(),scene_buffer=self.scene,cfg=self.cfg,
                 body_source=NS(provider=NS(fault='')),scene_error='SCENE_SNAPSHOT_SKEW')
         sample=Perception.sample_context(node,None,None)
+        node.publisher_cache.reason=lambda _:'PUBLISHER_CHECK_STALE'
+        with self.assertRaisesRegex(ValueError,'PUBLISHER_CHECK_STALE'):Perception.sample_context(node,None,None)
+        node.publisher_cache.reason=lambda _:''
         self.assertEqual(sample['capture_ns'],stamp)
         self.assertEqual(sample['feedback_ns'],stamp)
         self.assertEqual(sample['odom_mono_ns'],stamp)
@@ -242,8 +370,11 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(snapshot.feedback_ns,older)
         self.assertEqual(self.scene.selection['skipped_newer_incomplete'],1)
         validate_scene_data(snapshot.data(),self.cfg,self.now,'nav','arm')
-        # A camera at newer cannot silently inherit older's exposure/geometry.
-        with self.assertRaisesRegex(ValueError,'SKEW'):self.scene.snapshot(self.now,newer)
+        # Camera-only 150 ms can use the measured older joints, but keeps
+        # their real timestamps and the pose at the actual exposure.
+        image=self.scene.snapshot(self.now,newer)
+        self.assertEqual(image.body.mono_ns,newer)
+        self.assertEqual(image.feedback_ns,older)
         self.now+=round(self.cfg['limits']['sensor_age_s']*1e9)+1;self.live()
         with self.assertRaisesRegex(ValueError,'STALE:body'):self.scene.snapshot(self.now)
 
@@ -287,7 +418,7 @@ class PairingTests(unittest.TestCase):
         from grasp_mission import Coordinator
         output=[];observations={}
         backend=NS(compute_metrics={},readiness=lambda:dict(ready=True,reason='READY'),collision=NS(last_stats={}),sensors_ready=lambda:True,startup_checks=dict(geometry=True,yolo=True,graspnet=True,camera=True),camera_mode='standby')
-        perception=NS(cfg=self.cfg,body_source=self.source,scene_buffer=self.scene,
+        perception=NS(publisher_cache=NS(reason=lambda _:'',status=lambda _:{}),cfg=self.cfg,body_source=self.source,scene_buffer=self.scene,
             leg_reader=NS(status=lambda:dict(mode='test',projected=0,fallback=0)),leg_receive_stats={},
             navigation_session='nav',lock=contextlib.nullcontext(),scene_error='',backend=backend,
             reason='READY',busy=False,controlled_stop=False,r3_phase='',vision_cancel_complete=False,vision_reloading=False,last_request=0,request_session='',last_compute={},startup_checks=backend.startup_checks,

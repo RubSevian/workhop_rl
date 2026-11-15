@@ -37,6 +37,8 @@ from mission.leg_state_reader import LegStateReader
 from mission.ros_scene import ROSBodySource, report_scene
 from mission.startup import MARKER,verified
 from mission.short_journal import make_short_journal
+from mission.publisher_cache import EndpointCache
+from mission.compute_scheduling import thread_counters,thread_elapsed
 
 class Perception(Node):
     shutdown_budget_s=12. # Includes bounded model/camera worker teardown before DDS.
@@ -57,6 +59,12 @@ class Perception(Node):
         self.arm_state_transport=self.declare_parameter('arm_state_transport','yaml').value
         if self.arm_state_transport not in ('yaml','typed'):raise ValueError('ARM_STATE_TRANSPORT')
         self.owner_topic='/rars01/commissioning/fast_state' if self.arm_state_transport=='typed' else '/rars01/commissioning/state'
+        leg_topic='/go2/scene/leg_samples' if self.cfg['frames'].get('leg_state_transport','raw')=='native_batch' else '/lowstate'
+        self.publisher_cache=EndpointCache((self.owner_topic,leg_topic,'/go2/navigation/status',
+            '/go2/locomotion_status','/go2/mission/status','/rars01/mission/compute','/state_estimation'),
+            self.cfg['execution'].get('publisher_check_max_age_s',.5))
+        self.body_source.owner_cache=self.publisher_cache
+        self.odom_owner_gid=None
         self.navigation_session='';self.scene_error='';self.last_navigation_stamp=0
         self.controlled_stop=False;self.r3_output_stopped=False;self.r3_state='';self.vision_reloading=False;self.r3_phase='';self.last_r3_stamp=0;self.vision_cancel_complete=False;self.cancel_thread=None
         physical=self.declare_parameter('physical',False).value
@@ -95,6 +103,7 @@ class Perception(Node):
         self.create_subscription(String,'/rars01/mission/compute',self.request,1)
         self.create_subscription(String,'/go2/locomotion_status',self.r3_status,1)
         self.mission_status_subscription=self.create_subscription(String,'/go2/mission/status',self.mission_status,1)
+        self.create_timer(self.cfg['execution'].get('publisher_check_period_s',.1),self.refresh_publisher_cache)
         self.create_timer(self.cfg['execution']['tick_s'],self.tick)
         if physical and self.cfg['physical_enabled'] and not blockers(self.cfg):
             self.reason='INITIALIZING'
@@ -103,7 +112,7 @@ class Perception(Node):
         elif physical:self.reason='PHYSICAL_NOT_READY:'+','.join(blockers(self.cfg))
 
     def r3_status(self,msg):
-        if self.count_publishers('/go2/locomotion_status')!=1:return
+        if not self.publisher_cache.unique('/go2/locomotion_status',time.monotonic_ns()):return
         try:
             data=decode_status(msg.data);stamp=data['observed_ns'];now=time.monotonic_ns()
             if type(stamp) is not int or stamp<=self.last_r3_stamp or not 0<=(now-stamp)/1e9<=self.cfg['execution']['heartbeat_ttl_s']:return
@@ -131,7 +140,7 @@ class Perception(Node):
         if (not getattr(self,'controlled_stop',False) or self.r3_state!='SYSTEM_HOLD'
                 or not self.vision_cancel_complete or self.busy or not self.r3_output_stopped
                 or not 0<=(time.monotonic_ns()-self.last_r3_stamp)/1e9<=self.cfg['execution']['heartbeat_ttl_s']
-                or self.count_publishers('/go2/locomotion_status')!=1):return
+                or not self.publisher_cache.unique('/go2/locomotion_status',time.monotonic_ns())):return
         self.vision_reloading=True
         try:
             self.backend.geometry_only_controlled_stop=False
@@ -145,7 +154,7 @@ class Perception(Node):
         finally:self.vision_reloading=False
 
     def owner(self,msg):
-        if self.count_publishers(getattr(self,'owner_topic','/rars01/commissioning/state'))!=1:return
+        if not self.publisher_cache.unique(self.owner_topic,time.monotonic_ns()):return
         try:
             batch=take_batch(getattr(self,'owner_subscription',None),msg,self.cfg['frames'].get('arm_history_depth',1))
             values=[to_mapping(m) if getattr(self,'arm_state_transport','yaml')=='typed' else decode_status(m.data) for m in batch]
@@ -168,7 +177,7 @@ class Perception(Node):
         self.body_source.push_batch(self.odometry_subscription,msg)
 
     def nav_status(self,msg):
-        if self.count_publishers('/go2/navigation/status')!=1:return
+        if not self.publisher_cache.unique('/go2/navigation/status',time.monotonic_ns()):return
         try:
             data=json.loads(msg.data)
             stamp=data['observed_ns']
@@ -179,7 +188,7 @@ class Perception(Node):
         except (ValueError,KeyError,TypeError):return
 
     def leg_batch(self,msg):
-        if self.count_publishers('/go2/scene/leg_samples')!=1:return
+        if not self.publisher_cache.unique('/go2/scene/leg_samples',time.monotonic_ns()):return
         latest=None
         for batch in take_batch(self.native_leg_subscription,msg,32):
             try:
@@ -187,7 +196,7 @@ class Perception(Node):
             except (ValueError,TypeError):continue
 
     def lowstate(self,msg):
-        if self.count_publishers('/lowstate')!=1:return
+        if not self.publisher_cache.unique('/lowstate',time.monotonic_ns()):return
         try:tick,q=self.leg_reader.read(msg)
         except (ValueError,TypeError,RuntimeError):self.scene_error='INVALID_LEG_SNAPSHOT';return
         if self.last_leg_tick is not None and not 0<(tick-self.last_leg_tick)%2**32<2**31:return
@@ -195,6 +204,21 @@ class Perception(Node):
         with self.lock:
             try:self.scene_buffer.leg(q,time.monotonic_ns())
             except ValueError:self.scene_error='INVALID_LEG_SNAPSHOT'
+
+    def refresh_publisher_cache(self):
+        def bind_owner(started,values):
+            endpoints=values.get('/state_estimation',())
+            if len(endpoints)!=1:return
+            gid=bytes(endpoints[0].endpoint_gid)
+            with self.lock:
+                if not 0<=time.monotonic_ns()-started<=self.publisher_cache.max_age_ns:return
+                if (self.odom_owner_gid is not None and self.odom_owner_gid!=gid
+                        and self.body_source.provider.last is not None):
+                    self.body_source.provider.fault='BODY_TF_EPOCH_CHANGED'
+                self.odom_owner_gid=gid
+        # DDS queries run outside the scene lock. Revoke an old epoch BEFORE
+        # publishing the fresh graph row, so a worker cannot combine them.
+        self.publisher_cache.refresh(self.get_publishers_info_by_topic,before_publish=bind_owner)
 
     def sample_context(self,capture_ns,ros_ns,*,wait=True):
         def read():
@@ -204,6 +228,8 @@ class Perception(Node):
             try:
                 with self.lock:
                     if self.body_source.provider.fault:raise ValueError(self.body_source.provider.fault)
+                    graph_reason=self.publisher_cache.reason(time.monotonic_ns())
+                    if graph_reason:raise ValueError(graph_reason)
                     if self.scene_error and not transient_scene_error(self.scene_error):raise ValueError(self.scene_error)
                     try:
                         return self.scene_buffer.snapshot(time.monotonic_ns(),capture_ns)
@@ -235,7 +261,7 @@ class Perception(Node):
                     odom_vehicle=body.map_vehicle,body=body,scene_snapshot=snapshot.data())
 
     def mission_status(self,msg):
-        if self.count_publishers('/go2/mission/status')!=1:return
+        if not self.publisher_cache.unique('/go2/mission/status',time.monotonic_ns()):return
         try:
             status=json.loads(msg.data)
             stamp=status['observed_ns']
@@ -247,32 +273,39 @@ class Perception(Node):
         except (ValueError,KeyError,TypeError):return
 
     def request(self,msg):
-        from mission.compute_admission import receipt
-        if self.count_publishers('/rars01/mission/compute')!=1:return
+        from mission.compute_admission import receipt,request_max_age
         try:
             if len(msg.data)>2000000:raise ValueError('oversized')
             d=json.loads(msg.data);stamp=d['observed_ns']
             # Validate receipt fields before mutating the queue or cancellation identity.
             ack=receipt(d,False,'',time.monotonic_ns())
+            # Rare admission: verify the graph directly, even with a warm cache.
+            self.refresh_publisher_cache()
+            now_ns=time.monotonic_ns()
+            max_age=request_max_age(self.cfg)
             reason=('BACKEND_NOT_READY' if self.backend is None else
                     'BUSY' if self.busy else
+                    self.publisher_cache.reason(now_ns) if self.publisher_cache.reason(now_ns) else
                     'CONTROLLED_STOP' if getattr(self,'controlled_stop',False) and (d.get('operation')!='home' or self.r3_phase not in CONTROLLED_HOME_PHASES or not self.vision_cancel_complete) else
-                    'REQUEST_STALE' if not 0<=(time.monotonic_ns()-stamp)/1e9<=self.cfg['execution']['heartbeat_ttl_s'] else
+                    'REQUEST_STALE' if type(stamp) is not int or not 0<=(now_ns-stamp)/1e9<=max_age else
                     'REQUEST_NOT_NEW' if d['id']<=self.last_request else
                     'SESSION_CHANGED' if self.request_session and d['session_id']!=self.request_session else
                     'QUEUE_FULL' if self.jobs.full() else '')
+            ack.update(reason=reason or 'ACCEPTED',accepted=not bool(reason),observed_ns=now_ns,
+                request_age_s=(now_ns-stamp)/1e9 if type(stamp) is int else None,
+                request_max_age_s=max_age)
             if reason:
-                ack['reason']=reason
                 self.receipts.publish(String(data=json.dumps(ack)))
                 if self.short_journal is not None:self.short_journal.put('compute_rejected',receipt=ack)
                 return
             self.request_session=d['session_id'];self.last_request=d['id'];self.busy=True;self.started=time.monotonic()
             self.compute_cancel.begin(d)
             self.jobs.put_nowait(d)
-            self.receipts.publish(String(data=json.dumps(receipt(d,True,'ACCEPTED',time.monotonic_ns()))))
+            self.receipts.publish(String(data=json.dumps(ack)))
             journal=getattr(self,'short_journal',None)
             if journal is not None:
-                journal.put('compute_started',request_id=d['id'],mission_session_id=d['session_id'],operation=d['operation'])
+                journal.put('compute_started',request_id=d['id'],mission_session_id=d['session_id'],operation=d['operation'],
+                    request_age_s=ack['request_age_s'],request_max_age_s=max_age,request_bytes=len(msg.data.encode('utf-8')))
         except (ValueError,KeyError,TypeError,queue.Full):return
 
     def service_camera_intent(self):
@@ -327,7 +360,7 @@ class Perception(Node):
                 out={k:request[k] for k in ('id','session_id','navigation_session_id','owner_session_id','goal_revision')}
                 if getattr(self,'controlled_stop',False) and (request['operation']!='home' or self.r3_phase not in CONTROLLED_HOME_PHASES):
                     self.busy=False;continue
-                compute_started=time.monotonic();self.backend.compute_metrics={}
+                compute_started=time.monotonic();scheduling=thread_counters();self.backend.compute_metrics={}
                 self.backend.observation_verified={}
                 self.backend.collision.last_stats={}
                 self.backend.collision.cancel_reason=''
@@ -370,6 +403,7 @@ class Perception(Node):
                 debug=getattr(self.backend,'detection_debug',None)
                 if debug is not None:self.backend.compute_metrics['detection_debug']=dict(directory=str(debug.directory),error=debug.error,dropped=debug.dropped)
                 compute_metrics=dict(operation=request['operation'],elapsed_s=time.monotonic()-compute_started,**self.backend.compute_metrics)
+                compute_metrics['scheduling']=thread_elapsed(scheduling)
                 compute_metrics['ik_summary']=ik_summary(compute_metrics.get('ik_calls',[]))
                 if self.leg_plan_trace is not None:self.leg_plan_trace.result(request,out,compute_metrics)
                 journal=getattr(self,'short_journal',None)
@@ -474,13 +508,13 @@ class Perception(Node):
         self.publish_completed()
         self.health_checkpoint('scene')
         try:
-            body=self.body_source.select(self.navigation_session)
-            if body:
-                with self.lock:self.scene_buffer.bodies.append(body)
+            bodies=self.body_source.select_many(self.navigation_session)
+            if bodies:
+                with self.lock:self.scene_buffer.bodies.extend(bodies)
             # TF/odometry processing may outlast the joint freshness budget.
             # Consume real queued receipts again before validating the scene.
             dispatch_pending(self.owner_subscription,self.owner)
-            with self.lock:self.scene_buffer.snapshot(time.monotonic_ns())
+            with self.lock:self.scene_buffer.readiness(time.monotonic_ns())
             self.scene_error=''
         except Exception as error:self.scene_error=str(error) or type(error).__name__
         trace=getattr(self,'leg_plan_trace',None)
@@ -493,16 +527,17 @@ class Perception(Node):
         now=time.monotonic()
         self.health_checkpoint('readiness')
         runtime_readiness=self.backend.readiness() if self.backend else dict(ready=False,reason='PERCEPTION_NOT_INITIALIZED')
+        graph_reason=self.publisher_cache.reason(time.monotonic_ns())
         home_ready=geometry_home_ready(controlled_stop=self.controlled_stop,phase=self.r3_phase,
             cancel_complete=self.vision_cancel_complete,backend_ready=runtime_readiness['ready'] and self.reason=='READY',
-            scene_error=self.scene_error,reloading=self.vision_reloading)
+            scene_error=self.scene_error or graph_reason,reloading=self.vision_reloading)
         ready=(self.backend is not None and not getattr(self,'vision_reloading',False) and self.reason=='READY'
-               and not self.scene_error
+               and not self.scene_error and not graph_reason
                and (not getattr(self,'controlled_stop',False) or home_ready)
                and runtime_readiness['ready']
                and (not self.busy or self.cfg['execution']['state_timeout_s'] is None
                     or now-self.started<self.cfg['execution']['state_timeout_s']))
-        reason=(self.scene_error or self.reason) if self.backend is not None else self.reason
+        reason=(self.scene_error or graph_reason or self.reason) if self.backend is not None else self.reason
         if self.backend is not None and not runtime_readiness['ready']:
             reason=runtime_readiness['reason']
         if self.controlled_stop and not self.vision_cancel_complete:
@@ -517,10 +552,12 @@ class Perception(Node):
             model_ready=bool(self.backend is not None and self.reason=='READY' and not getattr(self,'controlled_stop',False)),
             controlled_stop_geometry_only=bool(getattr(self,'vision_cancel_complete',False)),
             camera_state={'standby':'CAMERA_STANDBY','active':'CAMERA_ACTIVE','starting':'CAMERA_STARTING','failed':'CAMERA_FAULT'}.get(camera_mode,'CAMERA_UNVERIFIED'),
-            scene_ready=bool(self.backend is not None and not self.scene_error),
+            scene_ready=bool(self.backend is not None and not self.scene_error and not graph_reason),
             startup_checks=dict(self.startup_checks),
             inference_nice=getattr(self,'inference_nice',None),
             inference_thread=getattr(self,'inference_thread_info',None),
+            publisher_graph=self.publisher_cache.status(time.monotonic_ns()),
+            scene_readiness=dict(self.scene_buffer.readiness_stats),
             preload_ready=self.backend is not None and verified(self.backend.startup_checks),
             camera_mode=camera_mode,runtime_readiness=runtime_readiness,
             observation_verified=dict(getattr(self.backend,'observation_verified',{})),

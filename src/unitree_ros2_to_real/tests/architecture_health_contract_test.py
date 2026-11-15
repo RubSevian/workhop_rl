@@ -35,10 +35,11 @@ class HeartbeatContracts(unittest.TestCase):
         owner=dict(mission_capable=True,feedback_ready=True,target_valid=True)
         fresh={'owner':True,'perception':True}
         node=NS(physical=True,blockers=[],cancel=NS(service_is_ready=lambda:True),home=NS(service_is_ready=lambda:True),
-            topics={'owner':'/owner'},count_publishers=lambda _:1,get_logger=Mock(return_value=Mock()),scene_error='')
+            publisher_cache=NS(reason=lambda _:''),topics={'owner':'/owner'},count_publishers=lambda _:1,get_logger=Mock(return_value=Mock()),scene_error='')
         engine=NS(fresh=lambda name,now:fresh[name],inputs={'perception':{'reason':'READY'}})
         journal=Mock()
-        scope=dict(self=node,e=engine,now=100.,owner=owner,perception_ready=True,journal=journal,json=json)
+        scope=dict(self=node,e=engine,now=100.,owner=owner,perception_ready=True,journal=journal,json=json,
+            time=NS(monotonic_ns=lambda:100_000_000_000))
         exec(code,scope);self.assertTrue(scope['ready']);self.assertEqual(scope['readiness_blockers'],[])
         exec(code,scope);self.assertEqual(journal.put.call_count,1)
         for key in ('mission_capable','feedback_ready','target_valid'):
@@ -52,6 +53,11 @@ class HeartbeatContracts(unittest.TestCase):
         node.home.service_is_ready=lambda:True;node.count_publishers=lambda _:2;exec(code,scope)
         self.assertEqual(scope['readiness_blockers'],['publisher:owner'])
         node.count_publishers=lambda _:1;exec(code,scope);self.assertTrue(scope['ready'])
+        for reason in ('PUBLISHER_CHECK_STALE','PUBLISHER_NOT_UNIQUE:/computed:2'):
+            node.publisher_cache.reason=lambda _,r=reason:r
+            exec(code,scope)
+            self.assertFalse(scope['ready'])
+            self.assertEqual(scope['readiness_blockers'],['publisher_graph'])
 
     def test_mission_lease_is_separate_from_other_heartbeat_limits(self):
         self.assertEqual(self.cfg['execution']['heartbeat_ttl_s'],.25)
@@ -69,17 +75,20 @@ class HeartbeatContracts(unittest.TestCase):
             dispatch_pending=lambda *args:None,report_scene=lambda *args:None,
             geometry_home_ready=geometry_home_ready,CONTROLLED_HOME_PHASES=(),String=NS,json=json,queue=queue,verified=lambda checks:True)
         exec(compile(ast.Module(body=[method],type_ignores=[]),'grasp_perception.tick','exec'),scope)
-        for timeout,busy,camera_ok,scene_ok,expected in (
-            (None,True,True,True,True),(None,False,True,True,True),
-            (None,True,False,True,False),(None,True,True,False,False),
-            (300.,True,True,True,False),(20000.,True,True,True,True)):
+        for timeout,busy,camera_ok,scene_ok,graph_reason,expected in (
+            (None,True,True,True,'',True),(None,False,True,True,'',True),
+            (None,True,False,True,'',False),(None,True,True,False,'',False),
+            (300.,True,True,True,'',False),(20000.,True,True,True,'',True),
+            (None,False,True,True,'PUBLISHER_CHECK_STALE',False),
+            (None,False,True,True,'PUBLISHER_NOT_UNIQUE:arm:2',False)):
             with self.subTest(timeout=timeout,busy=busy,camera_ok=camera_ok,scene_ok=scene_ok):
                 snapshot=Mock(side_effect=None if scene_ok else ValueError('SCENE_STALE'))
                 node=NS(cfg={'execution':{'state_timeout_s':timeout}},busy=busy,started=0.,reason='READY',controlled_stop=False,r3_phase='',vision_cancel_complete=False,vision_reloading=False,last_request=0,request_session='',
                     owner_subscription=None,owner=None,native_leg_input=None,odometry_subscription=None,odom=None,
                     mission_status_subscription=None,mission_status=None,navigation_session='nav',lock=threading.Lock(),
-                    body_source=NS(listener=NS(tf_sub=None,callback=None),select=lambda _:None,diagnostics={}),
-                    scene_buffer=NS(snapshot=snapshot,diagnostics=lambda _:{}),
+                    body_source=NS(listener=NS(tf_sub=None,callback=None),select_many=lambda _:[],diagnostics={}),
+                    publisher_cache=NS(reason=lambda _:graph_reason,status=lambda _:{}),
+                    scene_buffer=NS(readiness=snapshot,readiness_stats={},diagnostics=lambda _:{}),
                     backend=NS(readiness=lambda:dict(ready=camera_ok,reason='READY' if camera_ok else 'CAMERA_FRAME_STALE'),
                         camera_mode='active',startup_checks={},compute_metrics={},collision=NS()),
                     health=Mock(),last_compute={},startup_checks={},leg_reader=NS(status=lambda:{}),completed=queue.Queue())
@@ -120,8 +129,9 @@ class HeartbeatContracts(unittest.TestCase):
                 owner_subscription='arm',owner=lambda stamp:last.__setitem__(0,stamp),native_leg_input=None,
                 odometry_subscription=None,odom=None,mission_status_subscription=None,mission_status=None,
                 navigation_session='nav',lock=threading.Lock(),
-                body_source=NS(listener=NS(tf_sub=None,callback=None),select=select,diagnostics={}),
-                scene_buffer=NS(snapshot=snapshot,diagnostics=lambda _:{}),
+                body_source=NS(listener=NS(tf_sub=None,callback=None),select_many=lambda n:(select(n) or []),diagnostics={}),
+                publisher_cache=NS(reason=lambda _:'',status=lambda _:{}),
+                    scene_buffer=NS(readiness=snapshot,readiness_stats={},diagnostics=lambda _:{}),
                 backend=NS(readiness=lambda:dict(ready=True,reason='READY'),camera_mode='active',
                     startup_checks={},compute_metrics={},collision=NS()),
                 health=Mock(),last_compute={},startup_checks={},leg_reader=NS(status=lambda:{}),completed=queue.Queue())

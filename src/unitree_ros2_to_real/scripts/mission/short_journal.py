@@ -33,9 +33,10 @@ def compute_summary(metrics):
     return dict(target_center=metrics.get('target_center',{}),target_shape=metrics.get('target_shape',{}),collision_profile=metrics.get('collision_profile',{}),
         live_validation_elapsed_s=metrics.get('live_validation_elapsed_s'),
         trajectory_build_elapsed_s=metrics.get('trajectory_build_elapsed_s'),
-        elapsed_s=metrics.get('elapsed_s'),ik_summary=metrics.get('ik_summary',{}),
+        elapsed_s=metrics.get('elapsed_s'),ik_summary=metrics.get('ik_summary',{}),scheduling=metrics.get('scheduling',{}),
         camera_resume_elapsed_s=metrics.get('camera_resume_elapsed_s'),
         frame_capture_wait_s=metrics.get('frame_capture_wait_s'),
+        camera_timing=metrics.get('camera_timing',{}),
         frame_scene_wait_s=metrics.get('frame_scene_wait_s'),
         frame_scene_rejections=metrics.get('frame_scene_rejections',{}),
         target_view=metrics.get('target_view',{}),refinement=metrics.get('refinement',{}),
@@ -46,7 +47,9 @@ def compute_summary(metrics):
         last_scene_rejection=metrics.get('last_scene_rejection',{}),
         yolo_elapsed_s=metrics.get('yolo_elapsed_s'),
         yolo_worker_timing=metrics.get('yolo_worker_timing',{}),
-        stages=[{key:stage.get(key) for key in ('stage','status','elapsed_s','thread_cpu_s','reason')}
+        stages=[dict({key:stage.get(key) for key in ('stage','status','elapsed_s','thread_cpu_s','reason','scheduling')},
+                     collision_worker_cpu_s=stage.get('collision_profile',{}).get('thread_cpu_s'),
+                     collision_worker_wall_s=stage.get('collision_profile',{}).get('elapsed_s'))
                 for stage in metrics.get('planning_stages',[])],
         filter_counts=dict(metrics.get('grasp_filter_counts',{})),
         target_binding=metrics.get('target_binding',{}),

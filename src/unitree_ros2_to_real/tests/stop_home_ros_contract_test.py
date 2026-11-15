@@ -12,10 +12,12 @@ from mission.input_diagnostics import InputDiagnostics
 
 class ContractTests(unittest.TestCase):
     def test_perception_refuses_shutdown_window_and_deduplicates_retry(self):
-        p=NS(backend=object(),busy=False,count_publishers=lambda _:1,controlled_stop=True,
+        from mission.publisher_cache import PublisherCache
+        p=NS(publisher_cache=PublisherCache(('compute',)),receipts=NS(publish=lambda msg:None),short_journal=None,backend=object(),busy=False,count_publishers=lambda _:1,controlled_stop=True,
              r3_phase='ARM_RETURN_HOME',vision_cancel_complete=False,last_request=0,request_session='',
              compute_cancel=ComputeCancellation(),jobs=queue.Queue(),cfg={'execution':{'heartbeat_ttl_s':.25}})
-        r=dict(id=7,session_id='m',operation='home',observed_ns=time.monotonic_ns())
+        p.refresh_publisher_cache=lambda:p.publisher_cache.refresh(p.count_publishers)
+        r=dict(id=7,session_id='m',navigation_session_id='nav',owner_session_id='arm',goal_revision=1,operation='home',observed_ns=time.monotonic_ns())
         msg=NS(data=json.dumps(r));gp.Perception.request(p,msg)
         self.assertTrue(p.jobs.empty())
         p.vision_cancel_complete=True;gp.Perception.request(p,msg)
@@ -39,7 +41,7 @@ class ContractTests(unittest.TestCase):
         listener=NS(tf_sub=None,callback=lambda msg:None)
         client=NS(service_is_ready=lambda:True,call_async=lambda req:None)
         s=NS(engine=e,input_diagnostics=InputDiagnostics(),status_subscriptions={},native_leg_input=None,
-            odometry_subscription=None,base=lambda msg:None,body_source=NS(listener=listener,diagnostics={}),
+            odometry_subscription=None,base=lambda msg:None,publisher_cache=NS(reason=lambda _:'',status=lambda _:{}),body_source=NS(listener=listener,diagnostics={}),
             refresh_scene=lambda:None,physical=True,blockers=[],short_journal=None,scene_error='',
             leg_reader=NS(status=lambda:{}),scene_buffer=NS(diagnostics=lambda now:{}),
             get_clock=lambda:NS(now=lambda:NS(nanoseconds=1)),topics={},count_publishers=lambda _:1,
@@ -54,6 +56,10 @@ class ContractTests(unittest.TestCase):
             gm.Coordinator.tick(s)
             self.assertFalse(health[-1]['ready']);self.assertFalse(sent)
             e.inputs['perception'].update(home_compute_ready=True,ready=True)
+            s.publisher_cache.reason=lambda _:'PUBLISHER_CHECK_STALE'
+            gm.Coordinator.tick(s)
+            self.assertFalse(health[-1]['ready']);self.assertFalse(sent)
+            s.publisher_cache.reason=lambda _:''
             gm.Coordinator.tick(s)
             self.assertTrue(health[-1]['ready']);self.assertEqual(len(sent),1)
             self.assertNotIn('streams',health[-1]);self.assertNotIn('tf_pair',health[-1])

@@ -81,6 +81,7 @@ def report_scene(node,reason):
         if journal is not None and reason.startswith('SCENE_SNAPSHOT_STALE:'):
             journal.put('scene_freshness',reason=reason,
                 streams=node.scene_buffer.diagnostics(time.monotonic_ns()),
+                tf_pair=dict(node.body_source.diagnostics),
                 arm_max_age_s=node.cfg['limits']['arm_age_s'],
                 tick_gap_s=getattr(node,'tick_gap_s',None),
                 previous_tick_s=getattr(node,'last_tick_duration_s',None))
@@ -120,7 +121,54 @@ class ROSBodySource:
         # those revisions; arrival does not change measurement freshness.
         self.last_input_stamp=stamp;self.pending.append(msg)
 
-    def select(self,navigation_session_id):
+    def select_many(self,navigation_session_id):
+        """Retain intermediate verified poses, in measurement order.
+
+        Reserve one selection for a current exact pair. Historical work has a
+        cooperative time budget; it must never starve live readiness. No waiting
+        for future TF. One executor-owned owner observation covers the batch.
+        """
+        result=[];history_pairs=0;live_added=False;fallbacks=0;started=time.monotonic_ns()
+        limit=self.cfg['frames'].get('scene_pair_batch_size',32)
+        budget=round(self.cfg['frames'].get('scene_pair_batch_budget_s',.01)*1e9)
+        if self.input_fault:
+            self.provider.fault=self.input_fault
+            raise ValueError(self.input_fault)
+        if self.provider.fault:raise ValueError(self.provider.fault)
+        if self.provider.last and self.last_input_stamp<=self.provider.last.ros_ns:return []
+        self._batch_odom_owner=tuple(self.owner_endpoints())
+        try:
+            if self.provider.last is None:
+                # Bootstrap at a current pair; no camera history existed yet.
+                body=self.select(navigation_session_id)
+                if body is not None:result.append(body);live_added=True
+            else:
+                for _ in range(max(0,limit-1)):
+                    if time.monotonic_ns()-started>=budget:break
+                    try:body=self.select(navigation_session_id,oldest_first=True)
+                    except ValueError as error:
+                        # A historical sample can expire inside a descheduled
+                        # lookup. It cannot prevent checking a current sample.
+                        # Latched discontinuity/epoch/time-reset faults remain.
+                        if str(error)!='BODY_TF_STALE_OR_UNBOUND' or self.provider.fault:raise
+                        break
+                    if body is None:break
+                    result.append(body);history_pairs+=1
+                # Mandatory even when the history budget expired. Advancing
+                # through old usable pairs alone can lag forever under load.
+                body=self.select(navigation_session_id)
+                if body is not None:
+                    fallbacks=int(not result)
+                    result.append(body);live_added=True
+        finally:self._batch_odom_owner=None
+        last=self.provider.last
+        self.diagnostics['scene_batch']=dict(count=len(result),elapsed_s=(time.monotonic_ns()-started)/1e9,
+            limit=limit,budget_s=budget/1e9,current_pair_fallbacks=fallbacks,
+            history_pairs=history_pairs,live_pair_added=live_added,
+            selected_to_latest_odom_s=None if last is None else (self.last_input_stamp-last.ros_ns)/1e9)
+        return result
+
+    def select(self,navigation_session_id,*,oldest_first=False):
         """Choose the newest available same-time pair, never renew its stamp."""
         if self.input_fault:
             self.provider.fault=self.input_fault
@@ -141,6 +189,12 @@ class ROSBodySource:
             d['selected_age_s']=(time.monotonic_ns()-self.provider.last.mono_ns)/1e9
         if not self.pending:d.update(reason='ODOMETRY_MISSING_OR_STALE',detail='');return None
         if not navigation_session_id:d.update(reason='BODY_NAV_SESSION_MISSING',detail='');return None
+        newest=self.pending[-1].header.stamp
+        newest_ns=newest.sec*10**9+newest.nanosec
+        if self.provider.last and newest_ns<=self.provider.last.ros_ns:
+            # The full search below already skips these stamps. Avoid repeated
+            # TF lookups/history indexing between new odometry measurements.
+            return None
         try:
             latest=self.buffer.lookup_transform('map','vehicle',Time())
         except TransformException as error:
@@ -153,10 +207,21 @@ class ROSBodySource:
         d.update(tf_samples=self.buffer.received_count() if indexed else len(received),candidate_reason='',candidate_position_error_m=None,candidate_quaternion_error=None,
                  using_previous_pair=self.provider.last is not None)
         d.update(reason='BODY_TF_WAITING',detail='No fresh odometry with an available TF')
-        for msg in reversed(self.pending):
+        messages=reversed(self.pending)
+        if oldest_first:
+            # Try the latest received revision at each stamp first, while
+            # advancing stamps forwards so provider continuity is never reset.
+            groups={}
+            for msg in self.pending:
+                stamp=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
+                groups.setdefault(stamp,[]).append(msg)
+            messages=(msg for stamp in sorted(groups) for msg in reversed(groups[stamp]))
+        for msg in messages:
             stamp=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
             if stamp>latest_stamp:continue
-            if self.provider.last and stamp<=self.provider.last.ros_ns:break
+            if self.provider.last and stamp<=self.provider.last.ros_ns:
+                if oldest_first:continue
+                break
             if not 0<=(ros_now-stamp)/1e9<=self.cfg['limits']['sensor_age_s']:continue
             key=(stamp,msg.header.frame_id,msg.child_frame_id)
             actual=self.buffer.received_at(key) if indexed else received.get(key)
@@ -185,12 +250,20 @@ class ROSBodySource:
                 return body
         return None
 
+    def owner_endpoints(self):
+        cache=getattr(self,'owner_cache',None)
+        if cache is None:return self.node.get_publishers_info_by_topic('/state_estimation')
+        now=time.monotonic_ns();reason=cache.reason(now,'/state_estimation')
+        if reason:raise ValueError(reason)
+        return cache.endpoints('/state_estimation',now)
+
     def read(self,msg,navigation_session_id):
         stamp=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
         if stamp<=0:raise ValueError('ODOMETRY_STAMP_INVALID')
         if msg.header.frame_id not in ('map','camera_init') or msg.child_frame_id!='aft_mapped':
             raise ValueError('ODOMETRY_FRAME_MISMATCH')
-        odom=self.node.get_publishers_info_by_topic('/state_estimation')
+        odom=getattr(self,'_batch_odom_owner',None)
+        if odom is None:odom=self.owner_endpoints()
         if len(odom)!=1:raise ValueError('ODOMETRY_OWNER_NOT_UNIQUE')
         # Epoch follows the odometry owner and the two fixed edges used here.
         # Unrelated /tf writers (including late discovery) do not change frames.

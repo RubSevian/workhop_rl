@@ -69,7 +69,7 @@ def test_real_perception_wait_checks_cancellation_and_records_tuple():
     exec(compile(ast.Module(body=[method],type_ignores=[]),str(source),'exec'),scope)
     collision=NS(check_deadline=Mock(side_effect=[None,CollisionCancelled('cancelled')]))
     scene=history(False)
-    node=NS(lock=threading.Lock(),backend=NS(compute_metrics={},collision=collision),
+    node=NS(publisher_cache=NS(reason=lambda _:''),lock=threading.Lock(),backend=NS(compute_metrics={},collision=collision),
         body_source=NS(provider=NS(fault='')),scene_error='',scene_buffer=scene,cfg=dict(CFG,execution=dict(CFG['execution'],tick_s=.02)))
     with patch('time.monotonic_ns',return_value=CAP+100_000_000),patch('time.sleep'):
         with pytest.raises(CollisionCancelled):scope['sample_context'](node,CAP,CAP)

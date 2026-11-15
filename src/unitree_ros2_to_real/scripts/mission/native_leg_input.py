@@ -19,7 +19,9 @@ class NativeLegInput:
             previous=sample.observed_ns
             if now_ns-sample.observed_ns<=round(self.cfg['frames']['odometry_history_s']*1e9):
                 samples.append((sample.observed_ns,tuple(sample.q)))
-        if batch.source_session_id!=self.session:self.scene.legs.clear()
+        if batch.source_session_id!=self.session:
+            self.scene.legs.clear()
+            self.scene.invalidate_readiness()
         self.session=batch.source_session_id;self.last_batch=batch.observed_ns
         self.received=batch.samples_received;self.dropped=batch.samples_dropped;self.batches+=1
         for stamp,q in samples:self.scene.leg(q,stamp)

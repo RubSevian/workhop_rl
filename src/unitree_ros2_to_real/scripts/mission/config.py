@@ -95,7 +95,7 @@ def validate_rrt_config(cfg):
 def load(path, workspace):
     cfg = yaml.safe_load(Path(path).read_text())['go2_mission']
     if __package__:
-        from .compute_admission import acceptance_timeout
+        from .compute_admission import acceptance_timeout,request_max_age
     else:
         # ROS launch also loads this file directly, outside the mission package.
         import importlib.util
@@ -103,7 +103,19 @@ def load(path, workspace):
         admission = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(admission)
         acceptance_timeout = admission.acceptance_timeout
+        request_max_age = admission.request_max_age
     acceptance_timeout(cfg)
+    request_max_age(cfg)
+    period=cfg['execution'].get('publisher_check_period_s',.1)
+    age=cfg['execution'].get('publisher_check_max_age_s',.5)
+    if (type(period) not in (int,float) or type(age) not in (int,float)
+            or not math.isfinite(period) or not math.isfinite(age) or not 0<period<age<=.5):
+        raise ValueError('invalid publisher check period/maximum age')
+    period=cfg['execution'].get('coordinator_publisher_check_period_s',.1)
+    age=cfg['execution'].get('coordinator_publisher_check_max_age_s',1.)
+    if (type(period) not in (int,float) or type(age) not in (int,float)
+            or not math.isfinite(period) or not math.isfinite(age) or not 0<period<age<=1.):
+        raise ValueError('invalid coordinator publisher check period/maximum age')
     cfg['target_binding']=validate_target_binding(cfg.get('target_binding',{}))
     if type(cfg.get('local_height_filters_enabled',True)) is not bool:
         raise ValueError('local_height_filters_enabled must be boolean')
@@ -163,6 +175,8 @@ def load(path, workspace):
     if budget is not None and (type(budget) not in (int,float) or not math.isfinite(budget) or budget<=0):
         raise ValueError('compute.grasp_generation_budget_s must be null or finite and positive')
     nice=cfg['compute'].get('inference_nice',0)
+    if type(cfg['compute'].get('collision_process',False)) is not bool:
+        raise ValueError('compute.collision_process must be boolean')
     if type(nice) is not int or not 0<=nice<=19:raise ValueError('compute.inference_nice must be in [0,19]')
     if type(cfg['compute']['cpu_threads']) is not int or cfg['compute']['cpu_threads']<1:
         raise ValueError('compute.cpu_threads must be a positive integer')
@@ -214,9 +228,25 @@ def load(path, workspace):
         value=cfg['frames'][key]
         if type(value) not in (int,float) or not math.isfinite(value) or value<=0:
             raise ValueError('invalid frames.'+key)
+    if cfg['frames']['max_state_skew_s']>.05:
+        raise ValueError('frames.max_state_skew_s exceeds live/clock limit 0.05')
+    for key,maximum in (('camera_body_window_s',.2),('camera_body_translation_m',.015),
+            ('camera_body_rotation_rad',math.radians(2)),('camera_joint_skew_s',.15)):
+        if key in cfg['frames']:
+            value=cfg['frames'][key]
+            if type(value) not in (int,float) or not math.isfinite(value) or not 0<value<=maximum:
+                raise ValueError('invalid frames.'+key)
+    bracket_keys=('camera_body_window_s','camera_body_translation_m','camera_body_rotation_rad')
+    if any(k in cfg['frames'] for k in bracket_keys) and not all(k in cfg['frames'] for k in bracket_keys):
+        raise ValueError('incomplete camera body bracket configuration')
     for key in ('odometry_buffer_size','tf_lookup_attempts_per_tick'):
         if type(cfg['frames'][key]) is not int or cfg['frames'][key]<1:
             raise ValueError('invalid frames.'+key)
+    size=cfg['frames'].get('scene_pair_batch_size',32)
+    budget=cfg['frames'].get('scene_pair_batch_budget_s',.01)
+    if (type(size) is not int or not 1<=size<=32 or type(budget) not in (int,float)
+            or not math.isfinite(budget) or not 0<budget<=.05):
+        raise ValueError('invalid frames scene pair batch')
     history=cfg['frames']['odometry_history_s']
     depth=cfg['frames'].get('arm_history_depth',1)
     if type(depth) is not int or not 1<=depth<=400:

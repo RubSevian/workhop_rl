@@ -91,16 +91,27 @@ class SceneSnapshot:
     owner_session_id: str
     live_feedback_ns: int = None
     live_legs_ns: int = None
+    capture_support: dict = None
 
     def data(self):
-        return dict(body=self.body.data(),q7=tuple(self.q7),legs=tuple(self.legs),
+        value=dict(body=self.body.data(),q7=tuple(self.q7),legs=tuple(self.legs),
             feedback_ns=self.feedback_ns,legs_ns=self.legs_ns,owner_session_id=self.owner_session_id,
             live_feedback_ns=self.feedback_ns if self.live_feedback_ns is None else self.live_feedback_ns,
             live_legs_ns=self.legs_ns if self.live_legs_ns is None else self.live_legs_ns,
             frame='base',world_frame='map',anchor_ns=self.body.mono_ns)
+        if self.capture_support is not None:
+            import copy
+            value['capture_support']=copy.deepcopy(self.capture_support)
+        return value
 
 
-def validate_scene_data(scene,cfg,now_ns,nav_session,owner_session):
+def validate_scene_data(scene,cfg,now_ns,nav_session,owner_session,*,camera=False):
+    # Camera tolerance requires an explicit observation-only caller. A support
+    # marker in a payload never widens collision/motion admission by itself.
+    if camera and 'capture_support' not in scene:raise ValueError('CAMERA_CAPTURE_SUPPORT_MISSING')
+    if 'capture_support' in scene:
+        from .capture_scene import validate_capture_support
+        validate_capture_support(scene,cfg,now_ns)
     body=scene['body']
     if (body['frame']!='base' or body['world_frame']!='map'
             or body['navigation_session_id']!=nav_session or not body['tf_revision']
@@ -118,7 +129,8 @@ def validate_scene_data(scene,cfg,now_ns,nav_session,owner_session):
             raise ValueError('SCENE_SNAPSHOT_STALE:'+key)
     if any(type(stamp) is not int or stamp<=0 or stamp>now_ns for stamp in stamps):
         raise ValueError('SCENE_SNAPSHOT_STALE:historical')
-    if (max(stamps)-min(stamps))/1e9>cfg['frames']['max_state_skew_s']:raise ValueError('SCENE_SNAPSHOT_SKEW')
+    skew_limit=cfg['frames'].get('camera_joint_skew_s',cfg['frames']['max_state_skew_s']) if camera else cfg['frames']['max_state_skew_s']
+    if (max(stamps)-min(stamps))/1e9>skew_limit:raise ValueError('SCENE_SNAPSHOT_SKEW')
 
 
 class SceneBuffer:
@@ -126,6 +138,44 @@ class SceneBuffer:
     def __init__(self,cfg):
         self.cfg=cfg;self.bodies=deque(maxlen=400);self.arms=deque(maxlen=400);self.legs=deque(maxlen=1000)
         self.selection={}
+        self._readiness=None
+        self._readiness_key=None
+        self.readiness_stats=dict(rebuilds=0,reused=0)
+
+    def invalidate_readiness(self):
+        self._readiness=None
+        self._readiness_key=None
+
+    def _check_live_streams(self,now_ns):
+        for name,stream in (('arm',self.arms),('legs',self.legs)):
+            ttl=self.cfg['limits'].get('legs_age_s',self.cfg['limits']['arm_age_s']) if name=='legs' else self.cfg['limits']['arm_age_s']
+            if not stream or not 0<=(now_ns-stream[-1][0])/1e9<=ttl:
+                raise ValueError('SCENE_SNAPSHOT_STALE:live_'+name)
+
+    def readiness(self,now_ns):
+        """Reuse a proven tuple for health only; execution uses snapshot().
+
+        The tuple is tied to the newest measured body and owner epoch. New
+        live joint receipts renew STREAM health, never the tuple's timestamps.
+        Missing/incomplete tuples are retried as data arrives. Native source
+        replacement explicitly invalidates this cache.
+        """
+        self._check_live_streams(now_ns)
+        key=(id(self.bodies[-1]) if self.bodies else None,self.arms[-1][2])
+        cached=self._readiness
+        if (cached is None or key!=self._readiness_key
+                or (self.bodies and cached.body is not self.bodies[-1])):
+            cached=self.snapshot(now_ns)
+            self._readiness=cached
+            self._readiness_key=key
+            self.readiness_stats['rebuilds']+=1
+        else:
+            if not 0<=(now_ns-cached.body.mono_ns)/1e9<=self.cfg['limits']['sensor_age_s']:
+                raise ValueError('SCENE_SNAPSHOT_STALE:body')
+            self.readiness_stats['reused']+=1
+        # The returned measured tuple keeps its original causal joint samples.
+        return SceneSnapshot(cached.body,cached.q7,cached.legs,cached.feedback_ns,
+            cached.legs_ns,cached.owner_session_id,self.arms[-1][0],self.legs[-1][0])
 
     def arm(self,q,stamp,owner):
         q=np.asarray(q,dtype=float)
@@ -145,7 +195,7 @@ class SceneBuffer:
             selection=dict(self.selection))
 
     def snapshot(self,now_ns,capture_ns=None):
-        historical=capture_ns is not None and capture_ns!=now_ns
+        historical=capture_ns is not None
         live=None
         if historical:
             if not 0<=(now_ns-capture_ns)/1e9<=self.cfg['execution']['camera_max_age_s']:
@@ -156,10 +206,31 @@ class SceneBuffer:
         reference_ns=capture_ns if historical else now_ns
         # Current stream health is independent of the age of causal samples
         # selected to match delayed odometry or a camera exposure.
-        for name,stream in (('arm',self.arms),('legs',self.legs)):
-            ttl=self.cfg['limits'].get('legs_age_s',self.cfg['limits']['arm_age_s']) if name=='legs' else self.cfg['limits']['arm_age_s']
-            if not stream or not 0<=(now_ns-stream[-1][0])/1e9<=ttl:
-                raise ValueError('SCENE_SNAPSHOT_STALE:live_'+name)
+        self._check_live_streams(now_ns)
+        if historical and 'camera_body_window_s' in self.cfg['frames']:
+            from .capture_scene import body_at_capture
+            try:
+                body,evidence=body_at_capture(self.bodies,capture_ns,self.cfg,now_ns)
+                arm=next((a for a in reversed(self.arms) if a[0]<=capture_ns),None)
+                leg=next((l for l in reversed(self.legs) if l[0]<=capture_ns),None)
+                if arm is None or leg is None:raise ValueError('COHERENT_JOINT_SNAPSHOT_MISSING')
+                if (body.navigation_session_id!=live.body.navigation_session_id
+                        or body.tf_revision!=live.body.tf_revision or arm[2]!=live.owner_session_id
+                        or arm[2]!=self.arms[-1][2]):raise ValueError('SCENE_SNAPSHOT_EPOCH_CHANGED')
+                skew=(capture_ns-min(arm[0],leg[0]))/1e9
+                self.selection=dict(reference_ns=capture_ns,body_ns=body.mono_ns,arm_ns=arm[0],legs_ns=leg[0],
+                    skew_s=skew,body_before_ns=evidence['before']['mono_ns'],body_after_ns=evidence['after']['mono_ns'],
+                    body_translation_m=evidence['translation_m'],body_rotation_rad=evidence['rotation_rad'],
+                    selected_age_s=(now_ns-capture_ns)/1e9)
+                if skew>self.cfg['frames'].get('camera_joint_skew_s',self.cfg['frames']['max_state_skew_s']):raise ValueError('SCENE_SNAPSHOT_SKEW')
+                return SceneSnapshot(body,arm[1],leg[1],arm[0],leg[0],arm[2],
+                    self.arms[-1][0],self.legs[-1][0],evidence)
+            except ValueError as error:
+                reason=str(error)
+                self.selection.update(reference_ns=capture_ns,unmatchable_reason=reason)
+                if reason in ('BASE_MOVED_DURING_FRAME','BODY_CAPTURE_BRACKET_TOO_WIDE'):
+                    raise ValueError('RGBD_SCENE_UNMATCHABLE') from error
+                raise
         candidates=(b for b in reversed(self.bodies) if b.mono_ns<=capture_ns)
         newest=None;last_error='BODY_SNAPSHOT_MISSING';skipped=0
         # Bodies are selected newest first. Walk each joint history backwards

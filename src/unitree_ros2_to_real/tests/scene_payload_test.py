@@ -36,7 +36,7 @@ class ScenePayloadTests(unittest.TestCase):
 
  def test_payload_matches_recursive_baseline_including_types(self):
   for live in [None,31]:
-   s=self.make(live);expected=asdict(s);expected.update(live_feedback_ns=21 if live is None else live,live_legs_ns=22 if live is None else live,frame='base',world_frame='map',anchor_ns=20)
+   s=self.make(live);expected=asdict(s);expected.pop('capture_support');expected.update(live_feedback_ns=21 if live is None else live,live_legs_ns=22 if live is None else live,frame='base',world_frame='map',anchor_ns=20)
    self.assertEqual(s.data(),expected);self.assertEqual(s.body.data(),asdict(s.body));self.assertIsInstance(s.data()['q7'],tuple)
  def test_output_mutation_does_not_change_live_body_or_other_payload(self):
   s=self.make();a=s.data();b=s.data();a['body']['map_body'][0][3]=999;a['body']['map_vehicle'][1][3]=123;a['q7']=(999,)*7
@@ -44,5 +44,11 @@ class ScenePayloadTests(unittest.TestCase):
  def test_live_mutation_does_not_rewrite_published_payload(self):
   s=self.make();a=s.data();s.body.map_body[0][3]=123
   self.assertEqual(a['body']['map_body'][0][3],0.)
+ def test_capture_support_is_serialized_as_an_owned_copy(self):
+  from dataclasses import replace
+  s=replace(self.make(),capture_support={'before':self.make().body.data()})
+  first=s.data();first['capture_support']['before']['map_body'][0][3]=999
+  self.assertEqual(s.capture_support['before']['map_body'][0][3],0.)
+  self.assertEqual(s.data()['capture_support']['before']['map_body'][0][3],0.)
 
 if __name__=='__main__':unittest.main()

@@ -70,5 +70,63 @@ class Tests(unittest.TestCase):
         for limit in [0,401,True,2.5]:
             with self.assertRaises(ValueError):take_batch(sub,1,limit)
 
+    def test_coordinator_rechecks_queued_status_after_slow_scene_without_renewing_leases(self):
+        import ast,copy,json,time,yaml
+        from types import MethodType
+        from first_grasp_mission_test import Integration
+        from mission.status_codec import decode_status
+        from mission.health_contract import source_ttl
+        source=Path(__file__).parents[1]/'scripts/grasp_mission.py'
+        cls=next(n for n in ast.parse(source.read_text()).body if isinstance(n,ast.ClassDef) and n.name=='Coordinator')
+        tick=copy.deepcopy(next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=='tick'))
+        # Exercise the actual receive/scene/step ordering, with inert DDS inboxes.
+        end=next(i for i,n in enumerate(tick.body) if isinstance(n,ast.Expr)
+            and isinstance(n.value,ast.Call) and isinstance(n.value.func,ast.Attribute)
+            and n.value.func.attr=='mark' and n.value.args[0].value=='engine_step')
+        tick.body=tick.body[:end]+[ast.Return(value=ast.Name(id='effects',ctx=ast.Load()))]
+        observe=next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=='observe')
+        for scenario in ('fresh','missing','expired','future','duplicate_publisher','changed_publisher','fault'):
+            with self.subTest(scenario=scenario):
+                f,_=Integration().observation_fixture();now=[f.now]
+                # Recorded failure ages: 612 ms R3 / 682 ms NAV after 576 ms work.
+                for name,age in (('r3',.036),('nav',.106)):
+                    f.m.inputs[name]['observed_ns']=int((f.now-age)*1e9)
+                    f.m.received[name]=f.m.inputs[name]['observed_ns']/1e9
+                inboxes={n:self.subscription([]) for n in ('r3','nav','owner','perception')}
+                def slow_scene():
+                    old={n:(f.m.inputs[n],f.m.received[n]) for n in ('r3','nav')}
+                    f.now+=.556;f.feed();now[0]=f.now # 576 ms including fixture's 20 ms
+                    for name,(value,received) in old.items():
+                        fresh=copy.deepcopy(f.m.inputs[name])
+                        if scenario=='expired':fresh['observed_ns']=round((now[0]-.7)*1e9)
+                        if scenario=='future':fresh['observed_ns']=round((now[0]+.1)*1e9)
+                        if scenario=='fault' and name=='r3':fresh['fault_latched']=True
+                        f.m.inputs[name]=value;f.m.received[name]=received
+                        if scenario!='missing':inboxes[name].handle.rows.append(NS(data=json.dumps(fresh)))
+                clock=NS(monotonic=lambda:now[0],monotonic_ns=lambda:round(now[0]*1e9),thread_time=time.thread_time)
+                scope=dict(time=clock,dispatch_pending=dispatch_pending,json=json,yaml=yaml,
+                    decode_status=decode_status,source_ttl=source_ttl,TERMINAL={'BLOCKED','CANCELLED'},
+                    TickTiming=lambda:NS(mark=lambda _:None))
+                exec(compile(ast.fix_missing_locations(ast.Module(body=[tick,observe],type_ignores=[])),str(source),'exec'),scope)
+                node=NS(engine=f.m,cfg=f.m.cfg,physical=True,blockers=[],status_subscriptions=inboxes,
+                    native_leg_input=None,odometry_subscription=None,base=None,refresh_scene=slow_scene,
+                    body_source=NS(listener=NS(tf_sub=None,callback=None)),
+                    input_diagnostics=NS(tick=lambda _:None,callback=lambda *args:None),topics={'r3':'r3','nav':'nav'},
+                    gids={n:bytes([1]*16) for n in ('r3','nav')},gid_since={'r3':0,'nav':0})
+                count=2 if scenario=='duplicate_publisher' else 1
+                gid=[2 if scenario=='changed_publisher' else 1]*16
+                node.get_publishers_info_by_topic=lambda _:[NS(endpoint_gid=gid)]*count
+                node.get_clock=lambda:NS(now=lambda:NS(nanoseconds=round(now[0]*1e9)))
+                node.observe=MethodType(scope['observe'],node)
+                scope['tick'](node)
+                if scenario=='fresh':
+                    self.assertEqual(f.m.state,'ARM_SEARCH')
+                    self.assertEqual(f.m.inputs['r3']['observed_ns'],int(now[0]*1e9))
+                    self.assertIsNone(f.m.stale_input_diagnostic)
+                else:
+                    self.assertIn(f.m.state,('BLOCKED','CANCELLED'))
+                    if scenario in ('missing','expired','future'):
+                        self.assertEqual(f.m.stale_input_diagnostic['stale_sources'],['r3','nav'])
+
 
 if __name__=='__main__':unittest.main()

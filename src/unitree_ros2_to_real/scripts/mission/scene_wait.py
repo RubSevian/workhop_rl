@@ -4,7 +4,9 @@ import time
 
 def transient_scene_error(reason):
     return (reason in ('BODY_SNAPSHOT_MISSING','COHERENT_JOINT_SNAPSHOT_MISSING',
-                       'SCENE_SNAPSHOT_SKEW','BODY_TF_STALE_OR_UNBOUND')
+                       'BODY_CAPTURE_AFTER_PENDING','BODY_CAPTURE_BEFORE_MISSING',
+                       'SCENE_SNAPSHOT_SKEW','BODY_TF_STALE_OR_UNBOUND',
+                       'PUBLISHER_CHECK_STALE')
             or reason.startswith('SCENE_SNAPSHOT_STALE:'))
 
 
