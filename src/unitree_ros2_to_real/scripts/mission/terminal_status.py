@@ -15,6 +15,7 @@ STATES={
     'RETURNED_TO_START':'Возврат базы завершён по одометрии',
     'RETURN_SEARCH':'Возврат к позиции поиска', 'OBJECT_NOT_FOUND':'Объект не найден',
     'TARGET_NOT_GRASPED':'Объект не захвачен', 'GRASP_UNREACHABLE':'Подходящий захват не найден',
+    'HOME_RETRY_BLOCKED':'Рука в HOME, повторный захват заблокирован',
     'GRASP_PRESUMED_SUCCESS':'HOME завершён; захват предполагается по оценке контроллера',
     'MISSION_COMPLETED_UNVERIFIED':'Миссия завершена без подтверждения захвата'}
 STAGES={'detection':'Получение кадров и обнаружение объекта',

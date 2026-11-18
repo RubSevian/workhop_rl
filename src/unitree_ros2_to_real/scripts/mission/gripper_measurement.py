@@ -11,3 +11,8 @@ def closed_zero(angle, tolerance):
 
 def gripper_start_error(measured, commanded, tolerance):
     return abs(closed_zero(measured, tolerance) - closed_zero(commanded, tolerance))
+
+
+def empty_at_closed_stop(owner):
+    return (owner.get('grasp_assessment') == 'NOT_GRASPED'
+            and owner.get('grasp_assessment_reason') == 'EMPTY_AT_CLOSED_STOP')

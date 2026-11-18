@@ -235,6 +235,8 @@ if(BUILD_TESTING)
   target_link_libraries(rars_mission_stream_test rars_auto_home real_r3_commissioning)
   target_compile_options(rars_mission_stream_test PRIVATE -UNDEBUG)
   add_test(NAME rars_mission_stream_test COMMAND rars_mission_stream_test)
+  add_test(NAME retry_home_open_wire_test COMMAND python3
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/retry_home_open_wire_test.py $<TARGET_FILE:rars_mission_stream_test>)
   add_test(NAME first_grasp_mission_test COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/first_grasp_mission_test.py)
   add_test(NAME navigation_continuation_mission_test COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/navigation_continuation_mission_test.py)
   add_test(NAME return_navigation_test COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/return_navigation_test.py)

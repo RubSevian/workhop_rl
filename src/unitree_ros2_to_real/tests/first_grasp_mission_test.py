@@ -57,10 +57,17 @@ class Fixture:
         elif kind=='trajectory':
             self.commands+=1;self.owner['q']=data['points'][-1].copy()
             # Synthetic owner outcome only; no physical torque qualification.
-            if data['kind']=='close':self.owner.update(q=self.owner['q'][:6]+[.4],gripper_command_active=True,gripper_hold_target=.4,grasp_assessment='NOT_GRASPED' if self.branch=='not_grasped' else 'GRASPED')
+            if data['kind']=='close':
+                self.owner.update(q=self.owner['q'][:6]+[.4],gripper_command_active=True,gripper_hold_target=.4,
+                                  grasp_assessment='GRASPED')
+                self.owner.pop('grasp_assessment_reason',None)
+                if self.branch=='not_grasped':self.mark_empty()
             if data['kind']=='release':self.owner.update(gripper_command_active=False,grasp_assessment='NOT_GRASPED')
             self.owner.update(mission_id=data['id'],mission_state='SUCCEEDED',arm_home_ready=all(abs(x)<1e-6 for x in self.owner['q'][:6]))
         elif kind=='cancel':self.owner['mission_state']='CANCELLED'
+    def mark_empty(self):
+        self.owner.update(grasp_assessment='NOT_GRASPED',grasp_assessment_reason='EMPTY_AT_CLOSED_STOP',
+                          q=self.owner['q'][:6]+[0.],gripper_hold_target=0.)
     def compute(self,data):
         out={k:data[k] for k in ('id','session_id','navigation_session_id','owner_session_id','goal_revision')}
         out.update(ok=True,observed_ns=int(self.now*1e9))
@@ -162,7 +169,8 @@ class Integration(unittest.TestCase):
         planner.geometry=SimpleNamespace(motor_angle_for_width=lambda width:.8)
         planner.collision_scene=lambda sample: {'fixture':'scene'}
         planner.collision=SimpleNamespace(check=Mock(return_value=True),last_reason='BLOCKED',last_failure='BLOCKED')
-        owner=dict(arm_home_ready=True,gripper_command_active=True,grasp_assessment='NOT_GRASPED',gripper_hold_target=0.)
+        owner=dict(arm_home_ready=True,gripper_command_active=True,grasp_assessment='NOT_GRASPED',
+                   grasp_assessment_reason='EMPTY_AT_CLOSED_STOP',gripper_hold_target=0.)
         sample=dict(q7=[0.]*7,scene_snapshot={'fixture':'fresh'})
         trajectory=planner.retry_home_open(sample,owner)['trajectory'];points=np.array(trajectory['points'])
         np.testing.assert_allclose(points[:,:6],0.,atol=1e-12)
@@ -172,8 +180,10 @@ class Integration(unittest.TestCase):
         self.assertEqual(trajectory['payload_checked'],bool(CFG['collision'].get('payload_enabled',True)))
         planner.collision.check.assert_called_once()
         for assessment in ('UNKNOWN','GRASPED'):
-            with self.assertRaisesRegex(ValueError,'HOLD_UNKNOWN'):
+            with self.assertRaisesRegex(ValueError,'EMPTY_UNCONFIRMED'):
                 planner.retry_home_open(sample,owner|dict(grasp_assessment=assessment))
+        with self.assertRaisesRegex(ValueError,'EMPTY_UNCONFIRMED'):
+            planner.retry_home_open(sample,owner|dict(grasp_assessment_reason='CONFIRMATION_NOT_REACHED'))
         with self.assertRaisesRegex(ValueError,'HOME_UNCONFIRMED'):
             planner.retry_home_open(sample|dict(q7=[.1]+[0.]*6),owner)
         planner.collision.check.return_value=False
@@ -185,7 +195,7 @@ class Integration(unittest.TestCase):
                 f=Fixture();f.start();lost=False
                 for _ in range(1800):
                     if f.m.full_attempt==1 and f.m.state==phase:
-                        f.owner.update(grasp_assessment='NOT_GRASPED',q=f.owner['q'][:6]+[0.],gripper_hold_target=0.)
+                        f.mark_empty()
                         lost=True
                     f.tick()
                     if f.m.state in TERMINAL:break
@@ -212,10 +222,23 @@ class Integration(unittest.TestCase):
         self.assertIsNotNone(f.m.base_motion_window['home_completed_ns'])
         self.assertFalse(any(k=='compute' and d['operation']=='retry_home_open' for k,d in f.effects))
 
+    def test_home_with_unconfirmed_empty_gripper_retains_hold(self):
+        f=Fixture();f.start()
+        for _ in range(1800):
+            if f.m.state=='RETURN_HOME':
+                f.owner.update(grasp_assessment='NOT_GRASPED',grasp_assessment_reason='CONFIRMATION_NOT_REACHED')
+            f.tick()
+            if f.m.state in TERMINAL:break
+        self.assertEqual(f.m.state,'HOME_RETRY_BLOCKED')
+        self.assertEqual(f.m.reason,'RETRY_RELEASE_EMPTY_UNCONFIRMED')
+        self.assertEqual(f.m.full_attempt,1)
+        self.assertTrue(f.owner['gripper_command_active'])
+        self.assertFalse(any(k=='cancel' or (k=='compute' and d['operation']=='retry_home_open') for k,d in f.effects))
+
     def test_loss_on_second_home_finishes_not_grasped_without_third_attempt(self):
         f=Fixture();f.start()
         for _ in range(2000):
-            if f.m.state=='RETURN_HOME':f.owner.update(grasp_assessment='NOT_GRASPED',gripper_hold_target=0.)
+            if f.m.state=='RETURN_HOME':f.mark_empty()
             f.tick()
             if f.m.state in TERMINAL:break
         self.assertEqual(f.m.state,'TARGET_NOT_GRASPED');self.assertEqual(f.m.full_attempt,2)
@@ -288,6 +311,10 @@ class Integration(unittest.TestCase):
                 if fault=='hold':f.owner['grasp_assessment']='UNKNOWN'
                 if fault=='scene':f.tf_revision='changed'
                 effects=f.tick(False)
+                if fault=='hold':
+                    self.assertEqual(f.m.state,'HOME_RETRY_BLOCKED')
+                    self.assertEqual(effects,[])
+                    continue
                 self.assertIn(f.m.state,('BLOCKED','CANCELLED'))
                 self.assertTrue(all(k=='cancel' for k,d in effects))
 

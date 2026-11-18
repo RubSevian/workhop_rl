@@ -19,12 +19,21 @@ int main(){
  MissionStream ready(config());close(ready,30,1.8F);
  assert(ready.RetreatReady(t(32.02),status(32.02,.7,1.8F)));
  ready.Cancel(status(32.03,.7,1.8F),"test");assert(!ready.RetreatReady(t(32.03),status(32.03,.7,1.8F)));
- s=status(23.02,.7,1.5);assert(failed.Start(2,"release",open,t(23.02),s));assert(!failed.holding());
- for(int i=0;i<=130;++i){double v=23.02+i*.01;s=status(v,open[std::min(i,100)][6],0);failed.Tick(t(v),s,true);failed.ObserveAssessment(t(v),s);}
+ std::string rejection;
+ s=status(23.02,.7,1.5);
+ assert(!failed.Start(2,"release",open,t(23.02),s,false,false,&rejection));
+ assert(rejection=="RETRY_RELEASE_EMPTY_UNCONFIRMED"&&failed.holding());
+ for(int i=3;i<=65;++i){
+  const auto stamp=t(23+i*.01);s=status(23+i*.01,0.,1.5);failed.Tick(stamp,s,true);
+ }
+ assert(failed.assessment().reason()=="EMPTY_AT_CLOSED_STOP");
+ for(int n=0;n<=100;++n)open[n][6]=1.F*n/100;
+ s=status(23.66,0.,1.5);assert(failed.Start(2,"release",open,t(23.66),s));assert(!failed.holding());
+ for(int i=0;i<=130;++i){double v=23.66+i*.01;s=status(v,open[std::min(i,100)][6],0);failed.Tick(t(v),s,true);failed.ObserveAssessment(t(v),s);}
  assert(failed.state()=="SUCCEEDED");std::vector<std::array<float,7>> p(2,s.joints.position);
- assert(failed.Start(3,"close",p,t(24.33),s));assert(failed.assessment().state()=="UNKNOWN");
- for(int i=0;i<=51;++i){double v=24.33+i*.01;s=status(v,1.,1.8);failed.Tick(t(v),s,true);failed.ObserveAssessment(t(v),s);}
+ assert(failed.Start(3,"close",p,t(24.97),s));assert(failed.assessment().state()=="UNKNOWN");
+ for(int i=0;i<=51;++i){double v=24.97+i*.01;s=status(v,1.,1.8);failed.Tick(t(v),s,true);failed.ObserveAssessment(t(v),s);}
  assert(failed.assessment().state()=="GRASPED");
- s.state=AutoHomeState::FAULT_LATCHED;failed.ObserveAssessment(t(24.85),s);assert(failed.assessment().state()=="UNKNOWN");
- std::cout<<"PASS stream measured assessment, negative torque, NOT_GRASPED-only release, second close reset, fault invalidation; synthetic only\n";
+ s.state=AutoHomeState::FAULT_LATCHED;failed.ObserveAssessment(t(25.49),s);assert(failed.assessment().state()=="UNKNOWN");
+ std::cout<<"PASS stream measured assessment, closed-stop release, second close reset, fault invalidation\n";
 }

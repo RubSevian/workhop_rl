@@ -2,7 +2,7 @@
 import copy
 import numpy as np
 from .scene import distance
-from .gripper_measurement import gripper_start_error
+from .gripper_measurement import gripper_start_error, closed_zero, empty_at_closed_stop
 
 
 def reverse_segment(segment, current, cfg, *, known_empty):
@@ -37,13 +37,9 @@ def reverse_segment(segment, current, cfg, *, known_empty):
     return result
 
 
-def release_for_retry(segment, current, cfg, *, open_angle, rate, velocity, assessment):
-    """Open at the checked approach endpoint after operator-defined NOT_GRASPED.
-
-    Retain the original open-jaw approximation; no IK/collision recomputation.
-    NOT_GRASPED authorizes retry, but does not physically prove an empty gripper.
-    """
-    if assessment!='NOT_GRASPED':raise ValueError('RETRY_RELEASE_ASSESSMENT_UNKNOWN')
+def release_for_retry(segment, current, cfg, *, open_angle, rate, velocity, owner):
+    """Open at the checked approach endpoint after confirmation at the closed stop."""
+    if not empty_at_closed_stop(owner):raise ValueError('RETRY_RELEASE_EMPTY_UNCONFIRMED')
     if segment.get('collision_gripper_reference',{}).get('model')!='open_gripper_approximation':raise ValueError('RETRY_OPEN_APPROXIMATION_MISSING')
     original=np.asarray(segment['points'],dtype=float)
     if original.ndim!=2 or original.shape[1]!=7:raise ValueError('REVERSE_PATH_INVALID')
@@ -53,7 +49,10 @@ def release_for_retry(segment, current, cfg, *, open_angle, rate, velocity, asse
     check=copy.deepcopy(current);check['q7']=list(current['q7']);check['q7'][6]=float(original[-1,6])
     validated=reverse_segment(segment,check,cfg,known_empty=True)
     if not np.isfinite(rate) or not np.isfinite(velocity) or rate<=0 or velocity<=0:raise ValueError('RETRY_RELEASE_RATE_INVALID')
-    start=np.asarray(current['q7'],dtype=float)
+    start=np.array(current['q7'],dtype=float,copy=True)
+    band=cfg['collision'].get('gripper_closed_measurement_tolerance_rad',0.)
+    if closed_zero(start[6],band)!=0.:raise ValueError('RETRY_RELEASE_EMPTY_UNCONFIRMED')
+    start[6]=0.
     # Same quintic blend as Planning.samples; peak derivative is 1.875.
     count=max(1,int(np.ceil(1.875*abs(open_angle-start[6])*rate/velocity)))
     if count>rate*cfg['execution']['max_plan_duration_s']:raise ValueError('RETRY_RELEASE_DURATION_EXCEEDED')

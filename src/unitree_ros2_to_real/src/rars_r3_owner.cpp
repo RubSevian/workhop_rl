@@ -371,8 +371,13 @@ class ArmOwner final:public rclcpp::Node {
    const bool search=PresetSearchPlanAllowed(preset,health_phase_);
    if(!preset.empty()&&!search)throw std::runtime_error("preset search operation/phase rejected");
    const bool motor_limits=MotorLimitPlanAllowed(operation,health_phase_,kind);
+   if(kind=="release"&&operation=="retry_home_open"&&
+      (health_phase_!="ARM_SCAN_POSE"||!mission_->home6(home_->status(),scan_home_tolerance_)))
+    throw std::runtime_error("RETRY_RELEASE_HOME_UNCONFIRMED");
    mission_->ObserveAssessment(now,home_->status());
-   if(!mission_->Start(v["id"].as<uint64_t>(),v["kind"].as<std::string>(),result.points,now,home_->status(),search,motor_limits))throw std::runtime_error("trajectory bounds/start/hold rejected");
+   std::string rejection;
+   if(!mission_->Start(v["id"].as<uint64_t>(),kind,result.points,now,home_->status(),search,motor_limits,&rejection))
+    throw std::runtime_error(rejection);
    scan_home_reference_.Begin(operation,v["returns_to_scan"]&&v["returns_to_scan"].as<bool>());
    if(ready_observe_&&kind=="move")ready_move_seen_=true;
    if(approved_trial){trial_state_="EXECUTING";trial_service_.reset();}

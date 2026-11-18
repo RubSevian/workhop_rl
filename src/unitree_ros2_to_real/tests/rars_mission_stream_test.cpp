@@ -1,22 +1,71 @@
 #include "rars_mission_stream.hpp"
 #include "arm_status_snapshot.hpp"
+#include "mission_plan_identity.hpp"
 #include <cassert>
 #include <iostream>
+#include <iterator>
 using namespace sim2real;
 ArmTime at(double s){return ArmTime(std::chrono::duration_cast<ArmClock::duration>(std::chrono::duration<double>(s)));}
 // This legacy sampler suite supplies explicit healthy synthetic SDK frames.
 // Invalid/stale/cached feedback is tested in measured_gripper_control_test.
 class FreshStream : public MissionStream {
  public:using MissionStream::MissionStream;
- AutoHomeController::Command Tick(ArmTime now,const AutoHomeStatus& input,bool authority){
+ AutoHomeStatus Frame(ArmTime now,const AutoHomeStatus& input){
   auto s=input;s.state=AutoHomeState::HOLD_HOME;s.feedback_stamp=now;
   s.joints.valid.fill(true);s.joints.error.fill(1);for(int i=0;i<7;++i)s.joints.motor_id[i]=i+1;
   s.joints.torque[6]=2.2F;s.communication.connected=s.communication.enabled=s.communication.feedback_received=true;
-  s.communication.valid_frames=++frames_;return MissionStream::Tick(now,s,authority);
+  s.communication.valid_frames=++frames_;return s;
+ }
+ AutoHomeController::Command Tick(ArmTime now,const AutoHomeStatus& input,bool authority){
+  return MissionStream::Tick(now,Frame(now,input),authority);
  }
  private:uint64_t frames_=0;
 };
-int main(){
+int CheckHomeRelease(){
+ const std::string wire{std::istreambuf_iterator<char>(std::cin),{}};
+ const auto identity=PlanWireIdentity(wire);
+ assert(identity);
+ const auto plan=ParseMissionPlan(wire,6001,identity);
+ assert(plan.error.empty());
+ const auto& v=plan.header;
+ MissionStreamConfig cfg;
+ cfg.lower=v["lower"].as<std::array<double,6>>();
+ cfg.upper=v["upper"].as<std::array<double,6>>();
+ cfg.velocity.fill(2.);
+ cfg.gripper_velocity=v["gripper_velocity"].as<double>();
+ cfg.assessment.enabled=true;
+ cfg.assessment.confirmation_duration_s=v["confirmation_s"].as<double>();
+ cfg.assessment.negative_tolerance=v["closed_tolerance"].as<double>();
+ FreshStream stream(cfg);
+ AutoHomeStatus feedback;
+ feedback.feedback_ready=feedback.motors_enabled=feedback.target_fresh=true;
+ feedback.joints.position=v["feedback"].as<std::array<float,7>>();
+ feedback.joints.velocity.fill(0);
+ const auto now=at(100);
+ const auto close_target=plan.points.front();
+ assert(stream.Start(1,"close",std::vector<std::array<float,7>>(2,close_target),now,stream.Frame(now,feedback)));
+ for(int i=0;i<=std::ceil((cfg.assessment.confirmation_duration_s+.1)*100);++i)
+  stream.Tick(at(100+i*.01),feedback,true);
+ assert(stream.assessment().reason()=="EMPTY_AT_CLOSED_STOP");
+ const auto admit_at=at(100+cfg.assessment.confirmation_duration_s+.12);
+ std::string reason;
+ auto moved=feedback;
+ moved.joints.position[0]+=.03F;
+ assert(!stream.Start(2,"release",plan.points,admit_at,stream.Frame(admit_at,moved),false,false,&reason));
+ assert(reason=="TRAJECTORY_START_MISMATCH:sample=1:motor=1");
+ auto out_of_bounds=plan.points;
+ out_of_bounds.back()[1]=feedback.joints.position[1];
+ assert(!stream.Start(2,"release",out_of_bounds,admit_at,stream.Frame(admit_at,feedback),false,false,&reason));
+ assert(reason.starts_with("TRAJECTORY_POSITION_LIMIT:")&&reason.ends_with(":motor=2"));
+ if(!stream.Start(2,"release",plan.points,admit_at,stream.Frame(admit_at,feedback),false,false,&reason)){
+  std::cerr<<reason<<'\n';
+  return 1;
+ }
+ return 0;
+}
+
+int main(int argc,char** argv){
+ if(argc==2&&std::string(argv[1])=="--check-home-release")return CheckHomeRelease();
  assert(PresetSearchPlanAllowed("refine","VIEW_REFINEMENT"));
  assert(!PresetSearchPlanAllowed("refine","GRASP"));
  {
@@ -164,17 +213,17 @@ int main(){
    auto home_points=std::vector<std::array<float,7>>(2,f.joints.position);
    for(auto& point:home_points)point[6]=empty.command().q[6];
    assert(empty.Start(2,"home",home_points,at(201),f));
-   for(int n=0;n<50;++n)empty.Tick(at(201+n*.01),f,true);
+   for(int n=0;n<220;++n)empty.Tick(at(201+n*.01),f,true);
    assert(empty.state()=="SUCCEEDED"&&empty.holding());
    auto release_points=std::vector<std::array<float,7>>(401,f.joints.position);
    for(size_t n=0;n<release_points.size();++n)release_points[n][6]=.8F*n/400;
-   assert(!empty.Start(3,"move",release_points,at(202),f));
-   assert(empty.Start(3,"release",release_points,at(202),f));
+   assert(!empty.Start(3,"move",release_points,at(203.2),f));
+   assert(empty.Start(3,"release",release_points,at(203.2),empty.Frame(at(203.2),f)));
    assert(!empty.holding());
-   for(int n=0;n<450;++n){f.joints.position[6]=.8F*std::min(n,400)/400;empty.Tick(at(202+n*.01),f,true);}
+   for(int n=0;n<450;++n){f.joints.position[6]=.8F*std::min(n,400)/400;empty.Tick(at(203.2+n*.01),f,true);}
    assert(empty.state()=="SUCCEEDED"&&!empty.holding());
    auto scan_points=std::vector<std::array<float,7>>(2,f.joints.position);
-   assert(empty.Start(4,"move",scan_points,at(207),f));
+   assert(empty.Start(4,"move",scan_points,at(208),f));
 
   }
   FreshStream contact(c);auto f=feedback;f.joints.position[6]=.7;

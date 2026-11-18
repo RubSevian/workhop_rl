@@ -71,22 +71,23 @@ class FullGraspContracts(unittest.TestCase):
         segment,current=architecture.ArchitectureMissionTests().reverse_fixture()
         segment['collision_gripper_reference']={'model':'open_gripper_approximation'}
         for point in segment['points']:point[6]=1.
-        current['q7'][6]=.4
-        out=release_for_retry(segment,current,CFG,open_angle=1.,rate=100.,velocity=2.,assessment='NOT_GRASPED')
+        current['q7'][6]=0.
+        owner=dict(grasp_assessment='NOT_GRASPED',grasp_assessment_reason='EMPTY_AT_CLOSED_STOP')
+        out=release_for_retry(segment,current,CFG,open_angle=1.,rate=100.,velocity=2.,owner=owner)
         self.assertEqual(out['kind'],'release');self.assertTrue(out['reused_approval'])
         self.assertFalse(out['physical_geometry_qualified'])
         np.testing.assert_allclose(np.array(out['points'])[:,:6],np.repeat(np.array(current['q7'][:6])[None,:],len(out['points']),axis=0))
         self.assertAlmostEqual(out['points'][-1][6],1.)
         self.assertLessEqual(float(np.max(np.abs(np.diff(np.array(out['points'])[:,6]))))*100.,2.+1e-6)
         for state in ('UNKNOWN','GRASPED',None):
-            with self.assertRaisesRegex(ValueError,'ASSESSMENT_UNKNOWN'):
-                release_for_retry(segment,current,CFG,open_angle=1.,rate=100.,velocity=2.,assessment=state)
+            with self.assertRaisesRegex(ValueError,'EMPTY_UNCONFIRMED'):
+                release_for_retry(segment,current,CFG,open_angle=1.,rate=100.,velocity=2.,owner=owner|dict(grasp_assessment=state))
 
     def test_failed_close_retries_only_after_home_and_stops_after_second(self):
         class FailedCloses(Fixture):
             def effect(self,kind,data):
                 super().effect(kind,data)
-                if kind=='trajectory' and data['kind']=='close':self.owner['grasp_assessment']='NOT_GRASPED'
+                if kind=='trajectory' and data['kind']=='close':self.mark_empty()
                 if kind=='trajectory' and data['kind']=='release':self.owner.update(gripper_command_active=False)
             def compute(self,data):
                 if data['operation']=='retry_open':

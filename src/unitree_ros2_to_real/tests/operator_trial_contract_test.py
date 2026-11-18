@@ -51,15 +51,10 @@ class TrialTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'boolean'):apply_operator_trial(cfg,'true')
 
     def test_automatic_cycle_finishes_without_approval_for_both_outcomes(self):
-        class AutomaticFixture(Fixture):
-            def effect(self,kind,data):
-                super().effect(kind,data)
-                if kind=='trajectory' and data['kind']=='close':
-                    self.owner['grasp_assessment']=self.assessment
         for trial in (False,True):
-            for assessment,terminal in (('GRASPED','GRASP_PRESUMED_SUCCESS'),('NOT_GRASPED','TARGET_NOT_GRASPED')):
-                with self.subTest(trial=trial,assessment=assessment):
-                    f=AutomaticFixture();f.assessment=assessment
+            for branch,terminal in (('success','GRASP_PRESUMED_SUCCESS'),('not_grasped','TARGET_NOT_GRASPED')):
+                with self.subTest(trial=trial,branch=branch):
+                    f=Fixture(branch)
                     f.m.cfg['execution']['automatic_retreat']=True
                     apply_operator_trial(f.m.cfg,trial)
                     self.assertNotIn('physical_retreat_clearance_unqualified',blockers(f.m.cfg))
@@ -72,6 +67,7 @@ class TrialTests(unittest.TestCase):
                     self.assertEqual(f.m.state,terminal,f.m.reason)
                     operations=[d['operation'] for k,d in f.effects if k=='trajectory']
                     self.assertEqual(operations[-3:],['close','retreat','home'])
+                    self.assertEqual(operations.count('retry_home_open'),int(branch=='not_grasped'))
                     self.assertTrue(f.owner['gripper_command_active'])
 
     def test_full_flow_waits_without_motion_then_approved_owner_can_finish(self):

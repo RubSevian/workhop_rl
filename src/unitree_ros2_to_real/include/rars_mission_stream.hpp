@@ -111,30 +111,53 @@ class MissionStream {
   if(cfg_.search_velocity)for(double v:*cfg_.search_velocity)if(!std::isfinite(v)||v<=0)throw std::invalid_argument("invalid search velocity");
  }
  bool Start(uint64_t id,const std::string& kind,const std::vector<std::array<float,7>>& points,
-            ArmTime now,const AutoHomeStatus& status,bool search=false,bool motor_limits=false){
-  if((search&&motor_limits)||(search&&!cfg_.search_velocity)||(motor_limits&&!cfg_.motor_velocity))return false;
-  const auto& velocity=search?*cfg_.search_velocity:(motor_limits?*cfg_.motor_velocity:cfg_.velocity);
-  if(id<=last_id_||busy_||!status.feedback_ready||!status.motors_enabled||!status.target_fresh)return false;
-  if(kind!="move"&&kind!="home"&&kind!="close"&&kind!="release")return false;
-  if(points.size()<2||points.size()>size_t(cfg_.rate*cfg_.max_duration_s)+1)return false;
-  if(kind=="close"&&holding_)return false;
-  const bool release=kind=="release";
-  if(release&&(!cfg_.assessment.enabled||assessment_.state()!="NOT_GRASPED"||!holding_))return false;
-  for(size_t n=0;n<points.size();++n)for(size_t j=0;j<7;++j){
-   const double q=points[n][j];if(!std::isfinite(q))return false;
-   if(j<6&&(q<cfg_.lower[j]||q>cfg_.upper[j]))return false;
-   if(j==6&&(q<std::min(cfg_.closed,cfg_.open)||q>std::max(cfg_.closed,cfg_.open)))return false;
-   if(n==0&&!(holding_&&j==6)){
-    const double error=j==6?GripperStartError(status.joints.position[j]-cfg_.closed,q-cfg_.closed,cfg_.assessment.negative_tolerance):std::abs(q-status.joints.position[j]);
-    if(error>cfg_.start_tolerance+1e-9)return false;
+            ArmTime now,const AutoHomeStatus& status,bool search=false,bool motor_limits=false,
+            std::string* rejection=nullptr){
+  const auto reject=[&](const char* code,size_t sample=0,size_t motor=0){
+   if(rejection){
+    *rejection=code;
+    if(motor)*rejection+=":sample="+std::to_string(sample)+":motor="+std::to_string(motor);
    }
-   if(n&&j<6&&std::abs(q-points[n-1][j])*cfg_.rate>velocity[j]+1e-5)return false;
-   if(n&&j==6&&std::abs(q-points[n-1][j])*cfg_.rate>cfg_.gripper_velocity+1e-5)return false;
-   if(holding_&&!release&&j==6&&((n==0&&std::abs(q-held_.q[6])>cfg_.start_tolerance)||(n&&std::abs(q-points[0][6])>1e-5)))return false;
-   if((kind=="close"||release)&&j<6&&std::abs(q-points[0][j])>1e-5)return false;
+   return false;
+  };
+  if(rejection)rejection->clear();
+  if((search&&motor_limits)||(search&&!cfg_.search_velocity)||(motor_limits&&!cfg_.motor_velocity))return reject("TRAJECTORY_LIMIT_PROFILE");
+  const auto& velocity=search?*cfg_.search_velocity:(motor_limits?*cfg_.motor_velocity:cfg_.velocity);
+  if(id<=last_id_)return reject("TRAJECTORY_ID_NOT_NEW");
+  if(busy_)return reject("TRAJECTORY_OWNER_BUSY");
+  if(!status.feedback_ready)return reject("TRAJECTORY_FEEDBACK_UNAVAILABLE");
+  if(!status.motors_enabled)return reject("TRAJECTORY_MOTORS_DISABLED");
+  if(!status.target_fresh)return reject("TRAJECTORY_TARGET_STALE");
+  if(kind!="move"&&kind!="home"&&kind!="close"&&kind!="release")return reject("TRAJECTORY_KIND_INVALID");
+  if(points.size()<2||points.size()>size_t(cfg_.rate*cfg_.max_duration_s)+1)return reject("TRAJECTORY_SAMPLE_COUNT");
+  if(kind=="close"&&holding_)return reject("TRAJECTORY_CLOSE_WHILE_HOLDING");
+  const bool release=kind=="release";
+  if(release){
+   ObserveAssessment(now,status);
+   if(!holding_||!gripper_.active())return reject("RETRY_RELEASE_HOLD_INACTIVE");
+   if(assessment_.reason()!="EMPTY_AT_CLOSED_STOP")return reject("RETRY_RELEASE_EMPTY_UNCONFIRMED");
   }
-  if(release&&(cfg_.open>cfg_.closed?1.:-1.)*(points.back()[6]-status.joints.position[6]) < -cfg_.start_tolerance)return false;
-  if(kind=="home")for(size_t j=0;j<6;++j)if(std::abs(points.back()[j])>1e-6)return false;
+  for(size_t n=0;n<points.size();++n)for(size_t j=0;j<7;++j){
+   const double q=points[n][j];
+   if(!std::isfinite(q))return reject("TRAJECTORY_NONFINITE",n+1,j+1);
+   if((j<6&&(q<cfg_.lower[j]||q>cfg_.upper[j]))||
+      (j==6&&(q<std::min(cfg_.closed,cfg_.open)||q>std::max(cfg_.closed,cfg_.open))))
+    return reject("TRAJECTORY_POSITION_LIMIT",n+1,j+1);
+   if(n==0&&!(holding_&&j==6&&!release)){
+    const double error=j==6?GripperStartError(status.joints.position[j]-cfg_.closed,q-cfg_.closed,cfg_.assessment.negative_tolerance):std::abs(q-status.joints.position[j]);
+    if(!std::isfinite(error)||error>cfg_.start_tolerance+1e-9)return reject("TRAJECTORY_START_MISMATCH",n+1,j+1);
+   }
+   if(n&&std::abs(q-points[n-1][j])*cfg_.rate>(j<6?velocity[j]:cfg_.gripper_velocity)+1e-5)
+    return reject("TRAJECTORY_VELOCITY_LIMIT",n+1,j+1);
+   if(holding_&&!release&&j==6&&((n==0&&std::abs(q-held_.q[6])>cfg_.start_tolerance)||(n&&std::abs(q-points[0][6])>1e-5)))
+    return reject("TRAJECTORY_HOLD_CHANGED",n+1,j+1);
+   if((kind=="close"||release)&&j<6&&std::abs(q-points[0][j])>1e-5)
+    return reject("TRAJECTORY_ARM_NOT_STATIONARY",n+1,j+1);
+  }
+  if(release&&(cfg_.open>cfg_.closed?1.:-1.)*(points.back()[6]-status.joints.position[6]) < -cfg_.start_tolerance)
+   return reject("RETRY_RELEASE_DIRECTION");
+  if(kind=="home")for(size_t j=0;j<6;++j)if(std::abs(points.back()[j])>1e-6)
+   return reject("TRAJECTORY_HOME_ENDPOINT",points.size(),j+1);
   if(release){holding_=false;gripper_.Stop();}
   if(kind=="close"){assessment_.Begin(now);gripper_.Begin(now,status);}
   Capture(status);last_id_=id;kind_=kind;points_=points;started_=now;settled_.reset();
@@ -218,7 +241,7 @@ class MissionStream {
  // Terminal success may retain an already active hold after a completed HOME.
  // This grants no new trajectory authority and cannot restart a stopped regulator.
  bool CompletedHomeHoldAllowed(const std::string& phase)const{
-  return (phase=="GRASP_PRESUMED_SUCCESS"||phase=="TARGET_NOT_GRASPED"||
+  return (phase=="GRASP_PRESUMED_SUCCESS"||phase=="TARGET_NOT_GRASPED"||phase=="HOME_RETRY_BLOCKED"||
           phase=="RETURN_NAV_PREPARE"||phase=="RETURN_NAVIGATING"||
           phase=="RETURN_NAV_SETTLE"||phase=="RETURNED_TO_START")&&kind_=="home"&&state_=="SUCCEEDED"&&
          !busy_&&holding_&&gripper_.active();

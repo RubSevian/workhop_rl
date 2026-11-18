@@ -43,7 +43,7 @@ class GraspAssessment {
   if(!std::isfinite(cfg_.negative_tolerance)||cfg_.negative_tolerance<0)throw std::invalid_argument("invalid torque direction/tolerance");
  }
  void Begin(ArmTime now){Reset();earliest_=now;}
- void Reset(){earliest_.reset();since_.reset();last_stamp_.reset();last_frame_=0;state_="UNKNOWN";reason_="NO_CLOSE_FEEDBACK";width_.reset();torque_.reset();}
+ void Reset(){earliest_.reset();since_.reset();empty_since_.reset();last_stamp_.reset();last_frame_=0;state_="UNKNOWN";reason_="NO_CLOSE_FEEDBACK";width_.reset();torque_.reset();}
  void Observe(ArmTime now,const AutoHomeStatus& s,bool active,bool complete,double ttl){
   if(!cfg_.enabled||!active){Reset();return;}
   const auto& comm=s.communication;const auto& j=s.joints;
@@ -59,27 +59,39 @@ class GraspAssessment {
   // jitter backwards. Only a NEW frame can establish a source-time regression.
   if(comm.valid_frames==0||comm.valid_frames<last_frame_||(comm.valid_frames>last_frame_&&last_stamp_&&*s.feedback_stamp<*last_stamp_)){Invalidate("FEEDBACK_EPOCH_OR_COUNTER_INVALID");return;}
   const bool satisfied=*torque_>cfg_.contact_torque_nm&&*width_>=cfg_.min_grasp_width_m;
+  const bool at_closed_stop=GripperClosedZero(j.position[6],cfg_.negative_tolerance)==0.;
+  if(!at_closed_stop)empty_since_.reset();
   if(!satisfied){since_.reset();state_=complete?"NOT_GRASPED":"UNKNOWN";reason_="TORQUE_OR_WIDTH_NOT_SATISFIED";}
   const bool new_sample=comm.valid_frames>last_frame_&&(!last_stamp_||*s.feedback_stamp>*last_stamp_);
   if(!new_sample){
    if(last_stamp_&&std::chrono::duration<double>(now-*last_stamp_).count()>ttl){Invalidate("NO_NEW_FEEDBACK_WITHIN_TTL");return;}
    if(complete&&state_!="GRASPED"){state_="NOT_GRASPED";reason_="CONFIRMATION_NOT_REACHED";}
+   MarkEmptyStop(complete);
    return;
   }
-  if(last_stamp_&&std::chrono::duration<double>(*s.feedback_stamp-*last_stamp_).count()>ttl)since_.reset();
+  if(last_stamp_&&std::chrono::duration<double>(*s.feedback_stamp-*last_stamp_).count()>ttl){
+   since_.reset();empty_since_.reset();
+  }
   last_stamp_=s.feedback_stamp;last_frame_=comm.valid_frames;
+  if(at_closed_stop&&!empty_since_)empty_since_=s.feedback_stamp;
   if(satisfied){
    if(!since_)since_=s.feedback_stamp;
    const bool confirmed=std::chrono::duration<double>(*s.feedback_stamp-*since_).count()>=cfg_.confirmation_duration_s;
    state_=confirmed?"GRASPED":complete?"NOT_GRASPED":"UNKNOWN";reason_=confirmed?"TORQUE_WIDTH_CONFIRMED_PRELIMINARY":"CONFIRMATION_PENDING";
   }else{since_.reset();state_=complete?"NOT_GRASPED":"UNKNOWN";reason_="TORQUE_OR_WIDTH_NOT_SATISFIED";}
+  MarkEmptyStop(complete);
  }
  const std::string& state()const{return state_;}const std::string& reason()const{return reason_;}
  std::optional<double> width()const{return width_;}std::optional<double> torque()const{return torque_;}
  double confirmation_seconds()const{return since_&&last_stamp_?std::chrono::duration<double>(*last_stamp_-*since_).count():0.;}
  private:
- void Invalidate(const char* why){since_.reset();state_="UNKNOWN";reason_=why;width_.reset();torque_.reset();}
- GraspAssessmentConfig cfg_;std::optional<ArmTime> earliest_,since_,last_stamp_;uint64_t last_frame_=0;
+ void MarkEmptyStop(bool complete){
+  if(complete&&state_=="NOT_GRASPED"&&empty_since_&&last_stamp_&&
+     std::chrono::duration<double>(*last_stamp_-*empty_since_).count()>=cfg_.confirmation_duration_s)
+   reason_="EMPTY_AT_CLOSED_STOP";
+ }
+ void Invalidate(const char* why){since_.reset();empty_since_.reset();state_="UNKNOWN";reason_=why;width_.reset();torque_.reset();}
+ GraspAssessmentConfig cfg_;std::optional<ArmTime> earliest_,since_,empty_since_,last_stamp_;uint64_t last_frame_=0;
  std::string state_="UNKNOWN",reason_="NO_CLOSE_FEEDBACK";std::optional<double> width_,torque_;
 };
 } // namespace sim2real

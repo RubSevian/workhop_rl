@@ -10,6 +10,7 @@ from .scene import matrix_pose, validate_scene_data
 from .transforms import pose_distance
 from .scene_wait import transient_scene_error
 from .health_contract import source_ttl, input_diagnostic
+from .gripper_measurement import empty_at_closed_stop
 from .return_navigation import ReturnNavigation, RETURN_PHASES
 
 OBSERVATIONS = {'detect', 'observe_grasp', 'grasp_plan'}
@@ -19,7 +20,8 @@ OBSERVATION_WAIT_PHASES = {'BASE_SETTLE','ARM_SCAN_POSE','ARM_SEARCH','VIEW_REFI
 def retryable_observation(reason):
     return transient_scene_error(reason) or reason in ('RGBD_STALE_OR_REPEATED', 'RGBD_SCENE_UNMATCHABLE', 'RGBD_TF_FEEDBACK_STALE')
 
-TERMINAL = {'MISSION_COMPLETED_UNVERIFIED','GRASP_PRESUMED_SUCCESS','TARGET_NOT_GRASPED', 'OBJECT_NOT_FOUND', 'GRASP_UNREACHABLE', 'BLOCKED', 'CANCELLED', 'RETURNED_TO_START'}
+TERMINAL = {'MISSION_COMPLETED_UNVERIFIED','GRASP_PRESUMED_SUCCESS','TARGET_NOT_GRASPED',
+            'HOME_RETRY_BLOCKED', 'OBJECT_NOT_FOUND', 'GRASP_UNREACHABLE', 'BLOCKED', 'CANCELLED', 'RETURNED_TO_START'}
 ARM_PHASES = {'BASE_SETTLE','ARM_SCAN_POSE','ARM_SEARCH','VIEW_REFINEMENT','PLAN_GRASP',
               'PREGRASP','GRASP','WAIT_RETREAT_APPROVAL','RETREAT','RETURN_HOME','RETURN_SEARCH'}
 
@@ -224,7 +226,7 @@ class Mission:
 
     def failed_grasp_attempt(self, reason, now):
         self.last_grasp_error=reason
-        if self.inputs['owner'].get('gripper_command_active') and self.inputs['owner'].get('object_hold_state')!='EMPTY' and self.inputs['owner'].get('grasp_assessment')!='NOT_GRASPED':
+        if self.inputs['owner'].get('gripper_command_active') and not empty_at_closed_stop(self.inputs['owner']):
             self.cancel(now,'OBJECT_HOLD_UNKNOWN_NO_AUTOMATIC_RELEASE',True);return
         if self.grasp_attempt>=2:
             self.go_home('TARGET_NOT_GRASPED',now);return
@@ -415,6 +417,9 @@ class Mission:
                 self.cancel(now,self.last_grasp_error,True);return
             retryable=self.result_after_home in ('OBJECT_NOT_FOUND','GRASP_UNREACHABLE','TARGET_NOT_GRASPED')
             if retryable and not self.ready_observe and self.full_attempt<self.max_full_attempts:
+                if owner.get('gripper_command_active') and not empty_at_closed_stop(owner):
+                    self.finish_retry_at_home(now,'RETRY_RELEASE_EMPTY_UNCONFIRMED')
+                    return
                 self.full_attempt+=1
                 self.scan_index=0;self.detect_at=now
                 self.object_anchor=None;self.grasp_plan=None;self.q_search=None
@@ -428,6 +433,14 @@ class Mission:
                 self.base_motion_window['home_completed_ns']=None
                 self.transition('ARM_SCAN_POSE',now,'SECOND_ATTEMPT_AFTER_CONFIRMED_HOME')
             else:self.transition(self.result_after_home, now)
+
+    def finish_retry_at_home(self, now, reason):
+        self.pending = None
+        self.retry_scan_pending = False
+        if self.attempt_history:
+            self.base_motion_window['home_completed_ns'] = self.attempt_history[-1]['home_completed_ns']
+        # A terminal HOME hold stays under the owner's existing live authority.
+        self.transition('HOME_RETRY_BLOCKED', now, reason)
 
     def go_home(self, result, now,from_scan=False):
         self.home_from_scan=from_scan
@@ -614,6 +627,10 @@ class Mission:
         self.pending = None
         if not result.get('ok'):
             reason = result.get('reason', 'PLAN_REJECTED')
+            if (operation=='retry_home_open' and self.fresh('owner',now)
+                    and self.inputs['owner'].get('arm_home_ready') and not transient_scene_error(reason)):
+                self.finish_retry_at_home(now,reason)
+                return True
             if ((operation in OBSERVATIONS and retryable_observation(reason))
                     or (operation in PRESET_COMPUTES and transient_scene_error(reason))):
                 self.defer_observation(reason,now,operation)
@@ -674,6 +691,12 @@ class Mission:
             self.transition('PREGRASP', now)
             self.request('pregrasp', now)
         else:
+            if operation=='retry_home_open' and not empty_at_closed_stop(self.inputs['owner']):
+                if self.inputs['owner'].get('arm_home_ready'):
+                    self.finish_retry_at_home(now,'RETRY_RELEASE_EMPTY_UNCONFIRMED')
+                else:
+                    self.cancel(now,'HOME_UNCONFIRMED',True)
+                return True
             if operation=='refine' and result.get('view_retreat_used') is True:
                 self.view_retreat_attempted=True
             # The owner does its own bounds/authority/start validation. It does
@@ -843,7 +866,11 @@ class Mission:
                         and owner.get('rejected_goal_revision') == self.revision
                         and owner.get('rejected_ns',0) >= int(p['at']*1e9))
                     if rejected:
-                        self.cancel(now,'OWNER_REJECTED:'+owner.get('rejection_reason','UNKNOWN'),True)
+                        reason='OWNER_REJECTED:'+owner.get('rejection_reason','UNKNOWN')
+                        if p['operation']=='retry_home_open' and owner.get('arm_home_ready'):
+                            self.finish_retry_at_home(now,reason)
+                        else:
+                            self.cancel(now,reason,True)
                     elif owner.get('mission_id') == p['id']:
                         if self.state=='WAIT_RETREAT_APPROVAL' and p['operation']=='retreat' and owner.get('mission_state') in ('EXECUTING','SUCCEEDED'):
                             self.transition('RETREAT',now,'ONE_SHOT_OPERATOR_APPROVAL_ACCEPTED')
@@ -864,8 +891,8 @@ class Mission:
                         if not owner.get('arm_home_ready'):
                             self.cancel(now,'HOME_UNCONFIRMED',True)
                         elif owner.get('gripper_command_active'):
-                            if owner.get('grasp_assessment')!='NOT_GRASPED':
-                                self.cancel(now,'RETRY_OBJECT_HOLD_UNKNOWN',True)
+                            if not empty_at_closed_stop(owner):
+                                self.finish_retry_at_home(now,'RETRY_RELEASE_EMPTY_UNCONFIRMED')
                             else:self.request('retry_home_open',now)
                         else:
                             self.retry_scan_pending=False

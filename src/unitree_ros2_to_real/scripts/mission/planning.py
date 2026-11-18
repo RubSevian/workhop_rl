@@ -14,7 +14,7 @@ from .collision import Collision
 from .scene import FrameChain, WorldGraspAnchor, WorldObjectAnchor
 from .approved_motion import reverse_segment
 from .planning_metrics import planning_stage
-from .gripper_measurement import gripper_start_error, closed_zero
+from .gripper_measurement import gripper_start_error, closed_zero, empty_at_closed_stop
 from .scene_wait import select_camera_frame
 from .config import environment_checks_enabled, search_angles
 
@@ -471,18 +471,21 @@ class Planning:
         return None
 
     def retry_home_open(self, sample, owner):
-        """Release only confirmed NOT_GRASPED at measured HOME, with fresh collision checks."""
+        """Open from measured HOME after confirmation at the closed stop."""
         start=np.asarray(sample['q7'],dtype=float).copy()
         if (not owner.get('arm_home_ready') or start.shape!=(7,) or not np.isfinite(start).all()
                 or np.max(np.abs(start[:6]))>self.cfg['execution']['joint_reached_tolerance_rad']):
             raise ValueError('HOME_UNCONFIRMED')
-        if not owner.get('gripper_command_active') or owner.get('grasp_assessment')!='NOT_GRASPED':
-            raise ValueError('RETRY_OBJECT_HOLD_UNKNOWN')
-        start[6]=float(owner['gripper_hold_target'])
+        if not owner.get('gripper_command_active') or not empty_at_closed_stop(owner):
+            raise ValueError('RETRY_RELEASE_EMPTY_UNCONFIRMED')
+        closed=self.grasp['robot'].get('gripper',{}).get('rars01',{}).get('closed_position_rad',0.)
+        band=self.cfg['collision'].get('gripper_closed_measurement_tolerance_rad',0.)
+        start[6]=closed+closed_zero(start[6]-closed,band)
+        if start[6]!=closed:raise ValueError('RETRY_RELEASE_EMPTY_UNCONFIRMED')
         opened=self.geometry.motor_angle_for_width(self.grasp['robot']['rars01']['max_grasp_width_m'])
         velocity=self.grasp['robot']['rars01']['position_velocity_limits_rad_s'][6]
         duration=max(self.grasp['robot']['ready_pose']['duration'],1.875*abs(opened-start[6])/velocity)
-        points=self.samples(start,[start[:6]],duration,opened)
+        points=self.samples(start,None,duration,opened)
         # Owner still holds until release admission; retain its payload contract.
         trajectory=self.checked(points,sample,True,'release')
         trajectory.update(operation='retry_home_open',retry_release_assessment='NOT_GRASPED')
@@ -515,6 +518,9 @@ class Planning:
         if not np.isfinite(minimum) or minimum<=0:
             raise ValueError('INVALID_MINIMUM_MOTION_DURATION')
         duration=max(minimum,float(duration))
+        # With no arm waypoints, hold the same bounded command at every sample.
+        # Reusing the raw measurement would steer back out of bounds at HOME.
+        if targets is None:targets=[start[:6]]
         points,_=waypoint_motion_samples(start[:6],targets,duration,1/self.grasp['robot']['rars01']['command_rate_hz'],velocity)
         p=np.vstack([start[:6],*points]);grip=np.full(len(p),start[6])
         if gripper_end is not None:
@@ -747,10 +753,10 @@ class Planning:
             from .approved_motion import release_for_retry
             trajectory=release_for_retry(request['reverse_segment'],sample,self.cfg,
                 open_angle=float(request['reverse_segment']['points'][-1][6]),
-                rate=self.grasp['robot']['rars01']['command_rate_hz'],velocity=self.grasp['robot']['rars01']['position_velocity_limits_rad_s'][6],assessment=owner.get('grasp_assessment'))
+                rate=self.grasp['robot']['rars01']['command_rate_hz'],velocity=self.grasp['robot']['rars01']['position_velocity_limits_rad_s'][6],owner=owner)
             return dict(trajectory=trajectory)
         elif op=='reverse_search':
-            known_empty=(not owner.get('gripper_command_active') or owner.get('object_hold_state')=='EMPTY')
+            known_empty=(not owner.get('gripper_command_active') or empty_at_closed_stop(owner))
             trajectory=reverse_segment(request['reverse_segment'],sample,self.cfg,known_empty=known_empty)
             return dict(trajectory=trajectory)
         elif op in ('pregrasp','approach','retreat','close') and request.get('grasp_plan',{}).get('approved_segments'):
