@@ -40,6 +40,13 @@ class StatusCodecTests(unittest.TestCase):
         with patch('mission.status_codec.yaml.load',side_effect=AssertionError('slow path')):
             self.same(expected,decode_status(payload))
 
+    def test_quoted_warning_lists_preserve_strings_without_slow_fallback(self):
+        # A recorded 533 ms health gap included the unquoted warning below.
+        payload='{observed_ns: 2084207680053, phase_warnings: ["PERCEPTION_UNAVAILABLE:future_manipulation_blocked", "ON", "false", "1e-06"], blockers: []}'
+        expected=yaml.safe_load(payload)
+        with patch('mission.status_codec.yaml.load',side_effect=AssertionError('slow path')):
+            self.same(expected,decode_status(payload))
+
     def test_ambiguous_yaml_and_noncanonical_syntax_use_original_semantics(self):
         for payload in ('{a:b}', '{a:1,b:2}', '{a: 01, b: 09, c: +2}',
                         '{a: 1.2e06, b: .5, c: -.5, d: 1.}',

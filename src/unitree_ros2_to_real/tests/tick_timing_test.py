@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from mission.tick_timing import TickTiming
+from mission.compute_scheduling import thread_counters,thread_elapsed
 
 
 class TimingTest(unittest.TestCase):
@@ -34,6 +35,37 @@ class TimingTest(unittest.TestCase):
         node.short_journal.put.assert_not_called()
         node.short_journal = None
         TickTiming().finish(node)
+
+    def test_scheduler_wait_disabled_is_unknown_and_switches_have_real_deltas(self):
+        for enabled in (False,True):
+            reads=iter(['1','100 200000000 8','1','100 500000000 9'] if enabled else ['0','0'])
+            usage=[SimpleNamespace(ru_nvcsw=10,ru_nivcsw=2),
+                   SimpleNamespace(ru_nvcsw=11,ru_nivcsw=6)]
+            with patch('mission.compute_scheduling.Path.read_text',side_effect=lambda:next(reads)), \
+                 patch('mission.compute_scheduling.resource.getrusage',side_effect=usage), \
+                 patch('mission.compute_scheduling.time.monotonic_ns',side_effect=[0,500_000_000]), \
+                 patch('mission.compute_scheduling.time.thread_time_ns',side_effect=[0,100_000_000]):
+                result=thread_elapsed(thread_counters(context_switches=True))
+            self.assertEqual(result['voluntary_switches'],1)
+            self.assertEqual(result['involuntary_switches'],4)
+            self.assertEqual(result['off_cpu_s'],.4)
+            self.assertEqual(result['schedstats_available'],enabled)
+            self.assertEqual(result['runqueue_wait_s'],.3 if enabled else None)
+
+    def test_extra_scheduler_result_is_emitted_only_for_slow_ticks(self):
+        node=SimpleNamespace(short_journal=Mock(),input_diagnostics=Mock())
+        with patch('mission.tick_timing.thread_counters',return_value={'cpu_ns':0}) as start, \
+             patch('mission.tick_timing.thread_elapsed',return_value={'runqueue_wait_s':None}) as finish, \
+             patch('mission.tick_timing.time.monotonic_ns',side_effect=[0,1_000_000]), \
+             patch('mission.tick_timing.time.thread_time_ns',side_effect=[0,1_000_000]):
+            TickTiming(scheduling=True).finish(node)
+        start.assert_called_once();finish.assert_not_called();node.short_journal.put.assert_not_called()
+        with patch('mission.tick_timing.thread_counters',return_value={'cpu_ns':0}), \
+             patch('mission.tick_timing.thread_elapsed',return_value={'runqueue_wait_s':None}), \
+             patch('mission.tick_timing.time.monotonic_ns',side_effect=[200_000_000,350_000_000]), \
+             patch('mission.tick_timing.time.thread_time_ns',side_effect=[0,10_000_000]):
+            TickTiming(scheduling=True).finish(node)
+        self.assertEqual(node.short_journal.put.call_args.kwargs['tick']['scheduling'],{'runqueue_wait_s':None})
 
 
 if __name__ == '__main__':

@@ -176,7 +176,13 @@ class ROSBodySource:
         if self.provider.fault:raise ValueError(self.provider.fault)
         ros_now=self.node.get_clock().now().nanoseconds
         history=int(self.cfg['frames']['odometry_history_s']*1e9)
-        while self.pending and ros_now-(self.pending[0].header.stamp.sec*10**9+self.pending[0].header.stamp.nanosec)>history:
+        # Converted poses already live in SceneBuffer. select() never revisits
+        # stamps <= provider.last; retaining them here rebuilds/sorts the same
+        # history for every pair in a batch. Preserve all unconsumed revisions.
+        consumed=self.provider.last.ros_ns if self.provider.last else 0
+        while self.pending:
+            stamp=self.pending[0].header.stamp.sec*10**9+self.pending[0].header.stamp.nanosec
+            if stamp>consumed and ros_now-stamp<=history:break
             self.pending.popleft()
         d=self.diagnostics
         d.update(queued=len(self.pending),latest_odom_stamp_ns=self.last_input_stamp or None)
@@ -187,7 +193,10 @@ class ROSBodySource:
                 messages=self.listener.messages,max_batch=self.listener.max_batch)
         if self.provider.last:
             d['selected_age_s']=(time.monotonic_ns()-self.provider.last.mono_ns)/1e9
-        if not self.pending:d.update(reason='ODOMETRY_MISSING_OR_STALE',detail='');return None
+        if not self.pending:
+            if self.provider.last is None or self.last_input_stamp>consumed:
+                d.update(reason='ODOMETRY_MISSING_OR_STALE',detail='')
+            return None
         if not navigation_session_id:d.update(reason='BODY_NAV_SESSION_MISSING',detail='');return None
         newest=self.pending[-1].header.stamp
         newest_ns=newest.sec*10**9+newest.nanosec

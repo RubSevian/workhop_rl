@@ -1,13 +1,15 @@
 """Local callback timing only; never used for authority or freshness decisions."""
 import time
+from .compute_scheduling import thread_counters,thread_elapsed
 
 
 class TickTiming:
-    def __init__(self):
+    def __init__(self,*,scheduling=False):
         self.started_ns = self.wall = time.monotonic_ns()
         self.started_cpu_ns = self.cpu = time.thread_time_ns()
         self.stages = {}
         self.health_observed_ns = None
+        self.scheduling_before = thread_counters(context_switches=True) if scheduling else None
 
     def mark(self, name):
         wall, cpu = time.monotonic_ns(), time.thread_time_ns()
@@ -28,6 +30,8 @@ class TickTiming:
         row['between_ticks_thread_cpu_s'] = None if previous is None else (self.started_cpu_ns-previous['finished_cpu_ns'])/1e9
         journal = getattr(node, 'short_journal', None)
         if journal is not None and max(gap, row['wall_s']) >= .1:
+            if self.scheduling_before is not None:
+                row['scheduling']=thread_elapsed(self.scheduling_before)
             journal.put('mission_tick_timing', tick=row, previous_tick=previous,
                         callbacks=node.input_diagnostics.snapshot(self.wall/1e9))
         node._previous_tick_timing = row

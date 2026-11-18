@@ -325,7 +325,7 @@ class Coordinator(Node):
         except (ValueError,TypeError,KeyError):self.engine.cancel(time.monotonic(),'INVALID_COMPUTE_RESULT',True)
 
     def tick(self):
-        timing=TickTiming()
+        timing=TickTiming(scheduling=getattr(self,'short_journal',None) is not None)
         tick_started=time.monotonic();self.input_diagnostics.tick(tick_started)
         # Drain bounded queued source samples, never relax a freshness limit.
         for name,subscription in self.status_subscriptions.items():

@@ -143,6 +143,34 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(self.source.select_many('nav'),[])
         self.assertEqual(initial.ros_ns,start)
 
+    def test_consumed_pending_rows_are_pruned_but_future_revisions_and_clock_guards_remain(self):
+        start=self.now
+        for i in range(300):
+            stamp=start-(300-i)*1_000_000
+            self.source.push(odom(stamp))
+            self.buffer.set_transform(tf('camera_init','aft_mapped',stamp),'test')
+        previous=self.source.select('nav')
+        self.assertIsNotNone(previous)
+        unpaired=start
+        old=odom(unpaired);old.pose.pose.position.x=.01
+        current=odom(unpaired);current.pose.pose.position.x=.02
+        self.source.push(old);self.source.push(current)
+        self.assertIsNone(self.source.select('nav'))
+        self.assertEqual(list(self.source.pending),[old,current])
+        transform=tf('camera_init','aft_mapped',unpaired);transform.transform.translation.x=.02
+        self.buffer.set_transform(transform,'test')
+        result=self.source.select_many('nav')
+        self.assertEqual([b.ros_ns for b in result],[unpaired])
+        self.assertAlmostEqual(result[0].map_vehicle[0][3],.02)
+        # Converting a pose cannot renew its time or lose it from the scene.
+        self.scene.bodies.extend([previous,*result]);self.live()
+        self.assertEqual(self.scene.snapshot(self.now).body.ros_ns,unpaired)
+        self.source.select('nav')
+        self.assertEqual(len(self.source.pending),0)
+        self.assertEqual(self.source.diagnostics['reason'],'READY')
+        self.source.push(odom(unpaired-1))
+        with self.assertRaisesRegex(ValueError,'ODOMETRY_TIME_RESET'):self.source.select_many('nav')
+
     def test_continuous_input_faster_than_history_budget_keeps_live_pose_and_capture(self):
         self.cfg['frames']['max_state_skew_s']=.15
         self.cfg['frames']['scene_pair_batch_budget_s']=.01

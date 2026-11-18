@@ -52,6 +52,13 @@ class ControlDiagnostics {
             << YAML::Key << "rl" << YAML::Value << value.allow_rl
             << YAML::Key << "nonzero_velocity" << YAML::Value << value.allow_nonzero_velocity
             << YAML::Key << "arm_motion" << YAML::Value << value.allow_arm_motion << YAML::EndMap;
+        } else if constexpr (std::is_same_v<T, std::vector<std::string>>) {
+          // Warning codes contain colons; quote each element just like scalar
+          // strings so Python readers keep the fast flow decoder and YAML types.
+          output << YAML::BeginSeq;
+          for (const auto& item : value)
+            output << YAML::DoubleQuoted << item << YAML::Auto;
+          output << YAML::EndSeq;
         } else if constexpr (std::is_same_v<T, std::array<float, 12>> ||
                              std::is_same_v<T, std::array<double, 3>>) {
           output << YAML::BeginSeq;
