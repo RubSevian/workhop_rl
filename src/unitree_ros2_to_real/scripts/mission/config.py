@@ -136,6 +136,10 @@ def load(path, workspace):
         if type(value) not in (int,float) or not math.isfinite(value) or not 0<value<=maximum:
             raise ValueError('invalid execution.'+key)
     legs_age=cfg['frames'].get('leg_feedback_max_age_s',deployment['rars01']['feedback_timeout_s'])
+    nav_mission_ttl=navigation['bridge'].get('mission_health_timeout_s',.5)
+    if (type(nav_mission_ttl) not in (int,float)
+            or nav_mission_ttl!=cfg['execution'].get('mission_health_ttl_s',cfg['execution']['heartbeat_ttl_s'])):
+        raise ValueError('mission_health_ttl_s must match navigation.bridge.mission_health_timeout_s')
     if type(legs_age) not in (int,float) or not math.isfinite(legs_age) or not 0<legs_age<=.5:
         raise ValueError('invalid frames.leg_feedback_max_age_s (maximum 0.5 s)')
     arm_age=cfg['frames'].get('arm_feedback_max_age_s',deployment['rars01']['feedback_timeout_s'])

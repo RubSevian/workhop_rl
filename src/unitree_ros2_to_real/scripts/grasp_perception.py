@@ -55,7 +55,7 @@ class Perception(Node):
         self.leg_plan_trace=(LegPlanTrace(Path(os.environ.get('SIM2REAL_RUNTIME_DIR',str(Path(self.get_parameter('workspace').value)/'.local/state')))/'leg_plan_trace')
                              if self.cfg['execution'].get('diagnostic_recording_enabled',True) else None)
         self.short_journal=make_short_journal(self.cfg,self.get_parameter('workspace').value,'perception',time.monotonic_ns())
-        self.trace_owner={}
+        self.trace_owner={};self.home_owner=None
         self.arm_state_transport=self.declare_parameter('arm_state_transport','yaml').value
         if self.arm_state_transport not in ('yaml','typed'):raise ValueError('ARM_STATE_TRANSPORT')
         self.owner_topic='/rars01/commissioning/fast_state' if self.arm_state_transport=='typed' else '/rars01/commissioning/state'
@@ -154,11 +154,21 @@ class Perception(Node):
         finally:self.vision_reloading=False
 
     def owner(self,msg):
-        if not self.publisher_cache.unique(self.owner_topic,time.monotonic_ns()):return
+        if not self.publisher_cache.unique(self.owner_topic,time.monotonic_ns()):
+            with self.lock:self.home_owner=None
+            return
         try:
             batch=take_batch(getattr(self,'owner_subscription',None),msg,self.cfg['frames'].get('arm_history_depth',1))
             values=[to_mapping(m) if getattr(self,'arm_state_transport','yaml')=='typed' else decode_status(m.data) for m in batch]
             d=values[-1]
+            from mission.home_gripper import snapshot
+            with self.lock:
+                old=getattr(self,'home_owner',None)
+                stamp=d.get('observed_ns');now=time.monotonic_ns()
+                if type(stamp) is not int or not 0<=now-stamp<=round(self.cfg['execution']['heartbeat_ttl_s']*1e9):
+                    self.home_owner=None
+                elif old is None or d.get('owner_session_id')!=old['owner_session_id'] or stamp>old['observed_ns']:
+                    self.home_owner=snapshot(d)
             self.trace_owner={k:d.get(k) for k in ('mission_id','mission_state','owner_session_id')}
             if not d['feedback_ready']:return
             with self.lock:
@@ -171,7 +181,9 @@ class Perception(Node):
                 age=(time.monotonic_ns()-d['frame_received_ns'])/1e9
                 joint.header.stamp=Time(nanoseconds=max(0,self.get_clock().now().nanoseconds-int(age*1e9))).to_msg()
                 self.joints.publish(joint)
-        except (KeyError,ValueError,TypeError,yaml.YAMLError):return
+        except (KeyError,ValueError,TypeError,yaml.YAMLError):
+            with self.lock:self.home_owner=None
+            return
 
     def odom(self,msg):
         self.body_source.push_batch(self.odometry_subscription,msg)
@@ -221,12 +233,15 @@ class Perception(Node):
         self.publisher_cache.refresh(self.get_publishers_info_by_topic,before_publish=bind_owner)
 
     def sample_context(self,capture_ns,ros_ns,*,wait=True):
+        owner_snapshot=None
         def read():
+            nonlocal owner_snapshot
             # Waiting for a delayed exposure remains cancellable on every poll.
             backend=getattr(self,'backend',None)
             if backend is not None:backend.collision.check_deadline()
             try:
                 with self.lock:
+                    owner_snapshot=getattr(self,'home_owner',None)
                     if self.body_source.provider.fault:raise ValueError(self.body_source.provider.fault)
                     graph_reason=self.publisher_cache.reason(time.monotonic_ns())
                     if graph_reason:raise ValueError(graph_reason)
@@ -258,7 +273,7 @@ class Perception(Node):
         return dict(capture_ns=capture_ns,capture_ros_ns=ros_ns,feedback_ns=snapshot.feedback_ns,
                     q=list(snapshot.q7[:6]),q7=list(snapshot.q7),legs=list(snapshot.legs),legs_ns=snapshot.legs_ns,
                     owner_session_id=snapshot.owner_session_id,odom_mono_ns=body.mono_ns,
-                    odom_vehicle=body.map_vehicle,body=body,scene_snapshot=snapshot.data())
+                    odom_vehicle=body.map_vehicle,body=body,scene_snapshot=snapshot.data(),home_owner=owner_snapshot)
 
     def mission_status(self,msg):
         if not self.publisher_cache.unique('/go2/mission/status',time.monotonic_ns()):return

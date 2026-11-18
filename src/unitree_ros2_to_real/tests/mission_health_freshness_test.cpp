@@ -1,7 +1,13 @@
 #include "mission_health_freshness.hpp"
 #include <cassert>
 #include <limits>
+#include <string>
 int main(){
+ assert(!MissionFreshnessFailure(.02,.02,.5,.016,.25,.5,.1,.5));
+ assert(std::string(MissionFreshnessFailure(.02,.02,.501,.016,.25,.5,.1,.5))=="MISSION_HEALTH_STALE");
+ assert(std::string(MissionFreshnessFailure(.02,.501,.1,.016,.25,.5,.1,.5))=="NAV_READINESS_STALE");
+ assert(std::string(MissionFreshnessFailure(.251,.02,.1,.016,.25,.5,.1,.5))=="R3_STATUS_STALE");
+ assert(std::string(MissionFreshnessFailure(.02,.02,.1,.101,.25,.5,.1,.5))=="ARM_FEEDBACK_STALE");
  assert(MissionSourcesFresh(.5,.5,.5,.1,.5,.5,.1,.5));
  assert(!MissionSourcesFresh(.500001,.1,.1,.01,.5,.5,.1,.5));
  assert(!MissionSourcesFresh(.1,.1,.1,.100001,.5,.5,.1,.5));

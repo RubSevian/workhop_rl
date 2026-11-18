@@ -226,11 +226,33 @@ int main(int argc,char** argv){
    assert(empty.Start(4,"move",scan_points,at(208),f));
 
   }
-  FreshStream contact(c);auto f=feedback;f.joints.position[6]=.7;
+  FreshStream contact(c);auto f=feedback;f.joints.position.fill(0);
+  f.joints.position[0]=.005;f.joints.position[6]=.7;
   assert(contact.Start(1,"close",std::vector<std::array<float,7>>(2,f.joints.position),at(210),f));
   for(int n=0;n<200;++n)contact.Tick(at(210+n*.01),f,true);
   assert(contact.busy());contact.Tick(at(212.01),f,true);
   assert(contact.state()=="SUCCEEDED");assert(contact.assessment().state()=="GRASPED");
+  assert(!contact.ReturnNavigationHoldAllowed("RETURN_NAVIGATING",f,.025));
+  auto home_points=std::vector<std::array<float,7>>(2,f.joints.position);
+  home_points.back()[0]=0.;
+  for(auto& point:home_points)point[6]=contact.command().q[6];
+  assert(contact.Start(2,"home",home_points,at(212.02),f));
+  assert(!contact.ReturnNavigationHoldAllowed("RETURN_NAVIGATING",f,.025));
+  for(int n=0;n<45;++n)f.joints.position[0]=contact.Tick(at(212.02+n*.01),f,true).q[0];
+  for(const auto* phase:{"RETURN_NAV_PREPARE","RETURN_NAVIGATING","RETURN_NAV_SETTLE"})
+   assert(contact.ReturnNavigationHoldAllowed(phase,f,.025));
+  for(const auto* phase:{"RETURN_HOME","RETURNED_TO_START","BLOCKED"})
+   assert(!contact.ReturnNavigationHoldAllowed(phase,f,.025));
+  f.joints.position[0]=.03;
+  assert(!contact.ReturnNavigationHoldAllowed("RETURN_NAVIGATING",f,.025));
+  f.joints.position[0]=0.;
+  assert(contact.gripper_active()&&!contact.busy());
+  contact.Tick(at(212.47),f,false);
+  assert(!contact.gripper_active());
+  assert(contact.error()=="gripper_control:AUTHORITY_REVOKED");
+  contact.Tick(at(212.48),f,true);
+  assert(!contact.gripper_active()); // One stop edge; no automatic regulator restart.
+  assert(!contact.ReturnNavigationHoldAllowed("RETURN_NAVIGATING",f,.025));
  }
  // Waiting for the next plan preserves the completed trajectory target.
  {

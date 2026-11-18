@@ -80,6 +80,10 @@ class PlanningContracts(unittest.TestCase):
         sample['q7']=[.1,.2,0,0,0,0,.4];sample['q']=sample['q7'][:6]
         request=dict(operation='home',owner_session_id='arm',navigation_session_id='nav',owner=dict(gripper_command_active=True,gripper_hold_target=.35),
             home_from_scan=True,grasp_plan=dict(scan_q=sample['q'][:]))
+        import time
+        stamp=time.monotonic_ns()
+        sample['home_owner']=dict(request['owner'],observed_ns=stamp,frame_received_ns=stamp,
+            owner_session_id='arm',feedback_ready=True,target_valid=True,q=sample['q7'],grasp_assessment='GRASPED')
         result=p.execute(request,lambda *a:sample)['trajectory']
         self.assertFalse(result['collision_checked'])
         self.assertEqual(result['collision_policy'],'scan_to_home_unchecked')

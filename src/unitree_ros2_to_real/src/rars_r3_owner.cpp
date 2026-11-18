@@ -159,11 +159,13 @@ class ArmOwner final:public rclcpp::Node {
  void ObserveController(){
   r3_sub_=create_subscription<std_msgs::msg::String>("/go2/locomotion_status",1,[this](std_msgs::msg::String::SharedPtr msg){
    try{auto v=YAML::Load(msg->data);const auto ns=v["observed_ns"].as<int64_t>();
-    if(ns<=Ns(r3_stamp_))return;r3_authority_=r3_planned_disable_ready_=false;r3_stamp_=ArmTime(std::chrono::nanoseconds(ns));
+    if(ns<=Ns(r3_stamp_))return;r3_authority_=r3_return_hold_=r3_planned_disable_ready_=false;r3_stamp_=ArmTime(std::chrono::nanoseconds(ns));
     r3_nav_session_=v["navigation_session_id"].as<std::string>();
     const auto session=v["controller_session_id"].as<std::string>();
     if(!r3_session_.empty()&&r3_session_!=session){scan_home_reference_.Reset();if(mission_)mission_->Cancel(home_->status(),"controller_session_changed");retired_session_=mission_session_;}
-    r3_session_=session;r3_active_=v["state"].as<std::string>()=="ACTIVE"&&v["phase"].as<std::string>()=="RL_ZERO";
+    const auto phase=v["phase"].as<std::string>();
+    const bool active=v["state"].as<std::string>()=="ACTIVE";
+    r3_session_=session;r3_active_=active&&phase=="RL_ZERO";
     r3_stopping_=v["state"].as<std::string>()=="CONTROLLED_STOP";
     r3_home_phase_allowed_=ControlledStopHomePhaseAllowed(v["phase"].as<std::string>());
     r3_planned_disable_ready_=!v["fault_latched"].as<bool>()&&(
@@ -171,18 +173,38 @@ class ArmOwner final:public rclcpp::Node {
      (v["state"].as<std::string>()=="SYSTEM_HOLD"&&v["phase"].as<std::string>()=="LIE_DOWN_HOLD"&&
       !v["output_enabled"].as<bool>()&&v["output_stop_confirmed"].as<bool>()&&
       !v["lowcmd_lease_present"].as<bool>()&&v["passive_sequence_complete"].as<bool>()));
-    auto command=v["motion_command"].as<std::vector<double>>();bool zero=command.size()==3;for(double x:command)zero=zero&&std::isfinite(x)&&std::abs(x)<1e-6;
-    r3_authority_=v["operation_profile"].as<std::string>()=="full_mission"&&v["capabilities"]["arm_motion"].as<bool>()&&!v["fault_latched"].as<bool>()&&zero;
-   }catch(...){r3_authority_=r3_planned_disable_ready_=false;}
+    const auto command=v["motion_command"].as<std::vector<double>>();
+    const bool valid_command=command.size()==3&&std::all_of(command.begin(),command.end(),[](double x){return std::isfinite(x);});
+    const bool arm_allowed=valid_command&&v["operation_profile"].as<std::string>()=="full_mission"&&v["capabilities"]["arm_motion"].as<bool>()&&!v["fault_latched"].as<bool>();
+    r3_authority_=arm_allowed&&std::all_of(command.begin(),command.end(),[](double x){return std::abs(x)<1e-6;});
+    r3_return_hold_=arm_allowed&&active&&phase=="RL_ACTIVE"&&v["command_source"].as<std::string>("")=="NAVIGATION";
+   }catch(...){r3_authority_=r3_return_hold_=r3_planned_disable_ready_=false;}
   });
  }
  bool Authority(ArmTime now,bool home_request=false,bool retain_completed_hold=false){
   const auto age=[&](ArmTime stamp){return stamp==ArmTime{}?-1.:std::chrono::duration<double>(now-stamp).count();};
-  return mission_&&MissionSourcesFresh(age(r3_stamp_),age(nav_stamp_),age(health_stamp_),
-   home_->status().feedback_age_s,mission_r3_ttl_,mission_health_ttl_,mission_feedback_ttl_,mission_nav_ttl_)&&r3_authority_&&nav_ready_&&health_ready_&&
-   !mission_session_.empty()&&(mission_session_!=retired_session_||(home_request&&r3_stopping_&&r3_home_phase_allowed_))&&nav_session_==health_nav_session_&&r3_nav_session_==nav_session_&&
-   count_publishers("/go2/locomotion_status")==1&&count_publishers("/go2/mission/readiness")==1&&count_publishers("/go2/mission/health")==1&&
-   (r3_active_&&health_goal_revision_>0&&(health_manipulating_||(retain_completed_hold&&mission_->CompletedHomeHoldAllowed(health_phase_)))||(home_request&&r3_stopping_&&r3_home_phase_allowed_));
+  const bool return_hold=retain_completed_hold&&r3_return_hold_;
+  const auto& status=home_->status();
+  authority_reason_="READY";authority_publishers_={-1,-1,-1};
+  const auto reject=[&](const char* reason){authority_reason_=reason;return false;};
+  if(!(r3_authority_||return_hold)||!mission_)return reject("R3_AUTHORITY_REVOKED");
+  if(const auto reason=MissionFreshnessFailure(age(r3_stamp_),age(nav_stamp_),age(health_stamp_),
+       status.feedback_age_s,mission_r3_ttl_,mission_health_ttl_,mission_feedback_ttl_,mission_nav_ttl_))return reject(reason);
+  if(!nav_ready_)return reject("NAV_NOT_READY");
+  if(!health_ready_)return reject("MISSION_NOT_READY");
+  if(mission_session_.empty()||(mission_session_==retired_session_&&!(home_request&&r3_stopping_&&r3_home_phase_allowed_)))return reject("MISSION_SESSION_REVOKED");
+  if(nav_session_!=health_nav_session_||r3_nav_session_!=nav_session_)return reject("NAV_SESSION_MISMATCH");
+  const std::array<const char*,3> topics={"/go2/locomotion_status","/go2/mission/readiness","/go2/mission/health"};
+  const std::array<const char*,3> reasons={"R3_PUBLISHER_NOT_UNIQUE","NAV_PUBLISHER_NOT_UNIQUE","MISSION_PUBLISHER_NOT_UNIQUE"};
+  for(size_t i=0;i<topics.size();++i){
+   authority_publishers_[i]=int(count_publishers(topics[i]));
+   if(authority_publishers_[i]!=1)return reject(reasons[i]);
+  }
+  // Used only by the command sampler, never by plan admission. Six-axis
+  // HOME and the already active gripper hold must still be confirmed.
+  if(return_hold)return (health_goal_revision_>0&&mission_->ReturnNavigationHoldAllowed(health_phase_,status,home_->config().home_tolerance_rad))||reject("RETURN_HOME_HOLD_UNCONFIRMED");
+  return (r3_active_&&health_goal_revision_>0&&(health_manipulating_||(retain_completed_hold&&mission_->CompletedHomeHoldAllowed(health_phase_))))||
+    (home_request&&r3_stopping_&&r3_home_phase_allowed_)||reject("MISSION_PHASE_NOT_ALLOWED");
  }
  void ConfigureMission(const std::string& path,const std::string& workspace,const rars_arm::ArmConfiguration& sdk_config,const std::string&,bool read_only){
   const auto y=YAML::LoadFile(path)["go2_mission"];mission_ttl_=y["execution"]["heartbeat_ttl_s"].as<double>();
@@ -260,14 +282,14 @@ class ArmOwner final:public rclcpp::Node {
   home_->SetMissionProvider([this](ArmTime now,const AutoHomeStatus& status)->std::optional<AutoHomeController::Command>{
    if(!mission_->has_command())return std::nullopt;
    const bool authority=Authority(now,home_requested_||active_home_,true);
-   if(!authority&&mission_->busy()){
+   if(!authority&&(mission_->busy()||mission_->gripper_active())){
     RCLCPP_ERROR(get_logger(),"MISSION_HEALTH_TIMING observed_ns=%lld callback_ns=%lld callback_gap_s=%.6f producer_gap_s=%.6f age_at_callback_s=%.6f decode_s=%.6f callback_silence_s=%.6f",
      static_cast<long long>(Ns(health_stamp_)),static_cast<long long>(Ns(health_callback_stamp_)),health_callback_gap_s_,health_producer_gap_s_,health_age_at_callback_s_,health_decode_s_,
      health_callback_stamp_==ArmTime{}?-1.:std::chrono::duration<double>(now-health_callback_stamp_).count());
     const auto age=[&](ArmTime stamp){return stamp==ArmTime{}?-1.:std::chrono::duration<double>(now-stamp).count();};
-    RCLCPP_ERROR(get_logger(),"ARM_AUTHORITY_REVOKED plan=%llu heartbeat_ttl_s=%.3f arm_r3_status_ttl_s=%.3f nav_readiness_ttl_s=%.3f mission_health_ttl_s=%.3f feedback_ttl_s=%.3f r3_age_s=%.6f nav_age_s=%.6f health_age_s=%.6f feedback_age_s=%.6f r3_authority=%d nav_ready=%d health_ready=%d r3_active=%d manipulating=%d home_request=%d stopping=%d home_phase=%d completed_home_hold=%d mission_session_present=%d retired_session=%d nav_health_match=%d nav_r3_match=%d revision=%llu r3_publishers=%zu nav_publishers=%zu health_publishers=%zu phase=%s",
-     static_cast<unsigned long long>(mission_->id()),mission_ttl_,mission_r3_ttl_,mission_nav_ttl_,mission_health_ttl_,mission_feedback_ttl_,age(r3_stamp_),age(nav_stamp_),age(health_stamp_),status.feedback_age_s,
-     int(r3_authority_),int(nav_ready_),int(health_ready_),int(r3_active_),int(health_manipulating_),int(home_requested_||active_home_),int(r3_stopping_),int(r3_home_phase_allowed_),int(mission_->CompletedHomeHoldAllowed(health_phase_)),int(!mission_session_.empty()),int(mission_session_==retired_session_),int(nav_session_==health_nav_session_),int(r3_nav_session_==nav_session_),static_cast<unsigned long long>(health_goal_revision_),count_publishers("/go2/locomotion_status"),count_publishers("/go2/mission/readiness"),count_publishers("/go2/mission/health"),health_phase_.c_str());
+    RCLCPP_ERROR(get_logger(),"ARM_AUTHORITY_REVOKED reason=%s plan=%llu heartbeat_ttl_s=%.3f arm_r3_status_ttl_s=%.3f nav_readiness_ttl_s=%.3f mission_health_ttl_s=%.3f feedback_ttl_s=%.3f r3_age_s=%.6f nav_age_s=%.6f health_age_s=%.6f feedback_age_s=%.6f r3_authority=%d nav_ready=%d health_ready=%d r3_active=%d manipulating=%d home_request=%d stopping=%d home_phase=%d completed_home_hold=%d mission_session_present=%d retired_session=%d nav_health_match=%d nav_r3_match=%d revision=%llu r3_publishers=%d nav_publishers=%d health_publishers=%d phase=%s",
+     authority_reason_,static_cast<unsigned long long>(mission_->id()),mission_ttl_,mission_r3_ttl_,mission_nav_ttl_,mission_health_ttl_,mission_feedback_ttl_,age(r3_stamp_),age(nav_stamp_),age(health_stamp_),status.feedback_age_s,
+     int(r3_authority_),int(nav_ready_),int(health_ready_),int(r3_active_),int(health_manipulating_),int(home_requested_||active_home_),int(r3_stopping_),int(r3_home_phase_allowed_),int(mission_->CompletedHomeHoldAllowed(health_phase_)),int(!mission_session_.empty()),int(mission_session_==retired_session_),int(nav_session_==health_nav_session_),int(r3_nav_session_==nav_session_),static_cast<unsigned long long>(health_goal_revision_),authority_publishers_[0],authority_publishers_[1],authority_publishers_[2],health_phase_.c_str());
    }
    auto command=mission_->Tick(now,status,authority);
    scan_home_reference_.Observe(mission_->state(),status.joints.position);
@@ -393,10 +415,20 @@ class ArmOwner final:public rclcpp::Node {
   if(!memory_lock_.allows_control())return; // No serial connect/enable before startup memory admission.
   if(trial_pending_&&(!Authority(ArmClock::now())||(health_phase_!="WAIT_RETREAT_APPROVAL"&&health_phase_!="GRASP")))RevokeRetreatTrial("AUTHORITY_REVOKED");
   AdmitPlan();
+  const bool gripper_active_before=gripper_was_active_||(mission_&&mission_->gripper_active());
   // ROS already schedules this callback at ArmConfiguration.command_rate_hz.
   // A second deadline gate would drop early callbacks under normal jitter.
   try{home_->Tick(ArmClock::now(),connect_,true);}catch(const std::exception& e){home_->Fault(std::string("owner_exception: ")+e.what());}
   const auto& s=home_->status();
+  const bool gripper_active=mission_&&mission_->gripper_active();
+  if(gripper_active_before&&!gripper_active){
+   // One edge event, using existing feedback. No extra serial reads or DDS queries.
+   RCLCPP_WARN(get_logger(),"GRIPPER_CONTROL_STOPPED plan=%llu operation=%s phase=%s reason=%s authority_reason=%s holding=%d q7=%.6f target7=%.6f torque7_nm=%.6f feedback_age_s=%.6f assessment=%s",
+    static_cast<unsigned long long>(mission_->id()),mission_->operation().c_str(),health_phase_.c_str(),
+    mission_->error().empty()?"PLANNED_RELEASE":mission_->error().c_str(),authority_reason_,int(mission_->holding()),
+    double(s.joints.position[6]),double(mission_->command().q[6]),double(s.joints.torque[6]),s.feedback_age_s,mission_->assessment().state().c_str());
+  }
+  gripper_was_active_=gripper_active;
   // Diagnostic-only snapshot from the existing owner; no extra serial reads.
   const auto thermal_now=ArmClock::now();
   if(thermal_now>=next_temperature_){
@@ -595,13 +627,16 @@ class ArmOwner final:public rclcpp::Node {
  bool operator_trial_=false,automatic_retreat_=false;uint64_t trial_plan_id_=0;
  std::string trial_state_="DISABLED",trial_service_name_;
  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr trial_service_;
+ const char* authority_reason_="NOT_EVALUATED";
+ std::array<int,3> authority_publishers_{{-1,-1,-1}};
+ bool gripper_was_active_=false;
  int64_t plan_cancelled_ns_=0;
  bool ready_observe_=false,ready_move_seen_=false,retreat_clearance_qualified_=false;
  size_t max_plan_samples_=0;
  std::unique_ptr<MissionStream> mission_;std::string owner_session_,mission_session_,retired_session_,nav_session_,health_nav_session_,r3_session_,r3_nav_session_,mission_blocker_,health_phase_;
  uint64_t health_goal_revision_=0;bool health_manipulating_=false;
  std::string grasp_verification_mode_="inactive";
- double mission_feedback_ttl_=.1,mission_ttl_=.25,mission_r3_ttl_=.25,mission_nav_ttl_=.25,mission_health_ttl_=.25;bool r3_home_phase_allowed_=false,r3_planned_disable_ready_=false,payload_checks_enabled_=true,r3_authority_=false,r3_active_=false,r3_stopping_=false,nav_ready_=false,health_ready_=false,home_requested_=false,active_home_=false;
+ double mission_feedback_ttl_=.1,mission_ttl_=.25,mission_r3_ttl_=.25,mission_nav_ttl_=.25,mission_health_ttl_=.25;bool r3_home_phase_allowed_=false,r3_planned_disable_ready_=false,payload_checks_enabled_=true,r3_authority_=false,r3_return_hold_=false,r3_active_=false,r3_stopping_=false,nav_ready_=false,health_ready_=false,home_requested_=false,active_home_=false;
  ArmTime r3_stamp_{},nav_stamp_{},health_stamp_{},health_callback_stamp_{};
  double health_callback_gap_s_=-1.,health_producer_gap_s_=-1.,health_age_at_callback_s_=-1.,health_decode_s_=-1.;
  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr r3_sub_,nav_sub_,health_sub_,plan_sub_;

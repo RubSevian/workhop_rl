@@ -15,8 +15,10 @@ def test_replayed_status_preserves_lease_but_invalid_new_status_revokes():
     code = r'''
 #include <yaml-cpp/yaml.h>
 #include <chrono>
+#include <array>
 #include <string>
 #include <vector>
+#include <algorithm>
 #include <cmath>
 #include <cassert>
 #include <memory>
@@ -26,19 +28,26 @@ using ArmTime=ArmClock::time_point;
 long long Ns(ArmTime t){return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();}
 bool ControlledStopHomePhaseAllowed(const std::string&){return false;}
 struct Status{double feedback_age_s=.01;};
-struct Home{Status status(){return {};}};
-struct Mission{void Cancel(Status,const char*){} bool CompletedHomeHoldAllowed(const std::string&){return false;}};
+struct Config{double home_tolerance_rad=.15;};
+struct Home{Status feedback;Status status(){return feedback;}Config config(){return {};}};
+struct Mission{
+ bool held_home=false;
+ void Cancel(Status,const char*){}
+ bool CompletedHomeHoldAllowed(const std::string&){return false;}
+ bool ReturnNavigationHoldAllowed(const std::string& phase,Status,double){return held_home&&phase=="RETURN_NAVIGATING";}
+};
 struct Scan{void Reset(){}};
 struct Message{std::string data;};
 int main(){
 Home home;auto home_=&home;Mission mission;auto mission_=&mission;Scan scan_home_reference_;
-bool r3_authority_=false,r3_planned_disable_ready_=false,r3_active_=false,r3_stopping_=false,r3_home_phase_allowed_=false;
+bool r3_authority_=false,r3_return_hold_=false,r3_planned_disable_ready_=false,r3_active_=false,r3_stopping_=false,r3_home_phase_allowed_=false;
 bool nav_ready_=false,health_ready_=false,health_manipulating_=false;
+const char* authority_reason_="NOT_EVALUATED";std::array<int,3> authority_publishers_{{-1,-1,-1}};
 ArmTime r3_stamp_{},nav_stamp_{},health_stamp_{},health_callback_stamp_{};
 double health_callback_gap_s_=0,health_producer_gap_s_=0,health_age_at_callback_s_=0,health_decode_s_=0;
 std::string r3_nav_session_,r3_session_,mission_session_,retired_session_,nav_session_,health_nav_session_,health_phase_;
 unsigned long long health_goal_revision_=0;
-'''+ '\n'.join(callbacks) + '\nauto count_publishers=[](const char*){return size_t(1);};\ndouble mission_r3_ttl_=.25,mission_nav_ttl_=.25,mission_health_ttl_=.25,mission_feedback_ttl_=.25;\nauto authority=[&](ArmTime now,bool home_request=false,bool retain_completed_hold=false){'+authority+'\n};' + r'''
+'''+ '\n'.join(callbacks) + '\nsize_t publishers=1;auto count_publishers=[&](const char*){return publishers;};\ndouble mission_r3_ttl_=.25,mission_nav_ttl_=.25,mission_health_ttl_=.25,mission_feedback_ttl_=.25;\nauto authority=[&](ArmTime now,bool home_request=false,bool retain_completed_hold=false){'+authority+'\n};' + r'''
 auto send=[](auto& callback,const std::string& s){callback(std::make_shared<Message>(Message{s}));};
 const std::string r3_fields=R"(, navigation_session_id: n, controller_session_id: c, state: ACTIVE, phase: RL_ZERO, motion_command: [0,0,0], operation_profile: full_mission, capabilities: {arm_motion: true}, fault_latched: false})";
 const std::string nav_fields=R"(, session_id: n, navigation_ready: true})";
@@ -63,6 +72,37 @@ assert(authority(ArmTime(std::chrono::nanoseconds(1250000000))));
 send(health,"{observed_ns: 1000000000}");
 assert(!authority(ArmTime(std::chrono::nanoseconds(1250000001))));
 assert(!authority(ArmTime(std::chrono::nanoseconds(1320000000))));
+// Replay the observed transition to nonzero navigation speed after HOME.
+auto moving=YAML::Load("{observed_ns: 1800000000"+r3_fields);
+moving["phase"]="RL_ACTIVE";
+moving["motion_command"]=std::vector<double>{-.0188,.0068,-.1};
+moving["command_source"]="NAVIGATION";
+send(r3,YAML::Dump(moving));
+send(nav,"{observed_ns: 1800000000"+nav_fields);
+send(health,R"({observed_ns: 1800000000, session_id: m, navigation_session_id: n, ready: true, goal_revision: 2, phase: RETURN_NAVIGATING})");
+const auto return_time=ArmTime(std::chrono::nanoseconds(1810000000));
+assert(!authority(return_time,false,true)); // No completed HOME hold.
+mission.held_home=true;
+assert(authority(return_time,false,true));
+assert(!authority(return_time)); // Plan admission cannot use the hold permission.
+assert(!authority(return_time,true)); // Neither can HOME admission.
+home.feedback.feedback_age_s=.251;assert(!authority(return_time,false,true));
+home.feedback.feedback_age_s=.01;
+publishers=2;assert(!authority(return_time,false,true));publishers=1;
+assert(!authority(ArmTime(std::chrono::nanoseconds(2050000001)),false,true));
+for(const auto* field:{"fault_latched","command_source","motion_command","navigation_session_id"}){
+ auto invalid=YAML::Clone(moving);
+ if(std::string(field)=="fault_latched")invalid[field]=true;
+ if(std::string(field)=="command_source")invalid[field]="REMOTE";
+ if(std::string(field)=="motion_command")invalid[field]=std::vector<double>{-.0188};
+ if(std::string(field)=="navigation_session_id")invalid[field]="other";
+ invalid["observed_ns"]=moving["observed_ns"].as<long long>()+1;
+ send(r3,YAML::Dump(invalid));assert(!authority(return_time,false,true));
+ moving["observed_ns"]=invalid["observed_ns"].as<long long>()+1;
+ send(r3,YAML::Dump(moving));assert(authority(return_time,false,true));
+}
+send(r3,"{observed_ns: 1800000100}");
+assert(!authority(return_time,false,true));
 // The RL owner has no MissionStream. Changing controller sessions must be safe.
 mission_=nullptr;
 const std::string lying=R"({observed_ns: 2000000000, navigation_session_id: '', controller_session_id: remote,

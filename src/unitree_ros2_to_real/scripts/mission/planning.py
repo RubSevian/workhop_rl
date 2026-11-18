@@ -17,6 +17,7 @@ from .planning_metrics import planning_stage
 from .gripper_measurement import gripper_start_error, closed_zero, empty_at_closed_stop
 from .scene_wait import select_camera_frame
 from .config import environment_checks_enabled, search_angles
+from .home_gripper import live_owner as live_home_owner, snapshot as home_owner_snapshot, start_changed as home_gripper_changed
 
 class CandidatePathRejected(ValueError):
     """A geometrically rejected candidate, not a stale-state/backend failure."""
@@ -575,15 +576,23 @@ class Planning:
         if any(old[key]!=scene[key] for key in ('owner_session_id','scene_revision','navigation_session_id','tf_revision')):
             raise ValueError('WORLD_ANCHOR_EPOCH_CHANGED')
         start_error=np.max(np.abs(np.asarray(fresh['q'])-trajectory['points'][0][:6]))
-        if start_error>self.cfg['execution']['start_tolerance_rad']+1e-9:
+        home_owner=None
+        if trajectory.get('kind')=='home':
+            if 'home_owner' not in trajectory:raise ValueError('HOME_OWNER_PROVENANCE_MISSING')
+            home_owner=live_home_owner(fresh,trajectory['home_owner'],self.cfg,time.monotonic_ns())
+        changed_grip=home_owner is not None and home_gripper_changed(home_owner,trajectory,self.cfg)
+        if start_error>self.cfg['execution']['start_tolerance_rad']+1e-9 or changed_grip:
             # Match the owner's existing start tolerance. Ordinary sensor
             # variations do not cause an equality/replan loop.
             if request is not None and not trajectory.get('reused_approval'):
-                updated=self.execute(request,context)
+                updated_request=dict(request,owner=home_owner_snapshot(home_owner)) if home_owner is not None else request
+                updated=self.execute(updated_request,context)
                 self.validate_result(updated,context)
+                if home_owner is not None:
+                    self.compute_metrics['home_replans']=1
                 result.clear();result.update(updated)
                 return
-            raise ValueError('TRAJECTORY_START_CHANGED_REPLAN_REQUIRED')
+            raise ValueError('HOME_START_CHANGED_REPLAN_EXHAUSTED' if home_owner is not None else 'TRAJECTORY_START_CHANGED_REPLAN_REQUIRED')
         self.collision.validated_scene(scene,trajectory['payload_checked'])
         # The attempt's collision approval uses frozen leg geometry. Ordinary
         # RL_ZERO leg feedback changes are not a reason to run geometry again.
@@ -610,8 +619,9 @@ class Planning:
         if op in ('detect','observe_grasp','grasp_plan'):
             self.resume_camera()
             self.compute_metrics['camera_resume_elapsed_s']=(time.monotonic_ns()-camera_started_ns)/1e9
-        payload=owner.get('gripper_command_active') is True
         sample=context(None,None)
+        if op=='home':owner=live_home_owner(sample,owner,self.cfg,time.monotonic_ns())
+        payload=owner.get('gripper_command_active') is True
         planning_reference_ns=None
         if op in ('scan_pose','refine') or (op in ('scan_step','scan_return') and self.cfg['refinement'].get('full_view_enabled',False)):
             # Check acquisition freshness before IK; later geometry passes use
@@ -629,6 +639,8 @@ class Planning:
         start=np.asarray(sample['q7'],dtype=float).copy()
         if owner.get('gripper_command_active') is True:
             start[6]=float(owner['gripper_hold_target'])
+        elif op=='home':
+            start[6]=float(owner['q'][6])
         legs=sample['legs'];self.joints=start[:6].copy()
         motion=self.grasp['robot']['motion'];target=None;grip=None
         if op=='detect':
@@ -823,6 +835,7 @@ class Planning:
                      or (self.scan_joints is not None and np.max(np.abs(start[1:6]-self.scan_joints[1:6]))<=self.cfg['execution']['start_tolerance_rad']))):
             return dict(trajectory=dict(kind='home',operation='home',points=points.tolist(),
                 collision_checked=False,collision_policy='scan_to_home_unchecked',
+                home_owner=home_owner_snapshot(owner),
                 payload_checked=bool(payload and self.cfg['collision'].get('payload_enabled',True)),
                 collision_context=self.collision_scene(sample),scene_snapshot=copy.deepcopy(sample['scene_snapshot'])))
         if (op in ('refine','scan_step','scan_return') and self.cfg['refinement'].get('full_view_enabled',False)
@@ -848,6 +861,7 @@ class Planning:
             return dict(trajectory=trajectory)
         trajectory=self.checked(points,sample,payload,'home' if op=='home' else 'move',
             **({} if planning_reference_ns is None else dict(reference_ns=planning_reference_ns)))
+        if op=='home':trajectory['home_owner']=home_owner_snapshot(owner)
         return dict(trajectory=trajectory)
 
     def grasp_generations(self,request,context,detection,op,trace,progress):

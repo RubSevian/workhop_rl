@@ -246,8 +246,13 @@ class MissionStream {
           phase=="RETURN_NAV_SETTLE"||phase=="RETURNED_TO_START")&&kind_=="home"&&state_=="SUCCEEDED"&&
          !busy_&&holding_&&gripper_.active();
  }
+ bool ReturnNavigationHoldAllowed(const std::string& phase,const AutoHomeStatus& status,double home_tolerance)const{
+  return (phase=="RETURN_NAV_PREPARE"||phase=="RETURN_NAVIGATING"||phase=="RETURN_NAV_SETTLE")&&
+         CompletedHomeHoldAllowed(phase)&&home6(status,home_tolerance)&&HoldConfirmed(status);
+ }
  bool has_command()const{return initialized_;}
  bool busy()const{return busy_;}bool holding()const{return holding_;}
+ bool gripper_active()const{return gripper_.active();}
  uint64_t id()const{return last_id_;}const std::string& state()const{return state_;}
  const std::string& error()const{return error_;}
  const std::optional<MotionTimeoutSnapshot>& timeout_snapshot()const{return timeout_snapshot_;}
