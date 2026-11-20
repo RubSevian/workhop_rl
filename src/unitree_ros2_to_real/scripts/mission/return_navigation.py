@@ -53,8 +53,18 @@ class ReturnNavigation:
         if (not owner.get('arm_home_ready') or not owner.get('feedback_ready')
                 or not owner.get('target_valid') or m.pending is not None):
             return 'RETURN_ARM_NOT_HOME'
+        # The bridge stops FAR after SUCCEEDED as normal goal cleanup. Only
+        # an already acknowledged return goal may finish through that cleanup;
+        # a pending cancel still blocks admission and all unfinished goals.
+        goal = nav.get('goal', {})
+        completion_cleanup = (
+            not admission and m.state in ('RETURN_NAVIGATING', 'RETURN_NAV_SETTLE')
+            and bool(self.goal_stamp_ns) and self.goal_revision is not None
+            and goal.get('stamp_ns') == self.goal_stamp_ns
+            and goal.get('revision') == self.goal_revision
+            and goal.get('state') == 'SUCCEEDED')
         if (not nav.get('navigation_ready') or nav.get('cancel_latched')
-                or nav.get('far_cancel_pending')):
+                or (nav.get('far_cancel_pending') and not completion_cleanup)):
             return 'RETURN_NAV_UNAVAILABLE_OR_CANCELLED'
         if (nav.get('session_id') != m.nav_session or r3.get('navigation_session_id') != m.nav_session
                 or r3.get('controller_session_id') != m.r3_session

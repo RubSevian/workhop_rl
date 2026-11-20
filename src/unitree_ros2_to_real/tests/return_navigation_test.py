@@ -58,6 +58,75 @@ class ReturnNavigationTests(unittest.TestCase):
                 f=copy.deepcopy(self.completed);mutation(f);f.feed()
                 self.assertEqual(f.m.return_navigation.request(f.m,f.now),(False,reason))
 
+    def test_successful_far_cleanup_finishes_without_cancel_or_new_arm_motion(self):
+        # Trigger from mission fe8a0999: SUCCEEDED, 9.94 cm inside 10 cm,
+        # cancel_latched=false, far_cancel_pending=true. The continuation is
+        # synthetic: fresh feedback confirms a stopped base and held payload.
+        for clear_cleanup in (False, True):
+            with self.subTest(clear_cleanup=clear_cleanup):
+                self.setUp();self.request();f=self.f
+                before=f.commands;window=dict(f.m.base_motion_window)
+                f.nav.update(far_cancel_pending=True,cancel_latched=False)
+                f.nav['goal'].update(state='SUCCEEDED',error_xy_m=.09937727106341752,tolerance_m=.1)
+                effects=f.tick()
+                self.assertEqual(f.m.state,'RETURN_NAV_SETTLE')
+                self.assertIsNone(f.m.return_navigation.finished_ns)
+                if clear_cleanup:f.nav['far_cancel_pending']=False
+                for _ in range(300):
+                    effects+=f.tick()
+                    if f.m.state=='RETURNED_TO_START':break
+                self.assertEqual(f.m.state,'RETURNED_TO_START')
+                self.assertFalse(any(k in ('cancel','trajectory','return_navigation_goal') for k,_ in effects))
+                self.assertEqual(f.commands,before)
+                self.assertEqual(f.m.base_motion_window,window)
+                self.assertIsNotNone(f.m.return_navigation.finished_ns)
+                self.assertEqual(f.owner['grasp_assessment'],'GRASPED')
+                f.tick()
+                self.assertEqual(f.m.state,'RETURNED_TO_START')
+
+    def test_pending_far_cancel_blocks_admission_and_unfinished_return(self):
+        f=self.f;f.nav['far_cancel_pending']=True;f.feed()
+        self.assertEqual(f.m.return_navigation.request(f.m,f.now),
+                         (False,'RETURN_NAV_UNAVAILABLE_OR_CANCELLED'))
+        self.setUp();self.request();f=self.f
+        f.nav['far_cancel_pending']=True;f.tick(False)
+        self.assertEqual((f.m.state,f.m.reason),('BLOCKED','RETURN_NAV_UNAVAILABLE_OR_CANCELLED'))
+
+    def test_cleanup_does_not_hide_other_return_failures(self):
+        cases=[
+            (lambda f:f.nav.update(cancel_latched=True),'RETURN_NAV_UNAVAILABLE_OR_CANCELLED'),
+            (lambda f:f.nav.update(navigation_ready=False),'RETURN_NAV_UNAVAILABLE_OR_CANCELLED'),
+            (lambda f:f.nav['goal'].update(revision=999),'RETURN_NAV_UNAVAILABLE_OR_CANCELLED'),
+            (lambda f:f.nav['goal'].update(stamp_ns=1),'RETURN_NAV_UNAVAILABLE_OR_CANCELLED'),
+            (lambda f:f.owner.update(grasp_assessment='UNKNOWN'),'RETURN_GRASP_NO_LONGER_CONFIRMED'),
+            (lambda f:f.owner.update(arm_home_ready=False),'RETURN_ARM_NOT_HOME'),
+            (lambda f:setattr(f,'tf_revision','new-epoch'),'RETURN_LOCALIZATION_OR_OWNER_EPOCH_CHANGED'),
+            (lambda f:f.nav['goal'].update(error_xy_m=.100001),'RETURN_LEFT_GOAL_TOLERANCE'),
+        ]
+        for mutation,reason in cases:
+            with self.subTest(reason=reason,mutation=mutation):
+                self.setUp();self.request();f=self.f
+                f.nav.update(far_cancel_pending=True,cancel_latched=False)
+                f.nav['goal'].update(state='SUCCEEDED',error_xy_m=.099,tolerance_m=.1)
+                mutation(f);effects=f.tick(False)
+                self.assertEqual((f.m.state,f.m.reason),('BLOCKED',reason))
+                self.assertIn(('cancel',{'reason':reason}),effects)
+                self.assertIsNone(f.m.return_navigation.finished_ns)
+
+    def test_cleanup_still_requires_fresh_inputs_and_stopped_base(self):
+        self.request();f=self.f
+        f.nav['far_cancel_pending']=True
+        f.nav['goal'].update(state='SUCCEEDED',error_xy_m=.01)
+        f.r3.update(phase='RL_ACTIVE',motion_command=[.01,0,0])
+        for _ in range(300):f.tick(False)
+        self.assertEqual(f.m.state,'RETURN_NAV_SETTLE')
+        self.assertIsNone(f.m.return_navigation.finished_ns)
+        # No new observations: even a completed goal cannot bypass freshness.
+        f.now+=10
+        effects=f.m.step(f.now,int(f.now*1e9))
+        self.assertEqual((f.m.state,f.m.reason),('BLOCKED','RETURN_INPUT_STALE'))
+        self.assertIn(('cancel',{'reason':'RETURN_INPUT_STALE'}),effects)
+
     def test_loss_during_return_cancels_and_does_not_resume(self):
         self.request();f=self.f
         f.owner['grasp_assessment']='UNKNOWN';effects=f.tick(False)
