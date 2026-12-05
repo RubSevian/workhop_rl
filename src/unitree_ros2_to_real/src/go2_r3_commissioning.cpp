@@ -1,3 +1,4 @@
+#include "christmas_manual_gate.hpp"
 #include "r3_commissioning.hpp"
 #include "real_controller_core.hpp"
 #include "policy_tensor_io.hpp"
@@ -252,6 +253,24 @@ class R3Node final:public rclcpp::Node {
      navigation_gate_->Accept(session,{c[0].as<double>(),c[1].as<double>(),c[2].as<double>()},y["command_age_s"].as<double>(),stamp,SafetyClock::now());
    }catch(...){navigation_gate_->Invalidate();mission_readiness_stamp_={};mission_perception_ready_=false;}
   },state_options);
+  if(operation==OperationProfile::CHRISTMAS) {
+   christmas_health_sub_=create_subscription<std_msgs::msg::String>("/go2/mission/health",rclcpp::QoS(1),[this](std_msgs::msg::String::ConstSharedPtr m){
+    YAML::Node value;bool decoded=false;
+    try{if(m->data.size()<=32768){value=YAML::Load(m->data);decoded=true;}}catch(...){}
+    ControlLock lock(mutex_,control_latency_.get(),__LINE__);
+    try{
+     if(!decoded)throw std::runtime_error("invalid Christmas health");
+     const auto now=SafetyClock::now();const auto& v=value;
+     const bool allowed=v["task_mode"].as<std::string>("")=="christmas"&&v["phase"].as<std::string>("")=="BOX_PUSH_READY"&&
+      v["manual_rl_allowed"].as<bool>(false)&&v["ready"].as<bool>(false)&&v["physical"].as<bool>(false)&&
+      v["controller_session_id"].as<std::string>("")==controller_session_id_&&v["navigation_session_id"].as<std::string>("")==mission_session_;
+     std::array<double,6> q{};
+     if(allowed){const auto values=v["box_hold_q"].as<std::vector<double>>();if(values.size()!=7)throw std::runtime_error("invalid hold pose");std::copy_n(values.begin(),6,q.begin());}
+     christmas_gate_.Observe(v["observed_ns"].as<int64_t>(),now.time_since_epoch().count(),allowed,
+      v["box_plan_id"].as<uint64_t>(0),v["session_id"].as<std::string>(),q);
+    }catch(...){christmas_gate_.Revoke();}
+   },state_options);
+  }
   arm_home_client_=create_client<std_srvs::srv::Trigger>("/rars01/control/return_home");
   arm_planned_disable_client_=create_client<std_srvs::srv::Trigger>("/rars01/control/planned_disable");
   arm_emergency_client_=create_client<std_srvs::srv::Trigger>("/rars01/control/emergency_disable");
@@ -526,9 +545,10 @@ class R3Node final:public rclcpp::Node {
   if(last_infrastructure_poll_!=SafetyTime{} &&
      (started-last_infrastructure_poll_).count()<policy_period_ns_)return;
   last_infrastructure_poll_=started;
-  size_t publishers;bool nav_unique,nav_cancel,manipulation_cancel;
+  size_t publishers;bool nav_unique,nav_cancel,manipulation_cancel,christmas_unique=false;
   try {
    publishers=count_publishers("/lowcmd");
+   if(supervisor_->operation_profile()==OperationProfile::CHRISTMAS)christmas_unique=count_publishers("/go2/mission/health")==1;
    nav_unique=count_publishers(navigation_readiness_topic_)==1;
    nav_cancel=nav_cancel_client_->service_is_ready();
    manipulation_cancel=manipulation_cancel_client_->service_is_ready();
@@ -538,6 +558,7 @@ class R3Node final:public rclcpp::Node {
   }
   ControlLock lock(mutex_,control_latency_.get(),__LINE__);const auto now=SafetyClock::now();
   cached_publisher_count_=publishers;graph_stamp_=started;
+  christmas_health_unique_=christmas_unique;
   nav_input_unique_=nav_unique;nav_cancel_available_=nav_cancel;
   manipulation_cancel_available_=manipulation_cancel;
   infrastructure_poll_s_=Age(now,started);
@@ -712,7 +733,11 @@ class R3Node final:public rclcpp::Node {
    if(!read_only_&&supervisor_->system_state()==SystemState::ACTIVE&&supervisor_->NeedsPolicy()) {
     std::array<double,3> selected{};
     if(motion_commands_enabled_) {
-     if(control_mode_=="remote_test")selected=remote_test_requested_;
+     if(control_mode_=="remote_test") {
+      selected=remote_test_requested_;
+      if(supervisor_->operation_profile()==OperationProfile::CHRISTMAS)
+       selected=christmas_gate_.Select(now.time_since_epoch().count(),christmas_health_unique_&&inputs_.navigation_ready&&inputs_.perception_ready&&inputs_.ready.arm_feedback_ready&&inputs_.ready.arm_target_ready,arm_q_,selected);
+     }
      else if(NavigationFresh(now))selected=navigation_gate_->Get(now);
     }
     const auto result=control_mode_=="autonomy"?supervisor_->NavigationCommand(selected,now):supervisor_->RemoteTestCommand(selected,now);
@@ -872,6 +897,7 @@ class R3Node final:public rclcpp::Node {
   snapshot.Add("lowstate_rejection_first_ns", rejection?rejection->first_time.time_since_epoch().count():0);
   snapshot.Add("arm_feedback_age_s", Age(now,inputs_.arm_stamp));
   snapshot.Add("control_mode", control_mode_);
+  snapshot.Add("christmas_manual_armed",christmas_gate_.armed());
   snapshot.Add("motion_commands_enabled", motion_commands_enabled_);
   snapshot.Add("navigation_command_enabled", (inputs_.navigation_ready&&navigation_gate_->Enabled(now)));
   snapshot.Add("navigation_session_id", navigation_gate_->session());
@@ -1062,6 +1088,8 @@ class R3Node final:public rclcpp::Node {
  double policy_release_delay_s_=0,policy_input_wait_s_=0,policy_start_gap_s_=0;
  double policy_result_wait_s_=0,policy_prepare_s_=0,infrastructure_poll_s_=0;
  bool nav_cancel_available_=false,manipulation_cancel_available_=false;
+ ChristmasManualGate christmas_gate_;bool christmas_health_unique_=false;
+ rclcpp::Subscription<std_msgs::msg::String>::SharedPtr christmas_health_sub_;
  bool mission_perception_ready_=false;SafetyTime mission_readiness_stamp_{};std::string mission_session_;
 
  rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr enable_;

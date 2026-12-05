@@ -156,10 +156,11 @@ class ArmOwner final:public rclcpp::Node {
    (unsigned long long)memory.locked_kib,(unsigned long long)memory.limit_bytes);
  }
  private:
+ bool christmas_=false,r3_christmas_hold_=false;
  void ObserveController(){
   r3_sub_=create_subscription<std_msgs::msg::String>("/go2/locomotion_status",1,[this](std_msgs::msg::String::SharedPtr msg){
    try{auto v=YAML::Load(msg->data);const auto ns=v["observed_ns"].as<int64_t>();
-    if(ns<=Ns(r3_stamp_))return;r3_authority_=r3_return_hold_=r3_planned_disable_ready_=false;r3_stamp_=ArmTime(std::chrono::nanoseconds(ns));
+    if(ns<=Ns(r3_stamp_))return;r3_authority_=r3_return_hold_=r3_christmas_hold_=r3_planned_disable_ready_=false;r3_stamp_=ArmTime(std::chrono::nanoseconds(ns));
     r3_nav_session_=v["navigation_session_id"].as<std::string>();
     const auto session=v["controller_session_id"].as<std::string>();
     if(!r3_session_.empty()&&r3_session_!=session){scan_home_reference_.Reset();if(mission_)mission_->Cancel(home_->status(),"controller_session_changed");retired_session_=mission_session_;}
@@ -175,19 +176,21 @@ class ArmOwner final:public rclcpp::Node {
       !v["lowcmd_lease_present"].as<bool>()&&v["passive_sequence_complete"].as<bool>()));
     const auto command=v["motion_command"].as<std::vector<double>>();
     const bool valid_command=command.size()==3&&std::all_of(command.begin(),command.end(),[](double x){return std::isfinite(x);});
-    const bool arm_allowed=valid_command&&v["operation_profile"].as<std::string>()=="full_mission"&&v["capabilities"]["arm_motion"].as<bool>()&&!v["fault_latched"].as<bool>();
+    const bool arm_allowed=valid_command&&v["operation_profile"].as<std::string>()==(christmas_?"christmas":"full_mission")&&v["capabilities"]["arm_motion"].as<bool>()&&!v["fault_latched"].as<bool>();
     r3_authority_=arm_allowed&&std::all_of(command.begin(),command.end(),[](double x){return std::abs(x)<1e-6;});
+    r3_christmas_hold_=christmas_&&arm_allowed&&active&&(phase=="RL_ACTIVE"||phase=="RL_ZERO")&&v["command_source"].as<std::string>("")=="REMOTE";
     r3_return_hold_=arm_allowed&&active&&phase=="RL_ACTIVE"&&v["command_source"].as<std::string>("")=="NAVIGATION";
-   }catch(...){r3_authority_=r3_return_hold_=r3_planned_disable_ready_=false;}
+   }catch(...){r3_authority_=r3_return_hold_=r3_christmas_hold_=r3_planned_disable_ready_=false;}
   });
  }
  bool Authority(ArmTime now,bool home_request=false,bool retain_completed_hold=false){
   const auto age=[&](ArmTime stamp){return stamp==ArmTime{}?-1.:std::chrono::duration<double>(now-stamp).count();};
   const bool return_hold=retain_completed_hold&&r3_return_hold_;
+  const bool box_hold=retain_completed_hold&&r3_christmas_hold_&&health_phase_=="BOX_PUSH_READY";
   const auto& status=home_->status();
   authority_reason_="READY";authority_publishers_={-1,-1,-1};
   const auto reject=[&](const char* reason){authority_reason_=reason;return false;};
-  if(!(r3_authority_||return_hold)||!mission_)return reject("R3_AUTHORITY_REVOKED");
+  if(!(r3_authority_||return_hold||box_hold)||!mission_)return reject("R3_AUTHORITY_REVOKED");
   if(const auto reason=MissionFreshnessFailure(age(r3_stamp_),age(nav_stamp_),age(health_stamp_),
        status.feedback_age_s,mission_r3_ttl_,mission_health_ttl_,mission_feedback_ttl_,mission_nav_ttl_))return reject(reason);
   if(!nav_ready_)return reject("NAV_NOT_READY");
@@ -202,12 +205,13 @@ class ArmOwner final:public rclcpp::Node {
   }
   // Used only by the command sampler, never by plan admission. Six-axis
   // HOME and the already active gripper hold must still be confirmed.
+  if(box_hold)return mission_->CompletedBoxHoldAllowed(status)||reject("BOX_HOLD_UNCONFIRMED");
   if(return_hold)return (health_goal_revision_>0&&mission_->ReturnNavigationHoldAllowed(health_phase_,status,home_->config().home_tolerance_rad))||reject("RETURN_HOME_HOLD_UNCONFIRMED");
   return (r3_active_&&health_goal_revision_>0&&(health_manipulating_||(retain_completed_hold&&mission_->CompletedHomeHoldAllowed(health_phase_))))||
     (home_request&&r3_stopping_&&r3_home_phase_allowed_)||reject("MISSION_PHASE_NOT_ALLOWED");
  }
  void ConfigureMission(const std::string& path,const std::string& workspace,const rars_arm::ArmConfiguration& sdk_config,const std::string&,bool read_only){
-  const auto y=YAML::LoadFile(path)["go2_mission"];mission_ttl_=y["execution"]["heartbeat_ttl_s"].as<double>();
+  const auto y=YAML::LoadFile(path)["go2_mission"];christmas_=y["task_mode"].as<std::string>("")=="christmas";mission_ttl_=y["execution"]["heartbeat_ttl_s"].as<double>();
   mission_r3_ttl_=y["execution"]["arm_r3_status_ttl_s"]?y["execution"]["arm_r3_status_ttl_s"].as<double>():mission_ttl_;
   if(!std::isfinite(mission_r3_ttl_)||mission_r3_ttl_<=0||mission_r3_ttl_>.5)throw std::runtime_error("invalid arm_r3_status_ttl_s");
   mission_nav_ttl_=y["execution"]["nav_readiness_ttl_s"]?y["execution"]["nav_readiness_ttl_s"].as<double>():mission_ttl_;
@@ -352,14 +356,18 @@ class ArmOwner final:public rclcpp::Node {
       throw std::runtime_error("plan timestamp invalid or predates cancellation");
    const auto operation=v["operation"]?v["operation"].as<std::string>():"";
    const auto policy=v["collision_policy"]?v["collision_policy"].as<std::string>():"";
-   const bool collision_admitted=v["collision_checked"].as<bool>()||
+   const bool collision_admitted=v["collision_checked"].as<bool>()||(!christmas_&&(
     UncheckedScanHomeAllowed(policy,operation,health_phase_,v["kind"].as<std::string>(),scan_home_reference_.Matches(home_->status().joints.position,scan_home_tolerance_),mission_->state(),r3_home_phase_allowed_&&home_requested_)||
-    UncheckedSearchPlanAllowed(policy,operation,health_phase_,v["kind"].as<std::string>(),mission_->holding(),result.points);
+    UncheckedSearchPlanAllowed(policy,operation,health_phase_,v["kind"].as<std::string>(),mission_->holding(),result.points)));
    if(!Authority(now,is_home)||count_publishers("/rars01/mission/trajectory")!=1||
       v["session_id"].as<std::string>()!=mission_session_||v["owner_session_id"].as<std::string>()!=owner_session_||
       v["navigation_session_id"].as<std::string>()!=nav_session_||v["goal_revision"].as<uint64_t>()!=health_goal_revision_||!collision_admitted||
       v["payload_checked"].as<bool>()!=(payload_checks_enabled_&&mission_->holding()))throw std::runtime_error("plan authority/session/collision rejected");
    const auto kind=v["kind"].as<std::string>();
+   if(christmas_&&!((operation=="scan_pose"&&kind=="move"&&health_phase_=="ARM_SCAN_POSE")||
+       (operation=="box_approach"&&kind=="move"&&health_phase_=="ARM_SEARCH")||
+       (operation=="home"&&kind=="home"&&(health_phase_=="RETURN_HOME"||(r3_stopping_&&r3_home_phase_allowed_)))))
+    throw std::runtime_error("CHRISTMAS_PLAN_NOT_ALLOWED");
    const bool is_retreat=operation=="retreat";
    if(automatic_retreat_&&is_retreat){
     mission_->ObserveAssessment(now,home_->status());

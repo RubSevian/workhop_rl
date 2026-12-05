@@ -13,7 +13,7 @@ from .health_contract import source_ttl, input_diagnostic
 from .gripper_measurement import empty_at_closed_stop
 from .return_navigation import ReturnNavigation, RETURN_PHASES
 
-OBSERVATIONS = {'detect', 'observe_grasp', 'grasp_plan'}
+OBSERVATIONS = {'detect', 'observe_grasp', 'grasp_plan', 'box_approach'}
 PRESET_COMPUTES = {'retry_home_open', 'scan_pose', 'scan_step', 'scan_return', 'refine', 'home'}
 OBSERVATION_WAIT_PHASES = {'BASE_SETTLE','ARM_SCAN_POSE','ARM_SEARCH','VIEW_REFINEMENT','PLAN_GRASP','RETURN_HOME'}
 
@@ -724,7 +724,7 @@ class Mission:
             self.cancel(now,'COMPUTE_ACCEPTANCE_TIMEOUT:'+self.pending['operation'],True)
             return self.drain()
         r3, nav, owner = (self.inputs.get(n, {}) for n in ('r3','nav','owner'))
-        active = (r3.get('operation_profile') == 'full_mission' and r3.get('state') == 'ACTIVE'
+        active = (r3.get('operation_profile') == ('christmas' if self.cfg.get('task_mode') == 'christmas' else 'full_mission') and r3.get('state') == 'ACTIVE'
                   and r3.get('phase') in ('RL_ZERO','RL_ACTIVE') and r3.get('capabilities', {}).get('arm_motion') is True
                   and not r3.get('fault_latched'))
         if self.state == 'IDLE':
@@ -782,7 +782,7 @@ class Mission:
             self.cancel(now, 'TF_ODOM_ARM_OR_PERCEPTION_INVALID', True)
         elif self.state!='WAIT_GOAL' and (self.cfg['execution']['mission_timeout_s'] is not None and now-self.started > self.cfg['execution']['mission_timeout_s']):
             self.cancel(now, 'MISSION_TIMEOUT', True)
-        elif self.state!='WAIT_GOAL' and (nav['goal']['revision'] != self.revision or nav['goal'].get('stamp_ns')!=self.goal_stamp):
+        elif self.cfg.get('task_mode') != 'christmas' and self.state!='WAIT_GOAL' and (nav['goal']['revision'] != self.revision or nav['goal'].get('stamp_ns')!=self.goal_stamp):
             self.cancel(now, 'GOAL_REPLACED')
         elif self.recover_search_anchor(now):
             pass
@@ -898,7 +898,7 @@ class Mission:
                             self.retry_scan_pending=False
                             self.request('scan_pose',now)
                     elif self.state == 'ARM_SEARCH':
-                        self.request('observe_grasp' if self.ready_observe else 'detect', now)
+                        self.request('box_approach' if self.cfg.get('task_mode') == 'christmas' else 'observe_grasp' if self.ready_observe else 'detect', now)
                     elif self.state == 'PLAN_GRASP':
                         self.request('grasp_plan', now)
         return self.drain()

@@ -49,7 +49,8 @@ class Coordinator(Node):
         self.physical=self.declare_parameter('physical',False).value
         self.blockers=blockers(self.cfg)
         if not self.cfg['physical_enabled']:self.blockers.append('mission_physical_disabled')
-        self.engine=Mission(self.cfg,uuid.uuid4().hex)
+        from mission.christmas import ChristmasMission
+        self.engine=(ChristmasMission if self.cfg.get('task_mode') == 'christmas' else Mission)(self.cfg,uuid.uuid4().hex)
         self.short_journal=make_short_journal(self.cfg,self.get_parameter('workspace').value,'mission',self.engine.session)
         self.grip_observer=None;self.grip_log=None;self.grip_error=''
         # Diagnostics are isolated: setup or recording failure never changes readiness.
@@ -72,6 +73,8 @@ class Coordinator(Node):
         self.trajectory_pub=self.create_publisher(String,'/rars01/mission/trajectory',1)
         self.return_goal_pub=self.create_publisher(PointStamped,'/goal_point',1)
         self.create_service(Trigger,'/go2/mission/return_to_start',self.return_to_start)
+        if self.cfg.get('task_mode') == 'christmas':
+            self.create_service(Trigger,'/go2/christmas/start_search/'+self.engine.session,self.start_box)
         self.cancel=self.create_client(Trigger,'/rars01/mission/cancel_manipulation')
         self.cancel_nav=self.create_client(Trigger,'/go2/mission/cancel_navigation')
         self.invalidate_nav=self.create_client(Trigger,'/go2/mission/invalidate_navigation_goal')
@@ -131,6 +134,13 @@ class Coordinator(Node):
                 self.gids[name]=gid
                 self.gid_since[name]=time.monotonic_ns()
                 self.engine.received.pop(name,None)
+
+    def start_box(self, request, response):
+        if not self.physical or self.blockers or self.publisher_cache.reason(time.monotonic_ns()):
+            response.success=False;response.message='BOX_START_PHYSICAL_OR_GRAPH_NOT_READY'
+        else:
+            response.success,response.message=self.engine.start_box(time.monotonic())
+        return response
 
     def return_to_start(self, request, response):
         if not self.physical or self.blockers:
@@ -385,6 +395,11 @@ class Coordinator(Node):
                     navigation_session_id=e.inputs.get('nav',{}).get('session_id',''),
                     goal_revision=e.revision,phase=e.state,ready=bool(ready),physical=bool(self.physical),base_locked=e.state in ARM_PHASES|TERMINAL,blockers=self.blockers,
                     scene_error=self.scene_error,readiness_blockers=readiness_blockers,publisher_counts=publisher_counts)
+        if self.cfg.get('task_mode') == 'christmas':
+            health.update(base_locked=True, task_mode='christmas', controller_session_id=e.r3_session,
+                          owner_session_id=e.owner_session, box_plan_id=e.box_plan_id,
+                          box_hold_q=e.box_hold_q,
+                          manual_rl_allowed=e.state=='BOX_PUSH_READY' and ready and not e.hold_error(now))
         health['publisher_graph']=self.publisher_cache.status(time.monotonic_ns())
         health.update(return_request_ns=e.return_navigation.request_ns,
                       return_target=e.return_navigation.target(),

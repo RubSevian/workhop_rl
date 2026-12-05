@@ -104,6 +104,16 @@ def load(path, workspace):
         spec.loader.exec_module(admission)
         acceptance_timeout = admission.acceptance_timeout
         request_max_age = admission.request_max_age
+    mode=cfg.get('task_mode','grasp')
+    if mode not in ('grasp','christmas'):raise ValueError('invalid task_mode')
+    if mode=='christmas':
+        box=cfg.get('christmas',{})
+        q=box.get('scan_joints_rad')
+        if not isinstance(q,list) or len(q)!=6 or any(type(v) not in (int,float) or not math.isfinite(v) for v in q):
+            raise ValueError('CHRISTMAS_SCAN_POSE_REQUIRED: six measured joint angles in radians')
+        margin=box.get('face_clearance_m')
+        if type(margin) not in (int,float) or not math.isfinite(margin) or not .005<=margin<=.05:
+            raise ValueError('CHRISTMAS_FACE_CLEARANCE_MUST_BE_5_TO_50_MM')
     acceptance_timeout(cfg)
     request_max_age(cfg)
     period=cfg['execution'].get('publisher_check_period_s',.1)
@@ -128,6 +138,12 @@ def load(path, workspace):
         raise ValueError('unsupported mission config')
     for key, value in cfg['paths'].items():
         cfg['paths'][key] = str((Path(workspace) / value).absolute())
+    if mode=='christmas':
+        joints=ET.parse(cfg['paths']['arm_urdf']).getroot()
+        for i,value in enumerate(q,1):
+            limit=joints.find("joint[@name='joint%d']/limit"%i)
+            if limit is None or not float(limit.get('lower'))<=value<=float(limit.get('upper')):
+                raise ValueError('CHRISTMAS_SCAN_JOINT_OUT_OF_RANGE:'+str(i))
     deployment=yaml.safe_load(Path(cfg['paths']['deployment']).read_text())['real_deployment']
     navigation=yaml.safe_load(Path(cfg['paths']['navigation']).read_text())
     # This module is also loaded directly by launch via importlib (no package).
@@ -336,7 +352,7 @@ def load(path, workspace):
 def blockers(cfg):
     environment = environment_checks_enabled(cfg['collision'])
     result = []
-    if cfg.get('test_mode','full')=='full' and not physical_retreat_qualified(cfg['collision']) and cfg.get('operator_trial') is not True and cfg['execution'].get('automatic_retreat') is not True:
+    if cfg.get('task_mode')!='christmas' and cfg.get('test_mode','full')=='full' and not physical_retreat_qualified(cfg['collision']) and cfg.get('operator_trial') is not True and cfg['execution'].get('automatic_retreat') is not True:
         result.append('physical_retreat_clearance_unqualified')
     if cfg['frames']['vehicle_to_mount'] is None:
         result.append('vehicle_to_mount_missing')

@@ -455,6 +455,11 @@ class Collision:
             rate=scene['command_rate_hz'];velocity=np.asarray(scene['velocity_limits'],dtype=float)
             if not np.isfinite(rate) or rate<=0 or velocity.shape!=(7,) or not np.isfinite(velocity).all() or np.any(velocity<=0):raise ValueError('COLLISION_VELOCITY_LIMITS_MISSING')
             if np.any(np.abs(np.diff(p,axis=0))*rate>velocity+1e-6):raise ValueError('COLLISION_PATH_VELOCITY_LIMIT')
+            plane=scene.get('box_plane')
+            if plane is not None:
+                center=np.asarray(plane['point_map'],dtype=float);normal=np.asarray(plane['outward_map'],dtype=float)
+                if center.shape!=(3,) or normal.shape!=(3,) or not np.isfinite(np.r_[center,normal]).all() or abs(np.linalg.norm(normal)-1)>1e-6:
+                    raise ValueError('BOX_PLANE_INVALID')
             obstacles=[]
             if self.environment_enabled:
                 floor=np.eye(4);floor[2,3]=float(self.floor)-.5;obstacles.append(('floor',self.fcl.Box(100,100,1),floor))
@@ -483,9 +488,16 @@ class Collision:
                     self.last_stats['sample_index']=sample
                     poses=self.placements(state,scene['legs'])
                     if self.self_failure(poses,sample):return False
-                    world=[map_body@t for t in poses] if self.environment_enabled or payload else None
+                    world=[map_body@t for t in poses] if self.environment_enabled or payload or plane is not None else None
                     for i,link in enumerate(self.links):
                         if link not in self.arm_links:continue
+                        if plane is not None:
+                            corners=self.local_corners(self.geom.geometryObjects[i].geometry)
+                            xyz=(corners@world[i].T)[:,:3]
+                            clearance=float(np.min((xyz-center)@normal))
+                            if clearance<.003:
+                                return self.failure('BOX_PLANE_CLEARANCE:'+link,sample,[link,'box_face'],clearance,'box',clearance<0)
+
                         for category,shape,pose in obstacles:
                             d,hit=self.query(self.geom.geometryObjects[i].geometry,world[i],shape,pose)
                             ambiguous=not hit and self.containment_ambiguous(self.geom.geometryObjects[i].geometry,world[i],shape,pose)

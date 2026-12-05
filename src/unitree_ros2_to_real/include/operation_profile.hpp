@@ -1,7 +1,7 @@
 #pragma once
 #include <string_view>
 namespace sim2real {
-enum class OperationProfile { READ_ONLY, ARM_TEST, LEG_SAFETY_TEST, RL_ZERO_TEST, REMOTE_TEST, NAV_TEST, FULL_MISSION };
+enum class OperationProfile { READ_ONLY, ARM_TEST, LEG_SAFETY_TEST, RL_ZERO_TEST, REMOTE_TEST, NAV_TEST, FULL_MISSION, CHRISTMAS };
 enum class CommandSource { NONE, REMOTE, NAVIGATION };
 enum class TakeoverLimit { NONE, HOLD_CURRENT, RL };
 struct OperationCapabilities {

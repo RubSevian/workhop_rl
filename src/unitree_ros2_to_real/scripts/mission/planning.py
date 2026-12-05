@@ -3,6 +3,7 @@
 No GraspDriver/RarsArmAdapter instance is constructed: this process never opens
 serial. All motor execution belongs to rars_r3_owner.
 """
+from .startup import verified as startup_verified
 from pathlib import Path
 from types import SimpleNamespace
 import sys
@@ -29,7 +30,7 @@ class CameraPump:
         if processing_mode not in ('continuous','latest_raw'):raise ValueError('CAMERA_PROCESSING_MODE')
         if processing_mode=='latest_raw' and not all(callable(getattr(camera,k,None)) for k in ('acquire_frames','decode_frames','frame_timing')):
             raise ValueError('CAMERA_RAW_INTERFACE_UNAVAILABLE')
-        self.source=camera;self.K=camera.K.copy();self.last_frame_timing=None
+        self.source=camera;self.K=camera.K.copy();self.D=getattr(camera,'D',None);self.last_frame_timing=None
         self.condition=threading.Condition();self.latest=None;self.sequence=0;self.consumed=0
         self.processing_mode=processing_mode;self.requested=0;self.completed=0
         self.raw_timing=None;self.decode_valid=False
@@ -134,7 +135,9 @@ class Planning:
         report=progress or (lambda stage:None)
         report('geometry_imports')
         self.cfg=cfg;self.compute_metrics={};self._closed=False
+        self.box_plane=None
         self.startup_checks=startup_checks if startup_checks is not None else dict(geometry=False,yolo=False,graspnet=False,camera=False)
+        if cfg.get('task_mode')=='christmas':self.startup_checks['task_mode']='christmas'
         self.camera_mode='unverified';self.camera=None;self.camera_error=''
         self.frames=FrameChain(cfg)
         sys.path.insert(0,cfg['paths']['grasp_root'])
@@ -206,12 +209,14 @@ class Planning:
             [cfg['object_class'],*cfg.get('object_class_aliases',[])],
             cfg['compute']['cpu_threads'],cfg['startup']['model_timeout_s'])
         self.startup_checks['yolo']=True
-        checkpoint=Path(cfg['paths']['grasp_root'])/self.grasp['graspnet']['checkpoint']
-        report('graspnet_worker_start')
-        self.worker=GraspNetWorker(checkpoint,300,cfg['startup']['model_timeout_s'])
-        report('graspnet_warmup')
-        self.worker.warmup(self.grasp['graspnet']['num_point'],cfg['startup']['model_timeout_s'])
-        self.startup_checks['graspnet']=True
+        self.worker=None
+        if cfg.get('task_mode')!='christmas':
+            checkpoint=Path(cfg['paths']['grasp_root'])/self.grasp['graspnet']['checkpoint']
+            report('graspnet_worker_start')
+            self.worker=GraspNetWorker(checkpoint,300,cfg['startup']['model_timeout_s'])
+            report('graspnet_warmup')
+            self.worker.warmup(self.grasp['graspnet']['num_point'],cfg['startup']['model_timeout_s'])
+            self.startup_checks['graspnet']=True
         report('camera_probe')
         self.resume_camera()
         self.startup_checks['camera']=True
@@ -273,7 +278,7 @@ class Planning:
     def stop_task_perception(self):
         # Called off the ROS executor; this affects only our inference child/camera.
         if getattr(self,'worker',None) is not None:self.worker.close(force=True)
-        if getattr(self,'yolo_worker',None) is not None:self.yolo_worker.close(force=True)
+        if getattr(self,'cfg',{}).get('task_mode')!='christmas' and getattr(self,'yolo_worker',None) is not None:self.yolo_worker.close(force=True)
         self.pause_camera()
         self.geometry_only_controlled_stop=True
 
@@ -283,11 +288,11 @@ class Planning:
                 and not collision.is_alive()):
             return dict(ready=False,reason='COLLISION_PROCESS_EXITED')
         if getattr(self,'geometry_only_controlled_stop',False):
-            ready=not getattr(self,'_closed',False) and self.startup_checks.get('geometry') is True and self.camera_mode=='standby'
+            ready=not getattr(self,'_closed',False) and self.startup_checks.get('geometry') is True and (self.camera_mode=='standby' or (self.cfg.get('task_mode')=='christmas' and self.camera_mode in ('starting','active')))
             return dict(ready=ready,reason='READY' if ready else 'CONTROLLED_STOP_GEOMETRY_NOT_READY')
         reason=('PERCEPTION_CLOSED' if getattr(self,'_closed',False) else
-                'PERCEPTION_STARTUP_INCOMPLETE' if not all(self.startup_checks.values()) else
-                'GRASPNET_WORKER_EXITED' if not self.worker.is_alive() else
+                'PERCEPTION_STARTUP_INCOMPLETE' if not startup_verified(self.startup_checks) else
+                'GRASPNET_WORKER_EXITED' if self.cfg.get('task_mode')!='christmas' and not self.worker.is_alive() else
                 'YOLO_WORKER_EXITED' if not self.yolo_worker.is_alive() else '')
         if reason:return dict(ready=False,reason=reason)
         if self.camera_mode=='standby':return dict(ready=True,reason='READY')
@@ -429,11 +434,16 @@ class Planning:
                 if strict:return None
                 continue
             candidates=[d for d in detections if d.class_name in {self.cfg['object_class'],*self.cfg.get('object_class_aliases',[])} and d.conf>=self.cfg['search']['confidence']]
+            if self.cfg.get('task_mode')=='christmas':
+                from .box_geometry import candidate_mask
+                candidates=[d for d in candidates if candidate_mask(d.mask,depth.shape)]
             if not candidates:
                 record['reason']='NO_TARGET_ABOVE_CONFIDENCE'
                 debug_frame()
                 if strict:return None
                 continue
+            if self.cfg.get('task_mode')=='christmas' and len(candidates)!=1:
+                raise ValueError('BOX_AMBIGUOUS')
             d=max(candidates,key=lambda x:x.conf)
             if d.mask is None:
                 record['reason']='MASK_MISSING'
@@ -534,7 +544,7 @@ class Planning:
         map_body=self.frames.body(sample['odom_vehicle'])
         if not np.allclose(map_body,sample['body'].map_body,atol=1e-12,rtol=0):
             raise ValueError('BODY_CONTEXT_FRAME_MISMATCH')
-        return dict(legs=list(sample['legs']),legs_ns=sample['legs_ns'],feedback_ns=sample['feedback_ns'],
+        return dict(**({'box_plane':copy.deepcopy(self.box_plane)} if getattr(self,'box_plane',None) is not None else {}),legs=list(sample['legs']),legs_ns=sample['legs_ns'],feedback_ns=sample['feedback_ns'],
             scene_snapshot=copy.deepcopy(sample['scene_snapshot']),
             base_ns=sample['odom_mono_ns'],map_body=map_body.tolist(),owner_session_id=sample['owner_session_id'],
             scene_revision=self.cfg['collision']['scene_revision'],
@@ -597,7 +607,7 @@ class Planning:
         # The attempt's collision approval uses frozen leg geometry. Ordinary
         # RL_ZERO leg feedback changes are not a reason to run geometry again.
         # A moved external scene still needs checking if that scope is enabled.
-        if (trajectory.get('collision_checked') is True and environment_checks_enabled(self.cfg['collision'])
+        if (trajectory.get('collision_checked') is True and (environment_checks_enabled(self.cfg['collision']) or getattr(self,'box_plane',None) is not None)
                 and not np.array_equal(old['map_body'],scene['map_body'])):
             if trajectory.get('reused_approval'):raise ValueError('APPROVED_WORLD_GEOMETRY_CHANGED')
             if not self.collision.check(trajectory['points'],scene,trajectory['payload_checked']):
@@ -616,9 +626,12 @@ class Planning:
             self.ik.begin_operation(self.compute_metrics['ik_calls'],self.collision.check_deadline)
         self.debug_request={k:request.get(k) for k in ('id','operation','scan_index','session_id')}
         camera_started_ns=time.monotonic_ns()
-        if op in ('detect','observe_grasp','grasp_plan'):
+        if op in ('detect','observe_grasp','grasp_plan','box_approach'):
             self.resume_camera()
             self.compute_metrics['camera_resume_elapsed_s']=(time.monotonic_ns()-camera_started_ns)/1e9
+        if op=='home' and self.cfg.get('task_mode')=='christmas' and self.box_plane is not None:
+            from .box_planning import refresh_home_plane
+            refresh_home_plane(self,context)
         sample=context(None,None)
         if op=='home':owner=live_home_owner(sample,owner,self.cfg,time.monotonic_ns())
         payload=owner.get('gripper_command_active') is True
@@ -643,6 +656,18 @@ class Planning:
             start[6]=float(owner['q'][6])
         legs=sample['legs'];self.joints=start[:6].copy()
         motion=self.grasp['robot']['motion'];target=None;grip=None
+        if self.cfg.get('task_mode')=='christmas':
+            if payload or op not in ('scan_pose','box_approach','home'):
+                raise ValueError('CHRISTMAS_OPERATION_FORBIDDEN')
+            if op=='scan_pose':
+                self.scan_joints=np.asarray(self.cfg['christmas']['scan_joints_rad'],dtype=float)
+                grip=self.geometry.motor_angle_for_width(self.grasp['robot']['rars01']['max_grasp_width_m'])
+                points=self.samples(start,[self.scan_joints],self.grasp['robot']['ready_pose']['duration'],grip)
+                return dict(trajectory=self.checked(points,sample,False,reference_ns=planning_reference_ns))
+            if op=='box_approach':
+                from .box_planning import approach
+                return approach(self,request,context,sample,start)
+
         if op=='detect':
             detection=self.detect(context,self.cfg['search']['observations'],
                 required=self.cfg['search'].get('confirmation_frames',self.cfg['search']['observations']))

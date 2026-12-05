@@ -3,7 +3,7 @@ MARKER='GO2_MISSION_PRELOAD_READY_V1'
 CHECKS=('geometry','yolo','graspnet','camera')
 
 def verified(checks):
-    return all(checks.get(name) is True for name in CHECKS)
+    return all(checks.get(name) is True for name in CHECKS if name!='graspnet' or checks.get('task_mode')!='christmas')
 
 class StartupRelease:
     """ROS launch stdout arrives as arbitrary byte chunks; release once only."""

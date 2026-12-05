@@ -31,6 +31,7 @@ def _camera_child(pipe, grasp, stop_timeout, mode, factory, parent_pid):
         from .planning import CameraPump
         pump = CameraPump(source, stop_timeout, mode)
         pipe.send(('ready', pump.K))
+        pipe.send(('distortion', pump.D))
         frame_wait_s=frame_send_s=max_frame_wait_s=max_frame_send_s=0.
         while True:
             if pipe.poll(.02):
@@ -73,7 +74,7 @@ class CameraProcess:
     def __init__(self, grasp, start_timeout_s, stop_timeout_s, processing_mode,
                  factory='drivers.camera:make_camera'):
         self.condition=threading.Condition();self.send_lock=threading.Lock()
-        self.K=None;self.last_frame_timing=None;self.health=None;self.error=''
+        self.K=None;self.D=None;self.last_frame_timing=None;self.health=None;self.error=''
         self.frame=None;self.frame_error='';self.pending=False;self.closed=False
         self.stop_timeout_s=stop_timeout_s
         ctx=mp.get_context('spawn')
@@ -100,6 +101,7 @@ class CameraProcess:
                     self.receiver_lock_wait_s=(time.monotonic_ns()-received_ns)/1e9
                     self.max_receiver_lock_wait_s=max(getattr(self,'max_receiver_lock_wait_s',0.),self.receiver_lock_wait_s)
                     if kind=='ready':self.K=value
+                    elif kind=='distortion':self.D=value
                     elif kind=='acquisition':
                         self.acquisition=value
                         self.acquisition_transport_s=max(0.,(received_ns-value['sent_mono_ns'])/1e9)

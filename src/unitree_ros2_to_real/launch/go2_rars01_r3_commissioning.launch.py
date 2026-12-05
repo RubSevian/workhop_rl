@@ -6,7 +6,7 @@ from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare, FindPackagePrefix
 
 PROFILES = ('read_only', 'arm_test', 'leg_safety_test', 'rl_zero_test',
-            'remote_test', 'nav_test', 'full_mission')
+            'remote_test', 'nav_test', 'full_mission', 'christmas')
 
 def _boolean(value):
     if value.lower() not in ('true', 'false', '1', '0'):

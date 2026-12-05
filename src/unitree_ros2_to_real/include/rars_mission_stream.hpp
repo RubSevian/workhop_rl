@@ -110,6 +110,11 @@ class MissionStream {
   if(cfg_.motor_velocity)for(double v:*cfg_.motor_velocity)if(!std::isfinite(v)||v<=0)throw std::invalid_argument("invalid motor velocity");
   if(cfg_.search_velocity)for(double v:*cfg_.search_velocity)if(!std::isfinite(v)||v<=0)throw std::invalid_argument("invalid search velocity");
  }
+ bool CompletedBoxHoldAllowed(const AutoHomeStatus& status)const{
+  if(state_!="SUCCEEDED"||busy_||holding()||!status.feedback_ready||!status.target_fresh||!status.motors_enabled)return false;
+  for(size_t j=0;j<7;++j)if(!std::isfinite(status.joints.position[j])||std::abs(status.joints.position[j]-held_.q[j])>cfg_.reached_tolerance)return false;
+  return true;
+ }
  bool Start(uint64_t id,const std::string& kind,const std::vector<std::array<float,7>>& points,
             ArmTime now,const AutoHomeStatus& status,bool search=false,bool motor_limits=false,
             std::string* rejection=nullptr){
