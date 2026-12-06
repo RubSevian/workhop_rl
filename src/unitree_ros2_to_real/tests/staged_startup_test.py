@@ -227,7 +227,9 @@ class StartupTests(unittest.TestCase):
         try:
             from launch import LaunchContext
             from launch.events.process import ProcessIO
-            from launch.actions import RegisterEventHandler
+            from launch.actions import GroupAction, IncludeLaunchDescription, RegisterEventHandler
+            from launch.descriptions import Executable
+            from launch.utilities import perform_substitutions
             from launch_ros.actions import Node
         except ImportError:self.skipTest('ROS launch environment not sourced')
         import importlib.util
@@ -240,6 +242,8 @@ class StartupTests(unittest.TestCase):
         context=LaunchContext()
         context.launch_configurations.update(workspace=str(root),physical='true',test_mode='ready_observe',start_arm_owner='true',
             architecture_monitor='true',network_interface='enP8p1s0',mission_config_path=str(mission_config_path()))
+        pinned_context = LaunchContext()
+        pinned_context.launch_configurations.update(context.launch_configurations, sensor_relay_cpu='5')
         # Test this checkout's launch/config pair, independently of the active
         # installed baseline. Actions are only constructed, never executed.
         prefix=Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -248,6 +252,13 @@ class StartupTests(unittest.TestCase):
         (package_lib/'mission').symlink_to(SCRIPTS/'mission',target_is_directory=True)
         with patch.object(module,'get_package_prefix',return_value=str(prefix)),patch.object(module,'get_package_share_directory',return_value=str(SCRIPTS.parent)):
             actions=module._launch(context)
+            with patch.object(module.os, 'sched_getaffinity', return_value={0, 3, 5}), \
+                    patch.object(module.shutil, 'which', return_value='/usr/bin/taskset'):
+                pinned_actions = module._launch(pinned_context)
+                invalid_context = LaunchContext()
+                invalid_context.launch_configurations.update(context.launch_configurations, sensor_relay_cpu='4')
+                with self.assertRaisesRegex(ValueError, 'sensor_relay_cpu=4'):
+                    module._launch(invalid_context)
         self.assertEqual(len(actions),3)
         self.assertIsInstance(actions[0],Node) # diagnostic monitor starts before preload
         self.assertIn('architecture_monitor.py',str(actions[0].node_executable))
@@ -261,7 +272,28 @@ class StartupTests(unittest.TestCase):
         released=output((MARKER[10:]+'\n').encode())
         self.assertGreaterEqual(len(released),7)
         self.assertEqual(output((MARKER+'\n').encode()),[])
-        # No Action.execute or LaunchService.run: no process/hardware started.
+        self.assertFalse(any(isinstance(action, GroupAction) for action in released))
+        perception = pinned_actions[-1]
+        prefix = perform_substitutions(pinned_context, perception.process_description.prefix)
+        import shlex
+        self.assertEqual(shlex.split(prefix)[:3], ['/usr/bin/taskset', '--cpu-list', '0,3'])
+        pinned_handler = pinned_actions[-2].event_handler
+        event = ProcessIO(action=perception, name='preload', cmd=[], cwd=None, env=None, pid=1,
+                          text=(MARKER+'\n').encode(), fd=1)
+        group, = (action for action in pinned_handler.handle(event, pinned_context) if isinstance(action, GroupAction))
+        for action in group.get_sub_entities():
+            if isinstance(action, IncludeLaunchDescription):
+                for executable, expected in (
+                    ('transform_everything', ['/usr/bin/taskset', '--cpu-list', '5', 'transform_everything']),
+                    ('pointlio_mapping', ['pointlio_mapping']),
+                ):
+                    description = Executable(cmd=[executable])
+                    description.prepare(pinned_context, action)
+                    self.assertEqual(description.final_cmd, expected)
+            else:
+                action.execute(pinned_context)
+        self.assertNotIn('launch-prefix', pinned_context.launch_configurations)
+        # Only the scoped configuration actions were executed.
 
     def test_launch_releases_once_only_on_complete_marker(self):
         r=StartupRelease()

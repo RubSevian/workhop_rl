@@ -1,11 +1,13 @@
 """One launch; default is inspection only (no owners, sensors or motor commands)."""
 import os
 from pathlib import Path
+import shlex
+import shutil
 import time
 import importlib.util
 import yaml
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction, IncludeLaunchDescription, RegisterEventHandler, LogInfo
+from launch.actions import DeclareLaunchArgument, GroupAction, OpaqueFunction, IncludeLaunchDescription, RegisterEventHandler, LogInfo
 from launch.event_handlers import OnProcessIO
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
@@ -37,13 +39,32 @@ def _launch(context):
                    arguments=['--jsonl',monitor_path],output='screen')] if monitor_enabled=='true' else []
     params=dict(mission_config_path=get('mission_config_path'),workspace=get('workspace'),physical=physical,test_mode=mode,operator_trial=trial=='true',
                 arm_state_transport=cfg['execution'].get('arm_state_transport','yaml'))
+    python = cfg['paths']['python']
+    perception_prefix = shlex.quote(python)
+    relay_prefix = None
+    cpu_status = []
+    cpu = LaunchConfiguration('sensor_relay_cpu', default='').perform(context)
+    if cpu:
+        if not cpu.isascii() or not cpu.isdecimal():
+            raise ValueError('sensor_relay_cpu must be a nonnegative CPU number')
+        relay_cpu = int(cpu)
+        allowed = os.sched_getaffinity(0)
+        if relay_cpu not in allowed or len(allowed) < 2:
+            raise ValueError(f'sensor_relay_cpu={relay_cpu} requires at least one other available CPU; allowed: {sorted(allowed)}')
+        taskset = shutil.which('taskset')
+        if taskset is None:
+            raise RuntimeError('sensor_relay_cpu requires taskset')
+        perception_cpus = ','.join(str(core) for core in sorted(allowed - {relay_cpu}))
+        relay_prefix = shlex.join([taskset, '--cpu-list', str(relay_cpu)])
+        perception_prefix = shlex.join([taskset, '--cpu-list', perception_cpus, python])
+        cpu_status = [LogInfo(msg=f'Mission CPU affinity: sensor relay={relay_cpu}, perception={perception_cpus}')]
     coordinator=Node(package='unitree_legged_real',executable='grasp_mission.py',parameters=[params],output='screen')
-    perception=Node(package='unitree_legged_real',executable='grasp_perception.py',prefix=[cfg['paths']['python']],parameters=[params],output='screen',additional_env=dict(PYTHONUNBUFFERED='1',**{key:str(cfg['compute']['cpu_threads']) for key in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS')}))
+    perception=Node(package='unitree_legged_real',executable='grasp_perception.py',prefix=perception_prefix,parameters=[params],output='screen',additional_env=dict(PYTHONUNBUFFERED='1',**{key:str(cfg['compute']['cpu_threads']) for key in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS')}))
     collectors=[]
     if cfg['frames'].get('leg_state_transport','raw')=='native_batch':
         collectors=[Node(package='unitree_legged_real',executable='scene_leg_collector',parameters=[dict(
             publish_period_ms=cfg['frames']['leg_collector_period_ms'],pending_capacity=cfg['frames']['leg_collector_capacity'])],output='screen')]
-    if not physical:return [*monitors,*collectors,coordinator,perception]
+    if not physical:return [*cpu_status,*monitors,*collectors,coordinator,perception]
     actions=[*collectors,coordinator]
     # No second arm SDK client. Reusing an already-running owner is allowed only
     # if it reports the mission-capable contract (checked before R3 takeover).
@@ -57,8 +78,13 @@ def _launch(context):
             lock_directory=str(Path(get('workspace'))/owner['lock_directory']),
             journal_path=str(Path(get('workspace'))/owner['journal_path']))],output='screen'))
     nav_share=Path(get_package_share_directory('go2_navigation_bridge'))
-    actions.append(IncludeLaunchDescription(PythonLaunchDescriptionSource(str(nav_share/'launch/real_navigation.launch.py')),
-        launch_arguments=dict(stage='far',rviz='false',observe_only='false',profile_path=cfg['paths']['navigation']).items()))
+    navigation = IncludeLaunchDescription(PythonLaunchDescriptionSource(str(nav_share/'launch/real_navigation.launch.py')),
+        launch_arguments=dict(stage='far',rviz='false',observe_only='false',profile_path=cfg['paths']['navigation']).items())
+    if relay_prefix is not None:
+        # Scope the prefix to the relay within NAV.
+        navigation = GroupAction([navigation], launch_configurations={
+            'launch-prefix': relay_prefix, 'launch-prefix-filter': r'^transform_everything$'})
+    actions.append(navigation)
     actions.append(IncludeLaunchDescription(PythonLaunchDescriptionSource(str(share/'launch/go2_rars01_r3_commissioning.launch.py')),
         launch_arguments=dict(operation_profile='full_mission',config_path=cfg['paths']['deployment'],
             arm_state_transport=cfg['execution'].get('arm_state_transport','yaml'),navigation_state_transport='typed',
@@ -86,7 +112,7 @@ def _launch(context):
         if release.feed(event.text):
             return [LogInfo(msg='Preload checks passed; starting NAV and controllers. Camera standby.'),*actions]
         return []
-    return [*monitors,RegisterEventHandler(OnProcessIO(target_action=perception,on_stdout=on_preload_output)),perception]
+    return [*cpu_status,*monitors,RegisterEventHandler(OnProcessIO(target_action=perception,on_stdout=on_preload_output)),perception]
 
 def generate_launch_description():
     return LaunchDescription([
@@ -98,6 +124,8 @@ def generate_launch_description():
         DeclareLaunchArgument('controlled_stop_lie_down_trial',default_value='',description='Existing R3 commissioning descent override; empty uses profile, never validation'),
         DeclareLaunchArgument('architecture_monitor',default_value='false',description='Read-only transition events and complete received-status journal; disabled for timing tests'),
         DeclareLaunchArgument('monitor_jsonl',default_value='',description='Snapshot JSONL path; empty creates a session file under the configured state directory'),
+        DeclareLaunchArgument('sensor_relay_cpu', default_value=os.environ.get('SIM2REAL_SENSOR_RELAY_CPU', ''),
+                              description='Optional sensor relay CPU number; empty inherits the normal affinity'),
         DeclareLaunchArgument('start_arm_owner',default_value='true'),
         DeclareLaunchArgument('network_interface',default_value=os.environ.get('SIM2REAL_NETWORK_INTERFACE','enP8p1s0')),
         OpaqueFunction(function=_launch)])
