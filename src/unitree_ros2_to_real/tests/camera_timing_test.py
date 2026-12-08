@@ -24,7 +24,7 @@ def planner():
     from mission.planning import Planning
     p=Planning.__new__(Planning)
     p.cfg=dict(frames=dict(max_state_skew_s=.15),
-        execution=dict(camera_max_age_s=.5,camera_admission_attempts=3))
+        execution=dict(camera_max_age_s=.5,camera_admission_attempts=3,camera_admission_candidates=1))
     p.grasp=dict(camera=dict(fps=30));p.compute_metrics={};p.last_frame_mono_ns=0
     p.camera=NS(get_frame=lambda:('color','depth'),last_frame_timing=dict(
         color_global_ns=9_800_000_000,depth_global_ns=9_800_000_000,

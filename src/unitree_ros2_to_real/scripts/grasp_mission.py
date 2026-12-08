@@ -10,7 +10,7 @@ import uuid
 import yaml
 import numpy as np
 import rclpy
-from rclpy.node import Node
+from mission.ros_node import MissionNode as Node
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
@@ -54,7 +54,7 @@ class Coordinator(Node):
         self.grip_observer=None;self.grip_log=None;self.grip_error=''
         # Diagnostics are isolated: setup or recording failure never changes readiness.
         try:
-            observation=self.cfg.get('gripper_observation',{})
+            observation=self.cfg['gripper_observation']
             if observation.get('enabled'):
                 from mission.gripper_observation import GripperObservation,ObservationLog
                 sdk=yaml.safe_load(Path(self.cfg['paths']['sdk_config']).read_text())
@@ -82,31 +82,31 @@ class Coordinator(Node):
         self.gids={};self.gid_since={};self.base_stamp=0;self.stop_home=None;self.stop_home_attempted=False;self.cancel_future=None;self.owner_cancel_ack=False
         self.home_dispatch=HomeDispatch();self.stop_home_status=None;self.stop_home_result='';self.cancel_retry_at=0.
         graph_topics=[*self.topics.values(),'/rars01/mission/computed','/rars01/mission/compute_receipt',
-            '/state_estimation','/go2/scene/leg_samples' if self.cfg['frames'].get('leg_state_transport','raw')=='native_batch' else '/lowstate']
-        self.publisher_cache=EndpointCache(graph_topics,self.cfg['execution'].get('coordinator_publisher_check_max_age_s',1.))
+            '/state_estimation','/go2/scene/leg_samples' if self.cfg['frames']['leg_state_transport']=='native_batch' else '/lowstate']
+        self.publisher_cache=EndpointCache(graph_topics,self.cfg['execution']['coordinator_publisher_check_max_age_s'])
         self.refresh_publisher_cache()
-        self.create_timer(self.cfg['execution'].get('coordinator_publisher_check_period_s',.1),self.refresh_publisher_cache)
+        self.create_timer(self.cfg['execution']['coordinator_publisher_check_period_s'],self.refresh_publisher_cache)
         self.status_subscriptions={}
         for name,topic in self.topics.items():
             kind=String
             if name=='owner' and self.arm_state_transport=='typed':
                 from rars01_state_interfaces.msg import ArmFastState
                 kind=ArmFastState
-            depth=self.cfg['frames'].get('arm_history_depth',1) if name=='owner' else 1
+            depth=self.cfg['frames']['arm_history_depth'] if name=='owner' else 1
             subscription=self.create_subscription(kind,topic,lambda msg,info,n=name:self.observe(n,msg,info),depth)
             self.status_subscriptions[name]=subscription
             if name=='owner':self.owner_subscription=subscription
-        self.create_subscription(String,'/rars01/mission/computed',self.result,1)
-        self.create_subscription(String,'/rars01/mission/compute_receipt',self.compute_receipt,10)
+        self.compute_result_subscription=self.create_subscription(String,'/rars01/mission/computed',self.result,1)
+        self.compute_receipt_subscription=self.create_subscription(String,'/rars01/mission/compute_receipt',self.compute_receipt,10)
         self.native_leg_input=None
-        if self.cfg['frames'].get('leg_state_transport','raw')=='native_batch':
+        if self.cfg['frames']['leg_state_transport']=='native_batch':
             from go2_scene_interfaces.msg import SceneLegBatch
             self.native_leg_input=NativeLegInput(self.scene_buffer,self.cfg)
             self.native_leg_subscription=self.create_subscription(SceneLegBatch,'/go2/scene/leg_samples',self.leg_batch,32)
         else:
             self.create_subscription(LowState,'/lowstate',self.legs,qos_profile_sensor_data,raw=True)
         self.odometry_subscription=self.create_subscription(Odometry,'/state_estimation',self.base,
-            QoSProfile(depth=self.cfg['frames'].get('scene_receive_depth',32),reliability=ReliabilityPolicy.BEST_EFFORT))
+            QoSProfile(depth=self.cfg['frames']['scene_receive_depth'],reliability=ReliabilityPolicy.BEST_EFFORT))
         self.create_timer(self.cfg['execution']['tick_s'],self.tick)
         self.get_logger().info('Mission preloaded DISARMED; physical blockers: '+', '.join(self.blockers))
 
@@ -167,7 +167,7 @@ class Coordinator(Node):
             # NAV and perception are JSON producers; C++ arm/R3 use flow YAML.
             owner_values=[]
             if name=='owner':
-                batch=take_batch(getattr(self,'owner_subscription',None),msg,self.cfg['frames'].get('arm_history_depth',1))
+                batch=take_batch(getattr(self,'owner_subscription',None),msg,self.cfg['frames']['arm_history_depth'])
                 owner_values=[to_mapping(m) if typed else decode_status(m.data) for m in batch]
                 value=owner_values[-1]
             else:value=json.loads(msg.data) if name in ('nav','perception') else decode_status(msg.data)
@@ -331,6 +331,11 @@ class Coordinator(Node):
         for name,subscription in self.status_subscriptions.items():
             dispatch_pending(subscription,lambda msg,n=name:self.observe(n,msg,None))
             timing.mark("input_"+name)
+        # A ready answer must not sit behind scene/TF history work. Receipts
+        # and results retain their producer stamps and normal identity checks.
+        dispatch_pending(getattr(self,'compute_receipt_subscription',None),lambda msg:self.compute_receipt(msg))
+        dispatch_pending(getattr(self,'compute_result_subscription',None),lambda msg:self.result(msg))
+        timing.mark('compute_early')
         if self.native_leg_input is not None:
             dispatch_pending(self.native_leg_subscription,self.leg_batch)
         timing.mark("legs")
@@ -345,6 +350,8 @@ class Coordinator(Node):
         # Keep producer stamps, graph identity and the normal callback checks.
         for name,subscription in self.status_subscriptions.items():
             dispatch_pending(subscription,lambda msg,n=name:self.observe(n,msg,None))
+        dispatch_pending(getattr(self,'compute_receipt_subscription',None),lambda msg:self.compute_receipt(msg))
+        dispatch_pending(getattr(self,'compute_result_subscription',None),lambda msg:self.result(msg))
         timing.mark("input_recheck")
         now=time.monotonic();e=self.engine
         effects=e.step(now,self.get_clock().now().nanoseconds) if self.physical and not self.blockers else e.drain()
@@ -445,6 +452,11 @@ class Coordinator(Node):
                 self.get_logger().info('STOP_HOME '+json.dumps(detail,ensure_ascii=False))
                 if journal is not None:journal.put('stop_home',**detail)
         for kind,data in effects:
+            if kind in ('compute','trajectory') and not e.effect_current(kind,data):
+                # A result ingested earlier in this tick may have lost its
+                # pending request during the subsequent health/scene checks.
+                if journal is not None:journal.put('effect_discarded',kind=kind,request_id=data.get('id'),reason='PENDING_REQUEST_REVOKED')
+                continue
             if kind=='invalidate_navigation_goal':
                 if self.invalidate_nav.service_is_ready():self.invalidate_nav.call_async(Trigger.Request())
             elif kind=='cancel_navigation':
@@ -483,8 +495,8 @@ class Coordinator(Node):
         status['gripper_collision_policy']=dict(model='open_gripper_approximation',
             actual_opening_collision_free_guaranteed=False,
             retreat_physical_clearance_qualified=physical_retreat_qualified(self.cfg['collision']))
-        status['payload_collision_enabled']=self.cfg['collision'].get('payload_enabled',True)
-        status['environment_collision_enabled']=self.cfg['collision'].get('environment_enabled',True)
+        status['payload_collision_enabled']=self.cfg['collision']['payload_enabled']
+        status['environment_collision_enabled']=self.cfg['collision']['environment_enabled']
         if self.blockers or not self.physical:
             status.update(state='BLOCKED',reason='PHYSICAL_NOT_READY',blockers=self.blockers+([] if self.physical else ['read_only_launch']))
         status_message=String(data=json.dumps(status))

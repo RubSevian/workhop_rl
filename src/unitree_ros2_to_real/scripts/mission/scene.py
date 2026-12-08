@@ -129,7 +129,7 @@ def validate_scene_data(scene,cfg,now_ns,nav_session,owner_session,*,camera=Fals
             raise ValueError('SCENE_SNAPSHOT_STALE:'+key)
     if any(type(stamp) is not int or stamp<=0 or stamp>now_ns for stamp in stamps):
         raise ValueError('SCENE_SNAPSHOT_STALE:historical')
-    skew_limit=cfg['frames'].get('camera_joint_skew_s',cfg['frames']['max_state_skew_s']) if camera else cfg['frames']['max_state_skew_s']
+    skew_limit=cfg['frames']['camera_joint_skew_s'] if camera else cfg['frames']['max_state_skew_s']
     if (max(stamps)-min(stamps))/1e9>skew_limit:raise ValueError('SCENE_SNAPSHOT_SKEW')
 
 
@@ -222,7 +222,7 @@ class SceneBuffer:
                     skew_s=skew,body_before_ns=evidence['before']['mono_ns'],body_after_ns=evidence['after']['mono_ns'],
                     body_translation_m=evidence['translation_m'],body_rotation_rad=evidence['rotation_rad'],
                     selected_age_s=(now_ns-capture_ns)/1e9)
-                if skew>self.cfg['frames'].get('camera_joint_skew_s',self.cfg['frames']['max_state_skew_s']):raise ValueError('SCENE_SNAPSHOT_SKEW')
+                if skew>self.cfg['frames']['camera_joint_skew_s']:raise ValueError('SCENE_SNAPSHOT_SKEW')
                 return SceneSnapshot(body,arm[1],leg[1],arm[0],leg[0],arm[2],
                     self.arms[-1][0],self.legs[-1][0],evidence)
             except ValueError as error:

@@ -16,13 +16,13 @@ def context(profile=''):
         network_interface='', operation_profile=profile, remote_auto_sequence='true',
         policy_scheduler='fifo20', policy_worker_self_test_frames='0', io_diagnostics_path='',
         arm_state_transport='yaml', navigation_state_transport='json',
-        remote_test_mode='', control_mode='', motion_commands_enabled='', read_only='', controlled_stop_lie_down_trial='',
+        remote_rl_mode='', control_mode='', motion_commands_enabled='', read_only='', controlled_stop_lie_down_trial='',
         motion_diagnostics_enabled='false', motion_diagnostics_duration_s='120.0', motion_diagnostics_path='/offline/trace')
     return c
 for profile in m.PROFILES:
     actions = m._controller(context(profile))
     assert len(actions) == 1
-for value in ('bad', 'REMOTE_TEST'):
+for value in ('bad', 'REMOTE_RL'):
     try: m._controller(context(value))
     except ValueError: pass
     else: raise AssertionError('unknown profile did not fail before node creation')
@@ -31,45 +31,42 @@ try: m._boolean('maybe')
 except ValueError: pass
 else: raise AssertionError('invalid bool')
 # Parameters of the explicit profile do not get overridden by compatibility defaults.
-c=context('rl_zero_test')
+c=context('remote_rl')
 actions=m._controller(c)
 assert len(actions)==1
-print('PASS launch resolves seven profiles and rejects unknown before Node construction')
+print('PASS launch resolves two operational profiles and rejects unknown before Node construction')
 
 captured = []
 m.Node = lambda **kwargs: captured.append(kwargs) or kwargs
-m._controller(context('rl_zero_test'))
+m._controller(context('remote_rl'))
 params = captured[-1]['parameters'][0]
-assert params['operation_profile'] == 'rl_zero_test'
+assert params['operation_profile'] == 'remote_rl'
 assert params['arm_state_transport'] == 'yaml'
 assert params['navigation_state_transport'] == 'json'
-c = context('read_only')
+c = context('')
 c.launch_configurations.update(arm_state_transport='typed', navigation_state_transport='typed')
 m._controller(c)
 assert captured[-1]['parameters'][0]['arm_state_transport'] == 'typed'
 assert captured[-1]['parameters'][0]['navigation_state_transport'] == 'typed'
-assert not any(k in params for k in ('read_only', 'remote_test_mode', 'motion_commands_enabled', 'control_mode'))
-c=context();c.launch_configurations.update(read_only='false', remote_test_mode='true')
-m._controller(c)
-assert captured[-1]['parameters'][0]['remote_test_mode'] is True
+assert not any(k in params for k in ('read_only', 'remote_rl_mode', 'motion_commands_enabled', 'control_mode'))
 
-c=context('remote_test');c.launch_configurations['controlled_stop_lie_down_trial']='true'
+c=context('remote_rl');c.launch_configurations['controlled_stop_lie_down_trial']='true'
 m._controller(c)
 assert captured[-1]['parameters'][0]['controlled_stop_lie_down_trial'] is True
 assert 'controlled_stop_lie_down_trial' not in params
 assert params['motion_diagnostics_enabled'] is False and params['motion_diagnostics_duration_s']==120.0
-c=context('remote_test');c.launch_configurations.update(motion_diagnostics_enabled='true',motion_diagnostics_duration_s='30.0')
+c=context('remote_rl');c.launch_configurations.update(motion_diagnostics_enabled='true',motion_diagnostics_duration_s='30.0')
 m._controller(c)
 assert captured[-1]['parameters'][0]['motion_diagnostics_enabled'] is True
 assert captured[-1]['parameters'][0]['motion_diagnostics_duration_s']==30.0
 
 assert captured[-1]['parameters'][0]['cooperative_policy_registration'] is True
 assert captured[-1]['prefix']
-c=context('read_only');c.launch_configurations['policy_scheduler']='other'
+c=context('');c.launch_configurations['policy_scheduler']='other'
 m._controller(c)
 assert captured[-1]['prefix'] is None
 assert captured[-1]['parameters'][0]['cooperative_policy_registration'] is False
-for profile in ('remote_test','nav_test',''):
+for profile in ('remote_rl','full_navigation_mission','nav_test'):
     c=context(profile);c.launch_configurations['policy_scheduler']='other'
     try: m._controller(c)
     except ValueError: pass
@@ -77,7 +74,7 @@ for profile in ('remote_test','nav_test',''):
 assert captured[-1]['parameters'][0]['remote_auto_sequence'] is True
 print('PASS integrated guardian default/FIFO20, read-only OTHER and original A behavior')
 
-c=context('remote_test')
+c=context('remote_rl')
 for key in ('policy_scheduler','remote_auto_sequence','motion_diagnostics_enabled','motion_diagnostics_duration_s','motion_diagnostics_path'):
     c.launch_configurations[key]=''
 m._controller(c)
@@ -89,3 +86,10 @@ assert resolved['parameters'][0]['motion_diagnostics_duration_s']==trace['durati
 assert resolved['parameters'][0]['remote_auto_sequence'] is True
 assert resolved['additional_env']['R3_RT_CONFIG_PATH']==c.launch_configurations['config_path']
 print('PASS ordinary launch takes scheduler/sequence/motion settings from YAML')
+
+for obsolete in ('control_mode','motion_commands_enabled','remote_test_mode','remote_rl_mode'):
+    c=context('remote_rl');c.launch_configurations[obsolete]='true'
+    try:m._controller(c)
+    except ValueError:pass
+    else:raise AssertionError('Obsolete argument was silently accepted: '+obsolete)
+print('PASS obsolete launch selectors rejected before node creation')

@@ -3,5 +3,11 @@ from .core import ARM_PHASES
 
 
 def camera_requested(status):
-    # HOME closes the camera; a second full attempt reopens at BASE_SETTLE/scan.
-    return status.get('state') in ARM_PHASES - {'RETURN_HOME'}
+    state = status.get('state')
+    if state == 'ARM_SCAN_POSE':
+        pending = status.get('pending')
+        # Camera startup and geometry share the planning worker. Open during
+        # the checked arm trajectory, after scan_pose computation completes.
+        return (isinstance(pending, dict) and pending.get('kind') == 'motion'
+                and pending.get('operation') == 'scan_pose')
+    return state in ARM_PHASES - {'BASE_SETTLE', 'RETURN_HOME'}

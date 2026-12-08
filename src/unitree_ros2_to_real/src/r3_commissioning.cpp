@@ -37,21 +37,20 @@ R3Profile LoadR3Profile(const YAML::Node& yaml) {
  R3Profile p;const auto actor=yaml["go2_rars01"],d=yaml["real_deployment"],r=d["r3_commissioning"];
  p.stand=Hardware(Array12(actor["default_dof_pos"]));p.kp=Hardware(Array12(actor["fixed_kp"]));p.kd=Hardware(Array12(actor["fixed_kd"]));
  p.rl_kp=Hardware(Array12(actor["rl_kp"]));p.rl_kd=Hardware(Array12(actor["rl_kd"]));
- p.capture_hold_s=d["capture_hold_sec"]?d["capture_hold_sec"].as<double>():.02;
+ p.capture_hold_s=d["capture_hold_sec"].as<double>();
  p.stand_s=d["stand_duration_sec"].as<double>();p.hold_s=d["hold_transition_sec"].as<double>();
  p.command_timeout_s=d["cmd_vel_timeout_sec"].as<double>();p.sport_timeout_s=d["sport_mode"]["observation_timeout_s"].as<double>();
  p.sport_startup_only=d["sport_mode"]["startup_only"].as<bool>();
  p.lowstate_timeout_s=d["lowstate"]["stale_timeout_s"].as<double>();p.remote_timeout_s=d["remote"]["stale_timeout_s"].as<double>();
  p.arm_timeout_s=d["rars01"]["feedback_timeout_s"].as<double>();
- if(d["rars01"]["require_home_ready_for_leg_takeover"])p.require_arm_home_ready=d["rars01"]["require_home_ready_for_leg_takeover"].as<bool>();
- p.vx_bound=r["manual"]["max_vx"].as<double>();p.vy_bound=r["manual"]["max_vy"].as<double>();p.wz_bound=r["manual"]["max_wz"].as<double>();
- if(r["navigation_command_limits"]){const auto limits=r["navigation_command_limits"];
-  p.navigation_bounds=std::array<double,3>{limits["max_vx"].as<double>(),limits["max_vy"].as<double>(),limits["max_wz"].as<double>()};
- }
- if(r["remote"]["command_limits"]){const auto limits=r["remote"]["command_limits"];
-  p.remote_stick_bounds=std::array<double,3>{limits["max_vx"].as<double>(),limits["max_vy"].as<double>(),limits["max_wz"].as<double>()};
- }
- p.max_command_duration_s=r["manual"]["max_duration_s"].as<double>();p.q_capture_tolerance=r["hold_current_tolerance_rad"].as<double>();
+ p.require_arm_home_ready=d["rars01"]["require_home_ready_for_leg_takeover"].as<bool>();
+ // Compatibility profile may point at the single source, never carry its own values.
+ const auto motion_source=yaml["motion_limits_profile"]?YAML::LoadFile(yaml["motion_limits_profile"].as<std::string>()):yaml;
+ const auto limits=motion_source["motion_limits"],nav=limits["full_navigation_mission"],remote=limits["remote_rl"];
+ p.navigation_bounds=std::array<double,3>{nav["max_linear_speed"].as<double>(),nav["max_linear_speed"].as<double>(),nav["max_wz"].as<double>()};
+ p.remote_stick_bounds=std::array<double,3>{remote["max_vx"].as<double>(),remote["max_vy"].as<double>(),remote["max_wz"].as<double>()};
+ p.remote_deadband=r["remote"]["stick_deadband"].as<double>();
+p.q_capture_tolerance=r["hold_current_tolerance_rad"].as<double>();
  p.deadline_burst_limit=r["deadline_burst_limit"].as<int>();
  p.policy_observation_timeout_s=r["policy_observation_timeout_s"].as<double>();
  {const auto t=r["timing"];
@@ -73,22 +72,22 @@ R3Profile LoadR3Profile(const YAML::Node& yaml) {
   p.sdk_release_timeout_ms=t["sdk_release_timeout_ms"].as<int>();
  }
 
- if(r["lowcmd_discovery_timeout_s"])p.lowcmd_discovery_timeout_s=r["lowcmd_discovery_timeout_s"].as<double>();
- if(r["lowcmd_clear_duration_s"])p.lowcmd_clear_duration_s=r["lowcmd_clear_duration_s"].as<double>();
+ p.lowcmd_discovery_timeout_s=r["lowcmd_discovery_timeout_s"].as<double>();
+ p.lowcmd_clear_duration_s=r["lowcmd_clear_duration_s"].as<double>();
  p.policy_timing_reviewed=r["policy_timing_reviewed"].as<bool>();
  p.gate0_verified=r["gate0_verified"].as<bool>();p.mapping_verified=r["mapping_imu_verified"].as<bool>();
  p.remote_chords_verified=r["remote_chords_verified"].as<bool>();p.robot_supported=r["robot_supported"].as<bool>();
  p.emergency_validated=r["emergency"]["operator_validated"].as<bool>();p.emergency_evidence=r["emergency"]["evidence"].as<std::string>();
  if(r["emergency"]["motor_kd"] && !r["emergency"]["motor_kd"].IsNull())p.emergency_kd=Array12(r["emergency"]["motor_kd"]);
- if(r["controlled_stop"]){const auto x=r["controlled_stop"];
-  if(x["failed_arm_pd_stop_enabled"])p.failed_arm_pd_stop_enabled=x["failed_arm_pd_stop_enabled"].as<bool>();
-  if(x["lie_down_trial"])p.controlled_stop_lie_down_trial=x["lie_down_trial"].as<bool>();
-  if(x["arm_home_timeout_s"])p.arm_home_timeout_s=x["arm_home_timeout_s"].as<double>();
-  if(x["arm_home_settle_s"])p.arm_home_settle_s=x["arm_home_settle_s"].as<double>();
+ {const auto x=r["controlled_stop"];
+  p.failed_arm_pd_stop_enabled=x["failed_arm_pd_stop_enabled"].as<bool>();
+  p.controlled_stop_lie_down_trial=x["lie_down_trial"].as<bool>();
+  p.arm_home_timeout_s=x["arm_home_timeout_s"].as<double>();
+  p.arm_home_settle_s=x["arm_home_settle_s"].as<double>();
  }
- if(r["lie_down"]["timeout_s"])p.lie_down_timeout_s=r["lie_down"]["timeout_s"].as<double>();
- if(r["lie_down"]["reached_tolerance_rad"])p.lie_down_tolerance=r["lie_down"]["reached_tolerance_rad"].as<double>();
- if(r["lie_down"]["settle_s"])p.lie_down_settle_s=r["lie_down"]["settle_s"].as<double>();
+ p.lie_down_timeout_s=r["lie_down"]["timeout_s"].as<double>();
+ p.lie_down_tolerance=r["lie_down"]["reached_tolerance_rad"].as<double>();
+ p.lie_down_settle_s=r["lie_down"]["settle_s"].as<double>();
  p.lie_down_validated=r["lie_down"]["operator_validated"].as<bool>();p.lie_down_s=r["lie_down"]["duration_s"].as<double>();
  if(r["lie_down"]["motor_q"]&&!r["lie_down"]["motor_q"].IsNull())p.lie_down=Array12(r["lie_down"]["motor_q"]);
  return p;
@@ -110,6 +109,7 @@ LowCmdWaitResult LowCmdDiscoveryWait::Update(SafetyTime now,bool sport_released,
 }
 R3Supervisor::R3Supervisor(R3Profile p,OperationProfile operation):profile_(std::move(p)),operation_(operation),capabilities_(ResolveOperationCapabilities(operation)) {
  Dispatch(SystemEvent::INITIALIZE,SafetyTime{});
+ if(!std::isfinite(profile_.remote_deadband)||profile_.remote_deadband<0||profile_.remote_deadband>=1)throw std::invalid_argument("Invalid configured stick deadband");
  LowCmdDiscoveryWait validate_discovery(profile_.lowcmd_discovery_timeout_s,profile_.lowcmd_clear_duration_s);
  for(double v:{profile_.policy_result_timeout_s,profile_.policy_inference_timeout_s,profile_.zero_policy_handoff_timeout_s,profile_.pd_handoff_lowstate_timeout_s})
   if(!std::isfinite(v)||v<=0||v>.04)throw std::invalid_argument("Policy/PD watchdog outside (0,40ms] contract");
@@ -123,8 +123,7 @@ R3Supervisor::R3Supervisor(R3Profile p,OperationProfile operation):profile_(std:
  if(!std::isfinite(profile_.policy_observation_timeout_s)||profile_.policy_observation_timeout_s<=0||profile_.policy_observation_timeout_s>.06)
   throw std::invalid_argument("RL observation timeout must be finite in (0, 0.06] seconds");
  for(double v:{profile_.capture_hold_s,profile_.stand_s,profile_.hold_s,profile_.lie_down_s,profile_.sport_timeout_s,profile_.command_timeout_s,
-  profile_.lowstate_timeout_s,profile_.remote_timeout_s,profile_.arm_timeout_s,profile_.vx_bound,profile_.vy_bound,
-  profile_.wz_bound,profile_.max_command_duration_s,profile_.q_capture_tolerance})
+  profile_.lowstate_timeout_s,profile_.remote_timeout_s,profile_.arm_timeout_s,profile_.q_capture_tolerance})
   if(!std::isfinite(v)||v<=0)throw std::invalid_argument("Positive finite commissioning settings required");
  for(double v:{profile_.arm_home_timeout_s,profile_.lie_down_timeout_s,profile_.lie_down_tolerance})
   if(!std::isfinite(v)||v<=0)throw std::invalid_argument("Positive finite controlled-stop criteria required");
@@ -132,11 +131,10 @@ R3Supervisor::R3Supervisor(R3Profile p,OperationProfile operation):profile_(std:
   if(!std::isfinite(v)||v<0)throw std::invalid_argument("Finite nonnegative optional settle required");
  if((profile_.lie_down_validated||profile_.controlled_stop_lie_down_trial)&&profile_.lie_down_timeout_s<profile_.lie_down_s)throw std::invalid_argument("Lie timeout before trajectory completes");
  if(profile_.failed_arm_pd_stop_enabled&&(profile_.lie_down_s!=8.||profile_.lie_down_timeout_s!=12.))throw std::invalid_argument("Failed-arm stop requires agreed 8s trajectory and 12s timeout");
- for(double v:profile_.RemoteBounds())if(!std::isfinite(v)||v<=0||v>.5)throw std::invalid_argument("Remote stick bounds must be finite in (0,0.5]");
- const auto nav_bounds=profile_.NavigationBounds();
- const std::array<double,3> nav_max{.35,.35,.35};
- for(size_t i=0;i<3;++i)if(!std::isfinite(nav_bounds[i])||nav_bounds[i]<=0||nav_bounds[i]>nav_max[i])throw std::invalid_argument("NAV bounds exceed vx/vy 0.35 m/s, wz 0.35 rad/s contract");
- if(profile_.vx_bound>.20||profile_.deadline_burst_limit<1)throw std::invalid_argument("R3 vx bound/valid deadline limit");
+ for(const auto& bounds:{profile_.RemoteBounds(),profile_.NavigationBounds()})
+  for(double value:bounds)if(!std::isfinite(value)||value<=0)
+   throw std::invalid_argument("Motion limits must be finite and positive");
+ if(profile_.deadline_burst_limit<1)throw std::invalid_argument("Invalid deadline burst limit");
  for(float q:profile_.stand)if(!std::isfinite(q)||std::abs(q)>3.5F)throw std::invalid_argument("Stand q outside software contract");
  if(profile_.lie_down)for(float q:*profile_.lie_down)if(!std::isfinite(q)||std::abs(q)>3.5F)throw std::invalid_argument("Invalid lie-down pose");
  if(profile_.emergency_kd)for(float kd:*profile_.emergency_kd)if(!std::isfinite(kd)||kd<=0)throw std::invalid_argument("Invalid damping profile");
@@ -523,20 +521,11 @@ void R3Supervisor::Fault(const std::string& why,SafetyTime now) {
  InvalidatePolicyWork();CancelRemoteSequence();last_fault_=why;fault_=true;
  Emergency(now);
 }
-R3Reply R3Supervisor::ManualCommand(const std::array<double,3>& cmd,double duration,SafetyTime now) {
- if(system_state_==SystemState::CONTROLLED_STOP)return Fail("controlled_stop_velocity_gate_closed");
- if(cmd!=std::array<double,3>{}&&(!capabilities_.allow_nonzero_velocity||capabilities_.command_source!=CommandSource::REMOTE))return Fail("profile_disallows_manual_velocity");
- if(state()!=R3State::RL_ZERO&&state()!=R3State::RL_ACTIVE)return Fail("manual only from RL_ZERO/RL_ACTIVE");
- auto r=Require(now);if(!r.success)return r;
- int axes=0;for(double v:cmd){if(!std::isfinite(v))return Fail("nonfinite command");axes+=v!=0;}
- if(axes>1||std::abs(cmd[0])>profile_.vx_bound||std::abs(cmd[1])>profile_.vy_bound||std::abs(cmd[2])>profile_.wz_bound||
-    !std::isfinite(duration)||duration<=0||duration>profile_.max_command_duration_s)return Fail("single-axis bounds/duration violated");
- if(axes==0){Zero();Capture(now);SetPhase(R3State::CONTROLLED_ABORT);abort_sequence_=false;return {true,"zero -> controlled hold"};}
- if(state()==R3State::RL_ZERO&&!have_policy_)return Fail("RL_ZERO has no valid policy sample yet");
- if(command_!=cmd)InvalidatePolicyWork();
- command_=cmd;navigation_active_=false;have_command_=true;command_stamp_=now;
- command_end_=now+std::chrono::duration_cast<SafetyClock::duration>(std::chrono::duration<double>(duration));
- SetPhase(R3State::RL_ACTIVE);return {true,"bounded one-axis deadman command"};
+R3Reply R3Supervisor::CommandTimeout(SafetyTime now) {
+ if(!NeedsPolicy())return Fail("velocity timeout outside RL");
+ const auto ready=Require(now);if(!ready.success)return ready;
+ Zero();Capture(now);SetPhase(R3State::CONTROLLED_ABORT);abort_sequence_=false;
+ return {true,"velocity timeout -> controlled hold"};
 }
 void R3Supervisor::RenewDeadman(SafetyTime now) {
  if(state()==R3State::RL_ACTIVE && have_command_ && now>=command_stamp_)command_stamp_=now;
@@ -544,7 +533,7 @@ void R3Supervisor::RenewDeadman(SafetyTime now) {
 std::array<double,3> RemoteStickCommand(const RemoteStatus& r,const R3Profile& p) {
  if(!r.remote_valid)return {};
  // Existing workshop sim controller: vx=ly, vy=-rx, wz=-lx.
- auto axis=[](double v,double limit){return std::isfinite(v)&&std::abs(v)>.01?std::clamp(v,-1.,1.)*limit:0.;};
+ auto axis=[&p](double v,double limit){return std::isfinite(v)&&std::abs(v)>p.remote_deadband?std::clamp(v,-1.,1.)*limit:0.;};
  const auto bounds=p.RemoteBounds();
  return {axis(r.ly,bounds[0]),axis(-r.rx,bounds[1]),axis(-r.lx,bounds[2])};
 }
@@ -554,20 +543,19 @@ R3Reply R3Supervisor::VelocityCommand(const std::array<double,3>& cmd,SafetyTime
  if(system_state_==SystemState::CONTROLLED_STOP)return Fail("controlled_stop_velocity_gate_closed");
  if(cmd!=std::array<double,3>{}&&(!capabilities_.allow_nonzero_velocity||
     capabilities_.command_source!=(navigation?CommandSource::NAVIGATION:CommandSource::REMOTE)))return Fail("profile_disallows_command_source");
- if(!NeedsPolicy())return Fail("remote test requires RL_ZERO/RL_ACTIVE");
+ if(!NeedsPolicy())return Fail("velocity command requires RL_ZERO/RL_ACTIVE");
  const auto ready=Require(now);if(!ready.success)return ready;
- for(double v:cmd)if(!std::isfinite(v))return Fail("nonfinite remote test command");
+ for(double v:cmd)if(!std::isfinite(v))return Fail("nonfinite velocity command");
  const auto bounds=navigation?profile_.NavigationBounds():profile_.RemoteBounds();
  if(std::abs(cmd[0])>bounds[0]||std::abs(cmd[1])>bounds[1]||std::abs(cmd[2])>bounds[2])
-  return Fail("remote test bounds violated");
+  return Fail("configured velocity bounds violated");
  const bool moving=cmd!=std::array<double,3>{};
- if(moving&&!have_policy_)return Fail("remote test awaits valid zero policy sample");
+ if(moving&&!have_policy_)return Fail("velocity command awaits valid zero policy sample");
  // A velocity sample belongs to the next inference snapshot, not a new
  // control session. IO may update it while the previous snapshot is running.
  // X/B/ownership changes still invalidate tickets through their own paths.
  if(command_!=cmd&&!moving)InvalidatePolicyWork(); // revoke an in-flight moving snapshot on stop
  command_=cmd;navigation_active_=navigation&&moving;have_command_=moving;command_stamp_=now;
- command_end_=now+std::chrono::duration_cast<SafetyClock::duration>(std::chrono::duration<double>(profile_.max_command_duration_s));
  SetPhase(moving?R3State::RL_ACTIVE:R3State::RL_ZERO);
  return {true,moving?(navigation?"bounded navigation command":"bounded workshop sticks"):"zero velocity: RL_ZERO"};
 }
@@ -645,7 +633,7 @@ std::optional<unitree_go::msg::LowCmd> R3Supervisor::Tick(SafetyTime now) {
   }
   passive_packet_pending_=true;return MakePassiveLowCmd();
  }
- if(system_state_==SystemState::ACTIVE&&state()==R3State::RL_ACTIVE&&(!have_command_||!Fresh(now,command_stamp_,profile_.command_timeout_s)||now>=command_end_)) {
+ if(system_state_==SystemState::ACTIVE&&state()==R3State::RL_ACTIVE&&(!have_command_||!Fresh(now,command_stamp_,profile_.command_timeout_s))) {
   Zero();Capture(now);abort_sequence_=false;SetPhase(R3State::CONTROLLED_ABORT);
  }
  if(failed_arm_stop_&&phase_==SystemPhase::CANCEL_TASKS) {

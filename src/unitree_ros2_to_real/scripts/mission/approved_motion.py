@@ -25,7 +25,7 @@ def reverse_segment(segment, current, cfg, *, known_empty):
     if pe>cfg['frames']['continuity_translation_m'] or re>cfg['frames']['continuity_rotation_rad']:
         raise ValueError('REVERSE_BODY_DISCONTINUITY')
     error=np.abs(np.asarray(current['q7'])-points[-1])
-    error[6]=gripper_start_error(current['q7'][6],points[-1,6],cfg['collision'].get('gripper_closed_measurement_tolerance_rad',0.))
+    error[6]=gripper_start_error(current['q7'][6],points[-1,6],cfg['collision']['gripper_closed_measurement_tolerance_rad'])
     if np.max(error)>cfg['execution']['start_tolerance_rad']+1e-9:
         raise ValueError('REVERSE_START_CHANGED')
     result=copy.deepcopy(segment)
@@ -50,7 +50,7 @@ def release_for_retry(segment, current, cfg, *, open_angle, rate, velocity, owne
     validated=reverse_segment(segment,check,cfg,known_empty=True)
     if not np.isfinite(rate) or not np.isfinite(velocity) or rate<=0 or velocity<=0:raise ValueError('RETRY_RELEASE_RATE_INVALID')
     start=np.array(current['q7'],dtype=float,copy=True)
-    band=cfg['collision'].get('gripper_closed_measurement_tolerance_rad',0.)
+    band=cfg['collision']['gripper_closed_measurement_tolerance_rad']
     if closed_zero(start[6],band)!=0.:raise ValueError('RETRY_RELEASE_EMPTY_UNCONFIRMED')
     start[6]=0.
     # Same quintic blend as Planning.samples; peak derivative is 1.875.

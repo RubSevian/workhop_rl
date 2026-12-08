@@ -175,7 +175,7 @@ class ArmOwner final:public rclcpp::Node {
       !v["lowcmd_lease_present"].as<bool>()&&v["passive_sequence_complete"].as<bool>()));
     const auto command=v["motion_command"].as<std::vector<double>>();
     const bool valid_command=command.size()==3&&std::all_of(command.begin(),command.end(),[](double x){return std::isfinite(x);});
-    const bool arm_allowed=valid_command&&v["operation_profile"].as<std::string>()=="full_mission"&&v["capabilities"]["arm_motion"].as<bool>()&&!v["fault_latched"].as<bool>();
+    const bool arm_allowed=valid_command&&v["operation_profile"].as<std::string>()=="full_navigation_mission"&&v["capabilities"]["arm_motion"].as<bool>()&&!v["fault_latched"].as<bool>();
     r3_authority_=arm_allowed&&std::all_of(command.begin(),command.end(),[](double x){return std::abs(x)<1e-6;});
     r3_return_hold_=arm_allowed&&active&&phase=="RL_ACTIVE"&&v["command_source"].as<std::string>("")=="NAVIGATION";
    }catch(...){r3_authority_=r3_return_hold_=r3_planned_disable_ready_=false;}
@@ -411,8 +411,23 @@ class ArmOwner final:public rclcpp::Node {
   if(trial_pending_)mission_blocker_="RETREAT_TRIAL_"+reason;
   trial_pending_.reset();trial_approval_.Revoke();trial_service_.reset();trial_service_name_.clear();
  }
+ void ConsumePendingAuthority(){
+  // The single-thread executor may select the command timer before ready
+  // subscriptions. Apply at most one queued sample per depth-one stream,
+  // through its normal decoder, before testing the producer timestamps.
+  for(const auto& subscription:{r3_sub_,nav_sub_,health_sub_}){
+   if(!subscription)continue;
+   auto message=std::make_shared<std_msgs::msg::String>();
+   rclcpp::MessageInfo info;
+   if(subscription->take(*message,info)){
+    std::shared_ptr<void> erased=message;
+    subscription->handle_message(erased,info);
+   }
+  }
+ }
  void Poll(){
   if(!memory_lock_.allows_control())return; // No serial connect/enable before startup memory admission.
+  ConsumePendingAuthority();
   if(trial_pending_&&(!Authority(ArmClock::now())||(health_phase_!="WAIT_RETREAT_APPROVAL"&&health_phase_!="GRASP")))RevokeRetreatTrial("AUTHORITY_REVOKED");
   AdmitPlan();
   const bool gripper_active_before=gripper_was_active_||(mission_&&mission_->gripper_active());

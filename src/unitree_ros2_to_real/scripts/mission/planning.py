@@ -24,7 +24,9 @@ class CandidatePathRejected(ValueError):
 
 class CameraPump:
     """Acquisition continues while GraspNet is pending; stamps stay with pixels."""
-    def __init__(self, camera, stop_timeout_s=2., processing_mode='continuous'):
+    def __init__(self, camera, stop_timeout_s, processing_mode, frame_wait_timeout_s):
+        self.frame_wait_timeout_s=frame_wait_timeout_s
+        if not np.isfinite(frame_wait_timeout_s) or frame_wait_timeout_s<=0:raise ValueError("Invalid configured camera frame wait")
         import threading
         if processing_mode not in ('continuous','latest_raw'):raise ValueError('CAMERA_PROCESSING_MODE')
         if processing_mode=='latest_raw' and not all(callable(getattr(camera,k,None)) for k in ('acquire_frames','decode_frames','frame_timing')):
@@ -117,7 +119,7 @@ class CameraPump:
             request=0
             if self.processing_mode=='latest_raw':
                 self.requested+=1;request=self.requested
-            if not self.condition.wait_for(lambda:(self.completed>=request if request else self.sequence>self.consumed) or self.error or not self.running,timeout=1.):raise ValueError('RGBD_TIMEOUT')
+            if not self.condition.wait_for(lambda:(self.completed>=request if request else self.sequence>self.consumed) or self.error or not self.running,timeout=self.frame_wait_timeout_s):raise ValueError('RGBD_TIMEOUT')
             if self.error:raise ValueError('RGBD_ACQUISITION_FAILED:'+self.error)
             if not self.running:raise ValueError('RGBD_CLOSED')
             self.consumed=self.sequence;color,depth,self.last_frame_timing=self.latest
@@ -175,7 +177,7 @@ class Planning:
         self.eye=EyeInHand(cfg['paths']['hand_eye'],self.fk,cfg['frames']['vehicle_to_mount'],self.feedback_ttl,fixed_joint(cfg['paths']['arm_description'],'arm_mount_to_base_link'),self.frames,compensation=self.grasp.get('calibration',{}).get('hand_eye_compensation_m',{}))
         self.eye.odom_max_age_ns=int(self.nav_ttl*1e9)
         report('collision_geometry')
-        if initialize_perception and cfg.get('compute',{}).get('collision_process',False):
+        if initialize_perception and cfg['compute'].get('collision_process',False):
             from .collision_process import CollisionProcess,CollisionSupervisor
             parameters={key:gcfg[key] for key in geometry_fields}
             parameters.update(maximum_width_m=self.grasp['robot']['rars01']['max_grasp_width_m'],
@@ -203,7 +205,7 @@ class Planning:
             raise ValueError('YOLO_MODEL_MISSING_NO_AUTODOWNLOAD')
         report('yolo_worker_load_and_warmup')
         self.yolo_worker=YoloWorker(self.grasp,cfg['paths']['grasp_root'],
-            [cfg['object_class'],*cfg.get('object_class_aliases',[])],
+            [cfg['object_class'],*cfg['object_class_aliases']],
             cfg['compute']['cpu_threads'],cfg['startup']['model_timeout_s'])
         self.startup_checks['yolo']=True
         checkpoint=Path(cfg['paths']['grasp_root'])/self.grasp['graspnet']['checkpoint']
@@ -226,7 +228,7 @@ class Planning:
         try:
             self.camera=CameraProcess(self.grasp,self.cfg['startup']['camera_probe_timeout_s'],
                 self.cfg['startup']['camera_stop_timeout_s'],
-                self.grasp['camera'].get('processing_mode','continuous'))
+                self.grasp['camera']['processing_mode'],frame_wait_timeout_s=self.cfg['startup']['camera_frame_wait_timeout_s'],ipc_poll_s=self.cfg['startup']['camera_ipc_poll_s'])
             deadline=self.camera_start_ns/1e9+self.cfg['startup']['camera_probe_timeout_s']
             count=0;last=0
             timestamp_error=''
@@ -308,11 +310,11 @@ class Planning:
         # A delayed/discarded exposure does not invalidate the next real frame.
         # Each attempt must independently satisfy the original camera/scene TTL;
         # the surrounding operation deadline still bounds the whole request.
-        attempts=self.cfg['execution'].get('camera_admission_attempts',1)
+        attempts=self.cfg['execution']['camera_admission_attempts']
         for attempt in range(attempts):
             self.collision.check_deadline()
             try:
-                count=self.cfg['execution'].get('camera_admission_candidates',1)
+                count=self.cfg['execution']['camera_admission_candidates']
                 if count==1:return self._frame_once(context)
                 frames=[]
                 for _ in range(count):
@@ -428,7 +430,7 @@ class Planning:
                 debug_frame()
                 if strict:return None
                 continue
-            candidates=[d for d in detections if d.class_name in {self.cfg['object_class'],*self.cfg.get('object_class_aliases',[])} and d.conf>=self.cfg['search']['confidence']]
+            candidates=[d for d in detections if d.class_name in {self.cfg['object_class'],*self.cfg['object_class_aliases']} and d.conf>=self.cfg['search']['confidence']]
             if not candidates:
                 record['reason']='NO_TARGET_ABOVE_CONFIDENCE'
                 debug_frame()
@@ -479,8 +481,8 @@ class Planning:
             raise ValueError('HOME_UNCONFIRMED')
         if not owner.get('gripper_command_active') or not empty_at_closed_stop(owner):
             raise ValueError('RETRY_RELEASE_EMPTY_UNCONFIRMED')
-        closed=self.grasp['robot'].get('gripper',{}).get('rars01',{}).get('closed_position_rad',0.)
-        band=self.cfg['collision'].get('gripper_closed_measurement_tolerance_rad',0.)
+        closed=self.grasp['robot']['gripper']['rars01']['closed_position_rad']
+        band=self.cfg['collision']['gripper_closed_measurement_tolerance_rad']
         start[6]=closed+closed_zero(start[6]-closed,band)
         if start[6]!=closed:raise ValueError('RETRY_RELEASE_EMPTY_UNCONFIRMED')
         opened=self.geometry.motor_angle_for_width(self.grasp['robot']['rars01']['max_grasp_width_m'])
@@ -504,18 +506,18 @@ class Planning:
             self._command_joint_bounds=np.array([[float(v.get('lower')),float(v.get('upper'))] for v in limits])
         bounds=self._command_joint_bounds
         clipped=np.clip(start[:6],bounds[:,0],bounds[:,1])
-        if np.any(np.abs(clipped-start[:6])>self.cfg['collision'].get('arm_joint_measurement_tolerance_rad',0.)+1e-9):
+        if np.any(np.abs(clipped-start[:6])>self.cfg['collision']['arm_joint_measurement_tolerance_rad']+1e-9):
             raise ValueError('ARM_MEASUREMENT_OUTSIDE_TOLERANCE')
         start[:6]=clipped
-        closed=self.grasp['robot'].get('gripper',{}).get('rars01',{}).get('closed_position_rad',0.)
-        if start[6]<closed and closed_zero(start[6]-closed,self.cfg['collision'].get('gripper_closed_measurement_tolerance_rad',0.))==0.:
+        closed=self.grasp['robot']['gripper']['rars01']['closed_position_rad']
+        if start[6]<closed and closed_zero(start[6]-closed,self.cfg['collision']['gripper_closed_measurement_tolerance_rad'])==0.:
             start[6]=closed
         velocity=np.array(self.grasp['robot']['rars01']['position_velocity_limits_rad_s'][:6],dtype=float,copy=True)
         if search:
             velocity[0]=min(velocity[0],self.cfg['search']['speed_rad_s'])
         if object_motion:
             duration=self.grasp['robot']['ready_pose']['duration']
-        minimum=float(self.grasp['robot'].get('motion',{}).get('minimum_duration_s',3.5))
+        minimum=float(self.grasp['robot']['motion']['minimum_duration_s'])
         if not np.isfinite(minimum) or minimum<=0:
             raise ValueError('INVALID_MINIMUM_MOTION_DURATION')
         duration=max(minimum,float(duration))
@@ -543,7 +545,7 @@ class Planning:
             navigation_session_id=sample['body'].navigation_session_id,tf_revision=sample['body'].tf_revision)
 
     def checked(self, points, sample, payload, kind='move', *, reference_ns=None, gripper_reference=None):
-        payload=bool(payload and self.cfg['collision'].get('payload_enabled',True))
+        payload=bool(payload and self.cfg['collision']['payload_enabled'])
         scene=self.collision_scene(sample)
         options={} if reference_ns is None else dict(reference_ns=reference_ns)
         command_points=np.asarray(points,dtype=float)
@@ -623,7 +625,7 @@ class Planning:
         if op=='home':owner=live_home_owner(sample,owner,self.cfg,time.monotonic_ns())
         payload=owner.get('gripper_command_active') is True
         planning_reference_ns=None
-        if op in ('scan_pose','refine') or (op in ('scan_step','scan_return') and self.cfg['refinement'].get('full_view_enabled',False)):
+        if op in ('scan_pose','refine') or (op in ('scan_step','scan_return') and self.cfg['refinement']['full_view_enabled']):
             # Check acquisition freshness before IK; later geometry passes use
             # this same scene/time. validate_result still admits live data.
             planning_reference_ns=time.monotonic_ns()
@@ -645,7 +647,7 @@ class Planning:
         motion=self.grasp['robot']['motion'];target=None;grip=None
         if op=='detect':
             detection=self.detect(context,self.cfg['search']['observations'],
-                required=self.cfg['search'].get('confirmation_frames',self.cfg['search']['observations']))
+                required=self.cfg['search']['confirmation_frames'])
             if detection is None:return dict(found=False)
             _,_,det,at,point=detection
             anchor=WorldObjectAnchor(np.asarray(point).tolist(),at['capture_mono_ns'],at['capture_ros_ns'],
@@ -662,7 +664,7 @@ class Planning:
         elif op in ('scan_step','scan_return'):
             if self.scan_joints is None:raise ValueError('NO_SCAN_POSE')
             target=start[:6].copy()
-            if (self.cfg['refinement'].get('full_view_enabled',False)
+            if (self.cfg['refinement']['full_view_enabled']
                     and np.max(np.abs(start[1:6]-self.scan_joints[1:6]))>self.cfg['execution']['start_tolerance_rad']):
                 target[1:6]=self.scan_joints[1:6] # Restore a repositioned camera before the next scan yaw.
             target[0]=self.angles[0] if op=='scan_return' else self.angles[request['scan_index']]
@@ -671,7 +673,7 @@ class Planning:
             if self.last_detection is None:raise ValueError('NO_STABLE_OBJECT')
             if self.scan_joints is None or payload:raise ValueError('REFINE_REQUIRES_EMPTY_SCAN_POSE')
             difference=np.abs(start[:6]-self.scan_joints)
-            full_view=self.cfg['refinement'].get('full_view_enabled',False)
+            full_view=self.cfg['refinement']['full_view_enabled']
             prior=getattr(self,'refined_scan_q',None)
             prior_ok=(full_view and prior is not None and np.max(np.abs(start[:6]-prior))<=self.cfg['execution']['start_tolerance_rad'])
             if not prior_ok and np.max(difference[1:6])>self.cfg['execution']['start_tolerance_rad']:
@@ -736,8 +738,8 @@ class Planning:
             else:
                 target[0],detail=select_scan_yaw(start[0],camera_point,
                     max(lower[0],min(self.angles)),min(upper[0],max(self.angles)),
-                    self.cfg['refinement'].get('max_yaw_rad',.5),
-                    self.cfg['refinement'].get('horizontal_tolerance_rad',.02))
+                    self.cfg['refinement']['max_yaw_rad'],
+                    self.cfg['refinement']['horizontal_tolerance_rad'])
             self.compute_metrics['refinement']=detail
             self.compute_metrics['refine_prepare_elapsed_s']=(time.monotonic_ns()-refine_started_ns)/1e9
         elif op in ('grasp_plan','observe_grasp'):
@@ -747,7 +749,7 @@ class Planning:
                 if op=='observe_grasp':return dict(observation=dict(found=False,graspnet_called=False))
                 raise ValueError('OBJECT_LOST_AFTER_REFINEMENT')
             color,depth,d,at,anchor=detection
-            if self.cfg['refinement'].get('full_view_enabled',False):
+            if self.cfg['refinement']['full_view_enabled']:
                 from .refinement import frame_bounds
                 view=frame_bounds(d.mask,d.bbox_xyxy,depth.shape,self.cfg['refinement']['frame_margin_fraction'])
                 self.compute_metrics['target_view']=view
@@ -792,18 +794,18 @@ class Planning:
                 if reference.get('model')!='open_gripper_approximation':
                     raise ValueError('RETREAT_APPROXIMATION_METADATA_MISSING')
                 from .collision import measured_gripper_width
-                width=measured_gripper_width(self.geometry,float(sample['q7'][6]),self.cfg['collision'].get('gripper_closed_measurement_tolerance_rad',0.))
+                width=measured_gripper_width(self.geometry,float(sample['q7'][6]),self.cfg['collision']['gripper_closed_measurement_tolerance_rad'])
                 if width < -1e-9 or width>self.grasp['robot']['rars01']['max_grasp_width_m']+1e-9:
                     raise ValueError('RETREAT_GRIPPER_OUTSIDE_EXISTING_RANGE')
                 # Retain the owner's existing hold command; no automatic release.
                 grip=float(start[6])
                 closed=self.grasp['robot']['gripper']['rars01']['closed_position_rad']
-                if grip<closed and closed_zero(grip-closed,self.cfg['collision'].get('gripper_closed_measurement_tolerance_rad',0.))==0.:grip=closed
+                if grip<closed and closed_zero(grip-closed,self.cfg['collision']['gripper_closed_measurement_tolerance_rad'])==0.:grip=closed
                 self.geometry.opening_width(grip) # existing motor-angle limits
                 trajectory.setdefault('collision_points',copy.deepcopy(trajectory['points']))
                 for point in trajectory['points']:point[6]=grip
                 trajectory['physical_geometry_qualified']=False
-            elif gripper_start_error(start[6],trajectory['points'][0][6],self.cfg['collision'].get('gripper_closed_measurement_tolerance_rad',0.))>self.cfg['execution']['start_tolerance_rad']+1e-9:
+            elif gripper_start_error(start[6],trajectory['points'][0][6],self.cfg['collision']['gripper_closed_measurement_tolerance_rad'])>self.cfg['execution']['start_tolerance_rad']+1e-9:
                 raise ValueError('TRAJECTORY_START_CHANGED_REPLAN_REQUIRED')
             trajectory['operation']=op
             trajectory['reused_approval']=True
@@ -831,14 +833,14 @@ class Planning:
         preparation_started_ns=time.monotonic_ns()
         points=self.samples(start,[target],self.grasp['robot']['ready_pose']['duration'],grip,search=op in ('scan_step','scan_return','refine'),scan_pose=op=='scan_pose')
         if (op=='home' and request.get('home_from_scan')
-                and (not self.cfg['refinement'].get('full_view_enabled',False)
+                and (not self.cfg['refinement']['full_view_enabled']
                      or (self.scan_joints is not None and np.max(np.abs(start[1:6]-self.scan_joints[1:6]))<=self.cfg['execution']['start_tolerance_rad']))):
             return dict(trajectory=dict(kind='home',operation='home',points=points.tolist(),
                 collision_checked=False,collision_policy='scan_to_home_unchecked',
                 home_owner=home_owner_snapshot(owner),
-                payload_checked=bool(payload and self.cfg['collision'].get('payload_enabled',True)),
+                payload_checked=bool(payload and self.cfg['collision']['payload_enabled']),
                 collision_context=self.collision_scene(sample),scene_snapshot=copy.deepcopy(sample['scene_snapshot'])))
-        if (op in ('refine','scan_step','scan_return') and self.cfg['refinement'].get('full_view_enabled',False)
+        if (op in ('refine','scan_step','scan_return') and self.cfg['refinement']['full_view_enabled']
                 and np.max(np.abs(points[:,1:6]-points[0,1:6]))>1e-6):
             # New vertical motion/restoration is outside the yaw-only preset.
             try:
@@ -855,7 +857,7 @@ class Planning:
                 trajectory_build_elapsed_s=(time.monotonic_ns()-preparation_started_ns)/1e9)
             trajectory=dict(kind='move',points=points.tolist(),collision_checked=False,
                 collision_policy='preset_search_unchecked',operation=op,
-                payload_checked=bool(payload and self.cfg['collision'].get('payload_enabled',True)),
+                payload_checked=bool(payload and self.cfg['collision']['payload_enabled']),
                 collision_context=self.collision_scene(sample),scene_snapshot=copy.deepcopy(sample['scene_snapshot']))
             if op in ('scan_step','scan_return','refine'):trajectory['preset_operation']=op
             return dict(trajectory=trajectory)
@@ -867,8 +869,8 @@ class Planning:
     def grasp_generations(self,request,context,detection,op,trace,progress):
         from .grasp_generations import run_generations,GenerationBudgetExceeded
         from .scene import distance
-        opts=self.cfg.get('compute',{})
-        count=opts.get('grasp_generation_count',1) if op=='grasp_plan' else 1
+        opts=self.cfg['compute']
+        count=opts['grasp_generation_count'] if op=='grasp_plan' else 1
         budget=opts.get('grasp_generation_budget_s')
         baseline=copy.deepcopy(context(None,None));tested=[];tested_geometry=[]
         records=self.compute_metrics['grasp_generations']=[]
@@ -914,20 +916,20 @@ class Planning:
         motion=self.grasp['robot']['motion']
         opts=self.grasp['graspnet'];robot=self.grasp['robot']['rars01']
         with planning_stage(self.compute_metrics,'graspnet',trace,request,progress=progress):
-            result=self.worker.infer(color,depth,self.camera.K,target_mask=d.mask,mask_source=getattr(d,'mask_source','unknown'),target_roi=opts.get('target_roi'),num_point=opts['num_point'],min_depth=opts['min_depth'],max_depth=opts['max_depth'],collision_thresh=opts['collision_thresh'],voxel_size=.01,bbox_xyxy=d.bbox_xyxy,target_margin_px=opts['target_margin_px'],target_expand_ratio=opts['target_expand_ratio'],max_grasp_width_m=robot['max_grasp_width_m'],max_grasp_depth_m=robot['max_grasp_depth_m'],minimum_grasp_depth_m=opts.get('minimum_grasp_depth_m',0.),cloud_collision=opts.get('cloud_collision'),timeout_s=min(opts['worker_timeout_s'],remaining()),include_diagnostics=(self.cfg['compute'].get('grasp_full_diagnostics',True) or self.cfg['compute'].get('grasp_debug_enabled',False)))
+            result=self.worker.infer(color,depth,self.camera.K,target_mask=d.mask,mask_source=getattr(d,'mask_source','unknown'),target_roi=opts.get('target_roi'),num_point=opts['num_point'],min_depth=opts['min_depth'],max_depth=opts['max_depth'],collision_thresh=opts['collision_thresh'],voxel_size=self.cfg['compute']['grasp_worker_voxel_size_m'],bbox_xyxy=d.bbox_xyxy,target_margin_px=opts['target_margin_px'],target_expand_ratio=opts['target_expand_ratio'],max_grasp_width_m=robot['max_grasp_width_m'],max_grasp_depth_m=robot['max_grasp_depth_m'],minimum_grasp_depth_m=opts.get('minimum_grasp_depth_m',0.),cloud_collision=opts.get('cloud_collision'),timeout_s=min(opts['worker_timeout_s'],remaining()),include_diagnostics=(self.cfg['compute']['grasp_full_diagnostics'] or self.cfg['compute']['grasp_debug_enabled']))
         self.compute_metrics['grasp_filter_counts']=dict(result.get('filter_counts',{}))
         self.compute_metrics['graspnet_target_roi']=result.get('filter_parameters',{}).get('target_roi',{})
         from .target_binding import filter_target_binding
         result['depth_grasps']=np.asarray(result['grasps']).copy()
         with planning_stage(self.compute_metrics,'target_binding',trace,request,progress=progress):
             result['grasps'],binding=filter_target_binding(result['grasps'],depth,self.camera.K,d.mask,
-                self.cfg.get('target_binding',{}),mask_source=getattr(d,'mask_source','unknown'),
+                self.cfg['target_binding'],mask_source=getattr(d,'mask_source','unknown'),
                 min_depth=opts['min_depth'],max_depth=opts['max_depth'],cancel_check=self.collision.check_deadline)
         binding.update(target_class=d.class_name,target_confidence=float(d.conf))
         result['target_mask']=np.asarray(d.mask,dtype=bool)
         result['target_binding']=binding
         result.setdefault('filter_counts',{})['after_target_binding']=len(result['grasps'])
-        result.setdefault('filter_parameters',{})['target_binding']=self.cfg.get('target_binding',{})
+        result.setdefault('filter_parameters',{})['target_binding']=self.cfg['target_binding']
         self.compute_metrics['target_binding']=binding
         debug=getattr(self,'grasp_debug',None)
         if debug is not None:
@@ -1073,9 +1075,9 @@ class Planning:
         selection_status='INTERRUPTED_OR_ERROR'
         try:
             with planning_stage(self.compute_metrics,'selection_including_collision',trace,request,progress=progress):
-                candidate=_select_executable_grasp(self.ik,GeometryOnly(),GraspGroup(result['grasps']),cam_to_arm,g['pregrasp_offset_m'],g.get('retreat_offset_m',g['pregrasp_offset_m']),g['insertion_depth_m'],robot['max_grasp_depth_m'],g['min_base_z_m'],g['min_jaw_z_m'],'rars01',True,False,np.array([g['position_compensation_base_m'][axis] for axis in 'xyz']),g['ik_candidate_limit'],g['cartesian_ik'],g['candidate_selection'],max_grasp_width_m=robot['max_grasp_width_m'],target_shape_camera=shape,target_center_base=center,ranking_robot=self.grasp['robot'],retreat_speed_scale=1.,path_validator=validate,rejection_diagnostics=rejections,local_height_filters_enabled=self.cfg.get('local_height_filters_enabled',True),cancel_check=self.collision.check_deadline,selection_metrics=self.compute_metrics['candidate_validation'],candidate_diagnostics=audit,verbose=not self.cfg['execution'].get('short_journal_enabled',False))
+                candidate=_select_executable_grasp(self.ik,GeometryOnly(),GraspGroup(result['grasps']),cam_to_arm,g['pregrasp_offset_m'],g.get('retreat_offset_m',g['pregrasp_offset_m']),g['insertion_depth_m'],robot['max_grasp_depth_m'],g['min_base_z_m'],g['min_jaw_z_m'],'rars01',True,False,np.array([g['position_compensation_base_m'][axis] for axis in 'xyz']),g['ik_candidate_limit'],g['cartesian_ik'],g['candidate_selection'],max_grasp_width_m=robot['max_grasp_width_m'],target_shape_camera=shape,target_center_base=center,ranking_robot=self.grasp['robot'],retreat_speed_scale=1.,path_validator=validate,rejection_diagnostics=rejections,local_height_filters_enabled=self.cfg['local_height_filters_enabled'],cancel_check=self.collision.check_deadline,selection_metrics=self.compute_metrics['candidate_validation'],candidate_diagnostics=audit,verbose=not self.cfg['execution']['short_journal_enabled'])
             # Exhaust the normal cost-ordered candidates before any tree search.
-            rrt_cfg=self.cfg['compute'].get('rrt_connect',{})
+            rrt_cfg=self.cfg['compute']['rrt_connect']
             if candidate is None and rrt_cfg.get('enabled',False) and blocked_paths:
                 from .rrt_connect import fallback_complete
                 with planning_stage(self.compute_metrics,'rrt_connect_fallback',trace,request,progress=progress):

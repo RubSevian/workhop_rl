@@ -25,7 +25,7 @@ class Source:
 
 class RawPumpTests(unittest.TestCase):
     def test_continuous_acquisition_decodes_only_requested_fresh_samples(self):
-        source=Source();pump=CameraPump(source,processing_mode='latest_raw')
+        source=Source();pump=CameraPump(source,2.,'latest_raw',1.)
         try:
             time.sleep(.025);self.assertGreater(source.raw,3);self.assertEqual(source.decoded,[])
             self.assertFalse(pump.fresh(.6)) # Stream alone is not a successful image probe.
@@ -37,13 +37,13 @@ class RawPumpTests(unittest.TestCase):
         finally:pump.close()
         self.assertTrue(source.closed);self.assertFalse(pump.thread.is_alive());self.assertIsNone(pump.latest)
     def test_original_stale_stamp_is_not_renewed_by_continuous_receipt(self):
-        source=Source();source.stamp=time.time_ns()-2_000_000_000;pump=CameraPump(source,processing_mode='latest_raw')
+        source=Source();source.stamp=time.time_ns()-2_000_000_000;pump=CameraPump(source,2.,'latest_raw',1.)
         try:
             pump.get_frame();self.assertEqual(pump.last_frame_timing['color_system_ns'],source.stamp)
             self.assertFalse(pump.fresh(.6))
         finally:pump.close()
     def test_raw_dropout_invalidates_health_and_wakes_consumer(self):
-        source=Source();pump=CameraPump(source,processing_mode='latest_raw')
+        source=Source();pump=CameraPump(source,2.,'latest_raw',1.)
         try:
             pump.get_frame();source.fail=True
             deadline=time.monotonic()+1
@@ -52,9 +52,9 @@ class RawPumpTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'RGBD_ACQUISITION_FAILED'):pump.get_frame()
         finally:pump.close()
     def test_close_interrupts_waiting_consumer(self):
-        source=Source();pump=CameraPump(source,processing_mode='latest_raw');pump.close()
+        source=Source();pump=CameraPump(source,2.,'latest_raw',1.);pump.close()
         with self.assertRaisesRegex(ValueError,'RGBD_CLOSED'):pump.get_frame()
     def test_unsupported_camera_is_not_silently_switched(self):
-        with self.assertRaisesRegex(ValueError,'RAW_INTERFACE'):CameraPump(object(),processing_mode='latest_raw')
+        with self.assertRaisesRegex(ValueError,'RAW_INTERFACE'):CameraPump(object(),2.,'latest_raw',1.)
 
 if __name__=='__main__':unittest.main()

@@ -83,27 +83,21 @@ class R3Node final:public rclcpp::Node {
   services_.push_back(create_service<std_srvs::srv::Trigger>("/go2/diagnostics/stop_motion_log",[this](std_srvs::srv::Trigger::Request::SharedPtr,std_srvs::srv::Trigger::Response::SharedPtr response){
    if(motion_trace_)motion_trace_->Stop();response->success=true;response->message="motion logging stopped; queued rows drain asynchronously";
   }));
-  const auto profile_name=declare_parameter<std::string>("operation_profile",compute_probe?"read_only":"",immutable);
-  std::optional<OperationProfile> explicit_profile;
-  if(!profile_name.empty())explicit_profile=ParseOperationProfile(profile_name);
-  read_only_=declare_parameter<bool>("read_only",explicit_profile?!ResolveOperationCapabilities(*explicit_profile).physical_leg_output:true,immutable);
+  const auto& overrides=get_node_parameters_interface()->get_parameter_overrides();
+  for(const char* obsolete:{"control_mode","motion_commands_enabled","remote_test_mode","remote_rl_mode"})
+   if(overrides.count(obsolete))throw std::runtime_error(std::string("Obsolete parameter ")+obsolete+"; select operation_profile=remote_rl or full_navigation_mission");
+  const auto profile_name=declare_parameter<std::string>("operation_profile","",immutable);
+  const auto operation=profile_name.empty()?OperationProfile::READ_ONLY:ParseOperationProfile(profile_name);
+  const auto capabilities=ResolveOperationCapabilities(operation);
+  read_only_=declare_parameter<bool>("read_only",!capabilities.physical_leg_output,immutable);
+  if(read_only_!=!capabilities.physical_leg_output)throw std::runtime_error("read_only conflicts with selected operation_profile");
+  if(compute_probe&&!read_only_)throw std::runtime_error("Diagnostic executable cannot enable physical output");
   memory_lock_.Require(declare_parameter<bool>("memory_lock_required",!read_only_,immutable));
   if(!read_only_&&!memory_lock_.required())throw std::runtime_error("Physical leg output requires memory_lock_required=true");
   automatic_sequence_=declare_parameter<bool>("remote_auto_sequence",r["runtime"]["remote_auto_sequence"].as<bool>(),immutable);
-  const bool legacy_remote=declare_parameter<bool>("remote_test_mode",false,immutable);
-  control_mode_=declare_parameter<std::string>("control_mode","",immutable);
-  if(control_mode_.empty())control_mode_=explicit_profile&&ResolveOperationCapabilities(*explicit_profile).command_source==CommandSource::NAVIGATION?"autonomy":"remote_test";
-  if(control_mode_!="remote_test"&&control_mode_!="autonomy")throw std::runtime_error("control_mode must be remote_test or autonomy");
-  motion_commands_enabled_=declare_parameter<bool>("motion_commands_enabled",explicit_profile?ResolveOperationCapabilities(*explicit_profile).allow_nonzero_velocity:legacy_remote,immutable);
-  const auto operation=explicit_profile.value_or(LegacyOperationProfile(read_only_,control_mode_,motion_commands_enabled_));
-  const auto capabilities=ResolveOperationCapabilities(operation);
-  if(explicit_profile) {
-   if(read_only_!=!capabilities.physical_leg_output||motion_commands_enabled_!=capabilities.allow_nonzero_velocity||
-      (capabilities.command_source==CommandSource::NAVIGATION&&control_mode_!="autonomy")||
-      (capabilities.command_source==CommandSource::REMOTE&&control_mode_!="remote_test")||
-      (legacy_remote&&capabilities.command_source!=CommandSource::REMOTE))throw std::runtime_error("Legacy flags conflict with immutable operation_profile");
-  }
-  remote_test_mode_=control_mode_=="remote_test"&&motion_commands_enabled_;
+  control_mode_=capabilities.command_source==CommandSource::NAVIGATION?"full_navigation_mission":"remote_rl";
+  motion_commands_enabled_=capabilities.allow_nonzero_velocity;
+  remote_rl_mode_=capabilities.command_source==CommandSource::REMOTE&&motion_commands_enabled_;
   network_interface_=declare_parameter<std::string>("network_interface","",immutable);
   receiver_trace_path_=declare_parameter<std::string>("receiver_diagnostics_path","",immutable);
   io_trace_path_=declare_parameter<std::string>("io_diagnostics_path","",immutable);
@@ -113,7 +107,7 @@ class R3Node final:public rclcpp::Node {
    if(!receiver_trace_path_.empty())receiver_trace_.reserve(300001);
    if(!io_trace_path_.empty())io_trace_.reserve(300001);
   }
-  worker_self_test_frames_=declare_parameter<int>("policy_worker_self_test_frames",0,immutable);
+  worker_self_test_frames_=declare_parameter<int>("policy_worker_self_test_frames",r["diagnostics"]["policy_worker_self_test_frames"].as<int>(),immutable);
   if(worker_self_test_frames_<0||worker_self_test_frames_>1000)throw std::runtime_error("worker self test frames must be 0..1000");
   if(worker_self_test_frames_) {
    RequireIsolatedReplay();
@@ -130,8 +124,8 @@ class R3Node final:public rclcpp::Node {
     throw std::runtime_error("Compute probe requires loopback domain228, read_only profile and empty SDK interface");
    probe_shared_executor_=declare_parameter<bool>("probe_shared_executor",false,immutable);
    if(probe_shared_executor_&&policy_rt_)throw std::runtime_error("RT requires dedicated policy executor");
-   const double seconds=declare_parameter<double>("probe_duration_s",60.,immutable);
-   if(!std::isfinite(seconds)||seconds<=0||seconds>600)throw std::runtime_error("Probe duration must be 0..600 seconds");
+   const double seconds=declare_parameter<double>("probe_duration_s",r["diagnostics"]["probe_duration_s"].as<double>(),immutable);
+   if(!std::isfinite(seconds)||seconds<=0||seconds>r["diagnostics"]["probe_max_duration_s"].as<double>())throw std::runtime_error("Probe duration must be 0..600 seconds");
    probe_stop_=create_wall_timer(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(seconds)),[]{rclcpp::shutdown();});
   }
   sdk_helper_=(std::filesystem::read_symlink("/proc/self/exe").parent_path()/"go2_mode_switch").string();
@@ -145,7 +139,9 @@ class R3Node final:public rclcpp::Node {
    InitializePolicyThread();
    torch::InferenceMode inference;
    auto& a=core_.agent();a.obs.dof_pos=a.params.default_dof_pos.clone();a.ResetPolicyState();
-   for(int i=0;i<20;++i){const auto q=a.Act();
+   const int warmup=r["diagnostics"]["policy_warmup_frames"].as<int>();
+   if(warmup<1)throw std::runtime_error("Invalid configured policy warmup");
+   for(int i=0;i<warmup;++i){const auto q=a.Act();
     if(q.numel()!=12||!torch::isfinite(q).all().item<bool>())throw std::runtime_error("Policy warm-up returned invalid targets");
    }
    a.ResetPolicyState();
@@ -159,6 +155,8 @@ class R3Node final:public rclcpp::Node {
   home_tolerance_=d["rars01"]["auto_home"]["home_tolerance_rad"].as<double>();
   if(!std::isfinite(home_tolerance_)||home_tolerance_<=0)throw std::runtime_error("Invalid HOME tolerance");
   auto profile=LoadR3Profile(y);
+  const auto limits=capabilities.command_source==CommandSource::NAVIGATION?profile.NavigationBounds():profile.RemoteBounds();
+  RCLCPP_INFO(get_logger(),"Motion profile %s: command limits vx=%.3f vy=%.3f wz=%.3f",OperationProfileName(operation),limits[0],limits[1],limits[2]);
   policy_period_ns_=int64_t(profile.policy_period_ms)*1000000;
   const auto execution=r["runtime"]["policy_execution"].as<std::string>("monotonic_thread");
   if(execution!="monotonic_thread"&&execution!="ros_executor")throw std::runtime_error("Invalid policy_execution");
@@ -226,7 +224,7 @@ class R3Node final:public rclcpp::Node {
       return;
      }
      mission_readiness_stamp_=stamp;mission_session_=m->session_id;mission_perception_ready_=m->perception_ready;
-     if(control_mode_=="autonomy"&&motion_commands_enabled_&&supervisor_->system_state()!=SystemState::CONTROLLED_STOP&&!supervisor_->fault_latched())
+     if(control_mode_=="full_navigation_mission"&&motion_commands_enabled_&&supervisor_->system_state()!=SystemState::CONTROLLED_STOP&&!supervisor_->fault_latched())
       navigation_gate_->Accept(m->session_id,m->command,m->command_age_s,stamp,SafetyClock::now());
     }catch(...){navigation_gate_->Invalidate();mission_readiness_stamp_={};mission_perception_ready_=false;}
    },state_options);
@@ -248,7 +246,7 @@ class R3Node final:public rclcpp::Node {
     // a standard output for diagnostics; unbound publishers cannot drive R3.
     const auto c=y["command"];
     if(!c.IsSequence()||c.size()!=3)throw std::runtime_error("invalid navigation command shape");
-    if(control_mode_=="autonomy"&&motion_commands_enabled_&&supervisor_->system_state()!=SystemState::CONTROLLED_STOP&&!supervisor_->fault_latched())
+    if(control_mode_=="full_navigation_mission"&&motion_commands_enabled_&&supervisor_->system_state()!=SystemState::CONTROLLED_STOP&&!supervisor_->fault_latched())
      navigation_gate_->Accept(session,{c[0].as<double>(),c[1].as<double>(),c[2].as<double>()},y["command_age_s"].as<double>(),stamp,SafetyClock::now());
    }catch(...){navigation_gate_->Invalidate();mission_readiness_stamp_={};mission_perception_ready_=false;}
   },state_options);
@@ -293,9 +291,7 @@ class R3Node final:public rclcpp::Node {
   Trigger("controlled_abort",[this](auto now){return supervisor_->Dispatch(SystemEvent::REQUEST_X,now);});
   Trigger("emergency_damp",[this](auto now){return supervisor_->Dispatch(SystemEvent::REQUEST_B,now);});
   Trigger("request_return_to_stock",[this](auto now){return supervisor_->Dispatch(SystemEvent::RETURN_TO_STOCK,now);});
-  manual_=create_service<std_srvs::srv::Trigger>("/go2/commissioning/manual_step",[](std_srvs::srv::Trigger::Request::SharedPtr, std_srvs::srv::Trigger::Response::SharedPtr res){
-   res->success=false;res->message="use selected remote_test/autonomy command source";
-  });
+
   io_group_=create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive,false);
   const int io_ms=r["lowcmd_period_ms"].as<int>();if(io_ms!=2)throw std::runtime_error("Current transport profile expects SDK example 2ms period");
   io_timer_=create_wall_timer(std::chrono::milliseconds(io_ms),[this](const rclcpp::TimerInfo& info){
@@ -311,12 +307,12 @@ class R3Node final:public rclcpp::Node {
     last_io_tick_=now;
    }
    // NAV dropout/cancel changes velocity only, never switches leg mode.
-   if(!read_only_&&control_mode_=="autonomy"&&supervisor_->system_state()==SystemState::ACTIVE&&supervisor_->NeedsPolicy()) {
+   if(!read_only_&&control_mode_=="full_navigation_mission"&&supervisor_->system_state()==SystemState::ACTIVE&&supervisor_->NeedsPolicy()) {
     supervisor_->NavigationCommand(inputs_.navigation_ready?navigation_gate_->Get(now):std::array<double,3>{},now);
     last_deadman_=now;
    }
    if(supervisor_->state()==R3State::RL_ACTIVE&&Age(now,last_deadman_)>supervisor_->profile().command_timeout_s)
-    supervisor_->ManualCommand({},.1,now);
+    supervisor_->CommandTimeout(now);
    auto packet=supervisor_->Tick(now);
    if(output_&&packet&&!supervisor_->AllowsPacket(*packet,now))supervisor_->Fault("crc_or_packet_validation",now);
    else if(output_&&packet) {
@@ -379,7 +375,7 @@ class R3Node final:public rclcpp::Node {
      inputs_.own_output_healthy=output_&&lease_&&lease_->acquired()&&count_publishers("/lowcmd")==1;
      supervisor_->Observe(inputs_,now);
     }
-    const auto reply=(supervisor_->operation_profile()==OperationProfile::ARM_TEST||(!read_only_&&automatic_sequence_))?supervisor_->Dispatch(SystemEvent::REQUEST_A,now):supervisor_->Takeover(now);
+    const auto reply=((!read_only_&&automatic_sequence_))?supervisor_->Dispatch(SystemEvent::REQUEST_A,now):supervisor_->Takeover(now);
     sequence_message_=reply.message;break;
    }
    case R3RemoteEvent::CONTROLLED_ABORT:supervisor_->Dispatch(SystemEvent::REQUEST_X,now);break;
@@ -632,7 +628,7 @@ class R3Node final:public rclcpp::Node {
   sample.arm_age_s=Age(now,inputs_.arm_stamp);sample.target_age_s=Age(now,inputs_.target_stamp);
   sample.result_age_s=supervisor_->PolicyAgeSeconds(now);
   const auto& remote=lowstate_control_->status();sample.sticks={remote.ly,-remote.rx,-remote.lx};
-  sample.requested=control_mode_=="autonomy"?navigation_gate_->Get(now):remote_test_requested_;sample.command=supervisor_->command();
+  sample.requested=control_mode_=="full_navigation_mission"?navigation_gate_->Get(now):remote_rl_requested_;sample.command=supervisor_->command();
   const auto& low=lowstate_.snapshot();sample.q=low.motor_q;sample.dq=low.motor_dq;sample.quat=low.quaternion_xyzw;
   for(int i=0;i<3;++i)sample.gyro[i]=low.gyro[i];
   for(int i=0;i<12;++i){sample.target[i]=packet.motor_cmd[i].q;sample.kp[i]=packet.motor_cmd[i].kp;sample.kd[i]=packet.motor_cmd[i].kd;}
@@ -708,14 +704,14 @@ class R3Node final:public rclcpp::Node {
     last_policy_start_=now;
    }
    Refresh(now);
-   remote_test_requested_=RemoteStickCommand(lowstate_control_->status(),supervisor_->profile());
+   remote_rl_requested_=RemoteStickCommand(lowstate_control_->status(),supervisor_->profile());
    if(!read_only_&&supervisor_->system_state()==SystemState::ACTIVE&&supervisor_->NeedsPolicy()) {
     std::array<double,3> selected{};
     if(motion_commands_enabled_) {
-     if(control_mode_=="remote_test")selected=remote_test_requested_;
+     if(control_mode_=="remote_rl")selected=remote_rl_requested_;
      else if(NavigationFresh(now))selected=navigation_gate_->Get(now);
     }
-    const auto result=control_mode_=="autonomy"?supervisor_->NavigationCommand(selected,now):supervisor_->RemoteTestCommand(selected,now);
+    const auto result=control_mode_=="full_navigation_mission"?supervisor_->NavigationCommand(selected,now):supervisor_->RemoteTestCommand(selected,now);
     if(result.success)last_deadman_=now;
    }
    reset=supervisor_->ConsumePolicyReset();ticket=supervisor_->BeginPolicy(now);infer=ticket.has_value();low=lowstate_.snapshot();
@@ -736,7 +732,7 @@ class R3Node final:public rclcpp::Node {
     trace_remote_stamp=inputs_.remote_stamp;
     trace->interval_s=last_trace_policy_==SafetyTime{}?0:Age(now,last_trace_policy_);last_trace_policy_=now;
     const auto& remote=lowstate_control_->status();trace->sticks={remote.ly,-remote.rx,-remote.lx};
-    trace->requested=control_mode_=="autonomy"?navigation_gate_->Get(now):remote_test_requested_;trace->command=cmd;trace->q=low.motor_q;trace->dq=low.motor_dq;trace->quat=low.quaternion_xyzw;
+    trace->requested=control_mode_=="full_navigation_mission"?navigation_gate_->Get(now):remote_rl_requested_;trace->command=cmd;trace->q=low.motor_q;trace->dq=low.motor_dq;trace->quat=low.quaternion_xyzw;
     for(int i=0;i<3;++i)trace->gyro[i]=low.gyro[i];
     trace->callback_lock_hold_ms=Age(SafetyClock::now(),now)*1000.;
    }
@@ -878,10 +874,10 @@ class R3Node final:public rclcpp::Node {
   snapshot.Add("navigation_command_fresh", NavigationFresh(now));
   snapshot.Add("navigation_requested_command", std::array<double,3>{navigation_gate_->Get(now)[0],navigation_gate_->Get(now)[1],navigation_gate_->Get(now)[2]});
   snapshot.Add("stand_completion", "time");
-  snapshot.Add("remote_test_mode", remote_test_mode_);
+  snapshot.Add("remote_rl_mode", remote_rl_mode_);
   snapshot.Add("remote_command_limits", remote_bounds);
   snapshot.Add("navigation_command_limits", supervisor_->profile().NavigationBounds());
-  snapshot.Add("remote_test_requested_command", remote_test_requested_);
+  snapshot.Add("remote_rl_requested_command", remote_rl_requested_);
   snapshot.Add("motion_command", supervisor_->command());
   snapshot.Add("arm_target_age_s", Age(now,inputs_.target_stamp));
   snapshot.Add("arm_ready", (inputs_.arm_home_ready&&inputs_.ready.arm_feedback_ready&&inputs_.ready.arm_target_ready&&Age(now,inputs_.arm_stamp)<=supervisor_->profile().arm_timeout_s&&Age(now,inputs_.target_stamp)<=supervisor_->profile().arm_timeout_s));
@@ -1030,8 +1026,8 @@ class R3Node final:public rclcpp::Node {
  bool sdk_release_pending_=false,automatic_sequence_=true;std::string network_interface_,sdk_helper_,sdk_detail_,sequence_message_;
  std::unique_ptr<LowCmdDiscoveryWait> lowcmd_wait_;
  std::string controller_session_id_=std::to_string(std::chrono::duration_cast<std::chrono::nanoseconds>(SafetyClock::now().time_since_epoch()).count());
- bool read_only_=true,remote_test_mode_=false,motion_commands_enabled_=false;std::string control_mode_;std::string output_lock_,arm_error_;
- std::array<double,3> remote_test_requested_{};
+ bool read_only_=true,remote_rl_mode_=false,motion_commands_enabled_=false;std::string control_mode_;std::string output_lock_,arm_error_;
+ std::array<double,3> remote_rl_requested_{};
  std::unique_ptr<MotionTrace> motion_trace_;
  SafetyTime last_trace_io_{},last_trace_row_{},last_trace_policy_{};
  double trace_io_min_=std::numeric_limits<double>::infinity(),trace_io_max_=0;
@@ -1065,7 +1061,6 @@ class R3Node final:public rclcpp::Node {
  bool mission_perception_ready_=false;SafetyTime mission_readiness_stamp_{};std::string mission_session_;
 
  rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr enable_;
- rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr manual_;
  std::vector<rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr> services_;
  rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr arm_home_client_,arm_emergency_client_,arm_planned_disable_client_,nav_cancel_client_,manipulation_cancel_client_;
  bool planned_disable_pending_=false,planned_disable_inflight_=false;

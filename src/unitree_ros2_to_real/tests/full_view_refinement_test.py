@@ -158,6 +158,9 @@ class Admission(unittest.TestCase):
         p,s=self.planner();s['q7'][1]+=.2;s['q']=s['q7'][:6]
         calls=[]
         p.checked=lambda points,*a,**k:(calls.append(points) or dict(points=points.tolist(),collision_checked=True))
+        import time
+        stamp=time.monotonic_ns()
+        s['home_owner']=dict(observed_ns=stamp,frame_received_ns=stamp,owner_session_id='arm',feedback_ready=True,target_valid=True,q=list(s['q7']),gripper_command_active=False)
         request=dict(operation='home',owner={},owner_session_id='arm',navigation_session_id='nav',home_from_scan=True,grasp_plan=dict(scan_q=s['q']))
         t=p.execute(request,lambda *a:copy.deepcopy(s))['trajectory']
         self.assertTrue(t['collision_checked']);self.assertEqual(len(calls),1)

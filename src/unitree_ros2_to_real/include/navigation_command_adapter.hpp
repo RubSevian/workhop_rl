@@ -20,7 +20,9 @@ public:
     double age_sec = 0.0;
   };
 
-  explicit NavigationCommandAdapter(double timeout_sec = 0.5);
+  NavigationCommandAdapter() = default;
+  NavigationCommandAdapter(double timeout_sec, const std::array<float,3>& limits);
+  void SetLimits(const std::array<float,3>& limits);
 
   void SetTimeout(double timeout_sec);
   void SetNavigationActive(bool active);
@@ -38,5 +40,7 @@ private:
   bool navigation_active_ = false;
   bool has_valid_command_ = false;
   TimePoint last_valid_receive_time_{};
-  double timeout_sec_ = 0.5;
+  double timeout_sec_ = 0.;
+  std::array<float,3> limits_{};
+  bool timeout_configured_=false, limits_configured_=false;
 };

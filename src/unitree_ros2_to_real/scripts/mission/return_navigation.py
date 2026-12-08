@@ -47,7 +47,7 @@ class ReturnNavigation:
             return 'RETURN_INPUT_STALE'
         r3, nav, owner, scene = (m.inputs[name] for name in ('r3', 'nav', 'owner', 'scene'))
         if (r3.get('state') != 'ACTIVE' or r3.get('fault_latched')
-                or r3.get('operation_profile') != 'full_mission'
+                or r3.get('operation_profile') != 'full_navigation_mission'
                 or r3.get('phase') not in ('RL_ZERO', 'RL_ACTIVE')):
             return 'RETURN_R3_AUTHORITY_REVOKED'
         if (not owner.get('arm_home_ready') or not owner.get('feedback_ready')

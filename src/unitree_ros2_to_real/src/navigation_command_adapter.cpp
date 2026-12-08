@@ -2,14 +2,22 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
-NavigationCommandAdapter::NavigationCommandAdapter(double timeout_sec) {
-  SetTimeout(timeout_sec);
+NavigationCommandAdapter::NavigationCommandAdapter(double timeout_sec, const std::array<float,3>& limits) {
+  SetTimeout(timeout_sec);SetLimits(limits);
 }
 
 void NavigationCommandAdapter::SetTimeout(double timeout_sec) {
   std::lock_guard<std::mutex> lock(mutex_);
-  timeout_sec_ = (std::isfinite(timeout_sec) && timeout_sec > 0.0) ? timeout_sec : 0.5;
+  if(!std::isfinite(timeout_sec)||timeout_sec<=0)throw std::invalid_argument("Invalid configured command timeout");
+  timeout_sec_=timeout_sec;timeout_configured_=true;
+}
+
+void NavigationCommandAdapter::SetLimits(const std::array<float,3>& limits) {
+ for(float v:limits)if(!std::isfinite(v)||v<=0)throw std::invalid_argument("Invalid configured navigation limits");
+ std::lock_guard<std::mutex> lock(mutex_);limits_=limits;limits_configured_=true;
+ has_valid_command_=false;raw_command_={};
 }
 
 void NavigationCommandAdapter::SetNavigationActive(bool active) {
@@ -21,7 +29,8 @@ bool NavigationCommandAdapter::Accept(float vx, float vy, float wz, TimePoint re
   if (!std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(wz)) return false;
 
   std::lock_guard<std::mutex> lock(mutex_);
-  raw_command_ = {{Clamp(vx, -1.0F, 1.0F), Clamp(vy, -0.5F, 0.5F), Clamp(wz, -0.5F, 0.5F)}};
+  if(!timeout_configured_||!limits_configured_)return false;
+  raw_command_ = {{Clamp(vx, -limits_[0], limits_[0]), Clamp(vy, -limits_[1], limits_[1]), Clamp(wz, -limits_[2], limits_[2])}};
   last_valid_receive_time_ = receive_time;
   has_valid_command_ = true;
   return true;

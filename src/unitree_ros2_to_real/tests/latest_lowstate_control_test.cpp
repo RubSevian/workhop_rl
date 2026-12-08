@@ -10,7 +10,7 @@ unitree_go::msg::LowState frame(float q=1,uint16_t mask=0) {
  msg.wireless_remote[2]=mask&255;msg.wireless_remote[3]=mask>>8;
  float stick=.3F;std::memcpy(msg.wireless_remote.data()+4,&stick,4);return msg;
 }
-R3Profile profile(){R3Profile p;p.kp.fill(40);p.kd.fill(1);p.rl_kp.fill(25);p.rl_kd.fill(1);
+R3Profile profile(){R3Profile p;p.remote_deadband=.01;p.remote_stick_bounds=std::array<double,3>{.2,.1,.1};p.navigation_bounds=std::array<double,3>{.2,.1,.1};p.kp.fill(40);p.kd.fill(1);p.rl_kp.fill(25);p.rl_kd.fill(1);
  p.stand.fill(.2F);p.gate0_verified=p.mapping_verified=p.emergency_validated=p.remote_chords_verified=p.robot_supported=p.policy_timing_reviewed=true;
  std::array<float,12> damping;damping.fill(1.5F);p.emergency_kd=damping;p.emergency_evidence="OFFLINE_MOCK_ONLY";return p;}
 R3Inputs ready(){R3Inputs in;in.ready={true,true,true,true,true,true,true,true,false,true};

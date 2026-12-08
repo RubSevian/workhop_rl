@@ -1,6 +1,6 @@
 #include "system_fsm_fixture.hpp"
 #include <iostream>
-int main(){auto p=system_fixture();for(auto op:{OperationProfile::RL_ZERO_TEST,OperationProfile::REMOTE_TEST,OperationProfile::FULL_MISSION}){
+int main(){auto p=system_fixture();for(auto op:{OperationProfile::REMOTE_RL,OperationProfile::FULL_NAVIGATION_MISSION}){
  R3Supervisor f(p,op);auto i=system_facts(0);i.navigation_ready=i.perception_ready=i.arm_emergency_validated=true;
  f.Observe(i,time_at(0));assert(f.Takeover(time_at(0)).success);f.Observe(i,time_at(0));assert(f.EnableOutput(true,time_at(0)).success);
  f.Tick(time_at(0));assert(f.RequestStand(time_at(0)).success);i=system_facts(6);i.navigation_ready=i.perception_ready=i.arm_emergency_validated=true;f.Observe(i,time_at(6));f.Tick(time_at(6));

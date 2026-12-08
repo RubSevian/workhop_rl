@@ -57,7 +57,7 @@ class Tests(unittest.TestCase):
         c.process=NS(is_alive=lambda:False);self.assertEqual(c.diagnostics(.6)['reason'],'CAMERA_PROCESS_EXITED')
 
     def camera(self,cfg,timeout=10.):
-        return CameraProcess(cfg,timeout,.3,'continuous','camera_process_test:make_fake')
+        return CameraProcess(cfg,timeout,.3,'continuous','camera_process_test:make_fake',frame_wait_timeout_s=1.,ipc_poll_s=.02)
     def test_blocking_open_does_not_block_parent_heartbeat(self):
         ticks=[];stop=threading.Event()
         def heartbeat():
@@ -94,7 +94,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(camera.process.is_alive());self.assertFalse(camera.receiver.is_alive())
         self.assertFalse(camera.fresh(.5))
     def test_latest_raw_mode_preserves_frame_and_freshness(self):
-        camera=CameraProcess({},10.,.3,'latest_raw','camera_process_test:make_fake')
+        camera=CameraProcess({},10.,.3,'latest_raw','camera_process_test:make_fake',frame_wait_timeout_s=1.,ipc_poll_s=.02)
         try:
             camera.get_frame();first=camera.last_frame_timing['color_system_ns']
             time.sleep(.04);camera.get_frame()

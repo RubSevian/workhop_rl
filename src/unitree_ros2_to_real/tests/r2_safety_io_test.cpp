@@ -11,7 +11,7 @@ std::array<uint8_t,40> packet(uint16_t mask) {
  unitree::common::REMOTE_DATA_RX rx{};rx.RF_RX.btn.value=mask;
  std::array<uint8_t,40> raw{};std::memcpy(raw.data(),&rx.RF_RX,40);return raw;
 }
-void remote_test() {
+void remote_rl() {
  using namespace unitree::common;
  assert(sizeof(xKeySwitchUnion)==2&&sizeof(REMOTE_DATA_RX)==40&&sizeof(xRockerBtnDataStruct)==40);
  assert(offsetof(xRockerBtnDataStruct,btn)==2&&offsetof(xRockerBtnDataStruct,ly)==20);
@@ -122,4 +122,4 @@ void lowcmd_test() {
  UnitreeLowCmdTransport disconnected({});assert(!disconnected.Ready());assert(!disconnected.Send(next,f,r,t(0)));
  bool throws=false;q[0]=4;try{MakeLowCmd(q,kp,kd);}catch(const std::exception&){throws=true;}assert(throws);
 }
-int main(){remote_test();fsm_test();lowstate_test();lowcmd_test();std::cout<<"PASS SDK ABI/all 16 buttons, 0x0122 hold/watchdogs; FSM all gates; LowState; LowCmd CRC 0xc0fb03a5, mock only\n";}
+int main(){remote_rl();fsm_test();lowstate_test();lowcmd_test();std::cout<<"PASS SDK ABI/all 16 buttons, 0x0122 hold/watchdogs; FSM all gates; LowState; LowCmd CRC 0xc0fb03a5, mock only\n";}

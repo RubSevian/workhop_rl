@@ -63,6 +63,47 @@ class HeartbeatContracts(unittest.TestCase):
         self.assertEqual(self.cfg['execution']['heartbeat_ttl_s'],.25)
         self.assertEqual(self.cfg['execution']['mission_health_ttl_s'],.5)
 
+    def test_leg_freshness_uses_configured_measurement_age(self):
+        for ttl in (.30, .50):
+            cfg=copy.deepcopy(self.cfg)
+            cfg['limits']['legs_age_s']=ttl
+            m=Mission(cfg,'leg-age-boundary')
+            stamp=100_000_000_000
+            self.assertEqual(source_ttl(cfg,'legs'),ttl)
+            self.assertTrue(m.observe('legs',dict(observed_ns=stamp,q=[0.]*12),100.))
+            self.assertTrue(m.fresh('legs',100.+ttl-.000001))
+            self.assertFalse(m.fresh('legs',100.+ttl+.000001))
+            self.assertTrue(m.observe('legs',dict(observed_ns=stamp+1,q=[0.]*12),100.289))
+            self.assertFalse(m.observe('legs',dict(observed_ns=stamp+2,q=[0.]*12),100.+ttl+.00001))
+            self.assertFalse(m.observe('legs',dict(observed_ns=102_000_000_000,q=[0.]*12),101.))
+            self.assertEqual(source_ttl(cfg,'compute'),.25)
+
+    def test_recorded_search_tick_delay_does_not_use_heartbeat_for_legs(self):
+        from first_grasp_mission_test import Integration
+        # 06.12: the logged tick spent at least 288.928 ms after ingesting
+        # legs before checking the FSM. The precise batch stamp wasn't logged.
+        for age,accepted in ((.288928,True),(.499,True),(.501,False)):
+            with self.subTest(age=age):
+                f,_=Integration().observation_fixture()
+                f.m.pending=None
+                f.feed()
+                f.m.request('scan_step',f.now)
+                request=f.m.effects[-1][1]
+                self.assertTrue(f.m.result(f.compute(request),f.now))
+                self.assertEqual(f.m.pending['kind'],'motion')
+                stamp=round((f.now-age)*1e9)
+                f.m.inputs['legs']['observed_ns']=stamp
+                f.m.received['legs']=stamp/1e9
+                # The coherent scene and other sources remain real fixture
+                # measurements; only the separate leg-stream age is varied.
+                f.m.step(f.now,round(f.now*1e9))
+                if accepted:
+                    self.assertEqual(f.m.state,'ARM_SEARCH')
+                else:
+                    self.assertEqual(f.m.reason,'COLLISION_LEGS_STALE')
+                    self.assertEqual(f.m.stale_input_diagnostic['ttl_ms'],500.)
+                    self.assertAlmostEqual(f.m.stale_input_diagnostic['status_age_ms'],501.)
+
     def test_perception_timer_publishes_health_with_disabled_and_enabled_timeout(self):
         # Execute the real timer body without starting ROS, camera or motors.
         import ast,json,queue,threading

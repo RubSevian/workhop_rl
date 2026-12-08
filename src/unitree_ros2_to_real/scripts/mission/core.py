@@ -28,7 +28,7 @@ ARM_PHASES = {'BASE_SETTLE','ARM_SCAN_POSE','ARM_SEARCH','VIEW_REFINEMENT','PLAN
 class Mission:
     def __init__(self, cfg, session):
         self.cfg, self.session = cfg, session
-        self.ready_observe=cfg.get('test_mode','full')=='ready_observe'
+        self.ready_observe=cfg['test_mode']=='ready_observe'
         self.last_observation=None
         self.state, self.reason = 'IDLE', 'DISARMED'
         self.entered = self.started = 0.
@@ -181,6 +181,14 @@ class Mission:
         self.effects.append(('cancel', {'reason': reason}))
         self.transition('BLOCKED' if blocked else 'CANCELLED', now, reason)
 
+    def effect_current(self, kind, data):
+        """Only the still-pending computation/motion may leave the coordinator."""
+        p=self.pending
+        return (self.state not in TERMINAL and p is not None
+                and p.get('kind')==('compute' if kind=='compute' else 'motion')
+                and data.get('id')==p.get('id')
+                and data.get('operation')==p.get('operation'))
+
     def request(self, operation, now):
         if self.ready_observe and operation not in ('scan_pose','observe_grasp','home'):
             raise ValueError('READY_OBSERVE_MOTION_FORBIDDEN')
@@ -244,7 +252,7 @@ class Mission:
         if operation is not None:
             self.recovery_retry_active=True
             self.retry_operation=operation
-            self.retry_at=now+self.cfg['execution'].get('observation_retry_delay_s',.25)
+            self.retry_at=now+self.cfg['execution']['observation_retry_delay_s']
             self.observation_retries+=1
 
     def clear_recovery(self):
@@ -269,7 +277,7 @@ class Mission:
             goal_revision=self.revision)
         if any(marker.get(key)!=value for key,value in expected.items()):return False
         stamp=marker.get('verified_ns')
-        deadline=self.recovery_since+self.cfg['execution'].get('observation_recovery_timeout_s',30.)
+        deadline=self.recovery_since+self.cfg['execution']['observation_recovery_timeout_s']
         return (isinstance(stamp,int) and not isinstance(stamp,bool)
                 and int(max(p['at'],self.recovery_since)*1e9)<=stamp<=int(now*1e9)
                 and now<deadline)
@@ -303,7 +311,7 @@ class Mission:
         if not reason and stationary and self.verified_retry_observation(now):
             self.clear_recovery()
         if self.recovery_since is not None:
-            if now-self.recovery_since>=self.cfg['execution'].get('observation_recovery_timeout_s',30.):
+            if now-self.recovery_since>=self.cfg['execution']['observation_recovery_timeout_s']:
                 self.cancel(now,'OBSERVATION_RECOVERY_TIMEOUT:'+self.recovery_reason,True);return True
             if (self.cfg['execution']['state_timeout_s'] is not None and now-self.entered>self.cfg['execution']['state_timeout_s']) and self.state in ARM_PHASES:
                 self.cancel(now,'PHASE_TIMEOUT',True);return True
@@ -328,7 +336,7 @@ class Mission:
         data=self.inputs['perception']
         return bool(data.get('ready') or (
             self.state not in TERMINAL and self.recovery_since is not None
-            and now-self.recovery_since<self.cfg['execution'].get('observation_recovery_timeout_s',30.)
+            and now-self.recovery_since<self.cfg['execution']['observation_recovery_timeout_s']
             and transient_scene_error(data.get('reason',''))))
 
     def scan_home_plan(self):
@@ -364,7 +372,7 @@ class Mission:
             assessment=self.inputs['owner'].get('grasp_assessment','UNKNOWN')
             if assessment in ('GRASPED','NOT_GRASPED'):
                 self.close_outcome='GRASP_PRESUMED_SUCCESS' if assessment=='GRASPED' else 'TARGET_NOT_GRASPED'
-                manual_retreat=self.cfg.get('operator_trial') and not self.cfg['execution'].get('automatic_retreat',False)
+                manual_retreat=self.cfg.get('operator_trial') and not self.cfg['execution']['automatic_retreat']
                 self.transition('WAIT_RETREAT_APPROVAL' if manual_retreat else 'RETREAT',now,
                     'TARGET_NOT_GRASPED_CONTINUING' if assessment=='NOT_GRASPED' else ('OPERATOR_RETREAT_APPROVAL_REQUIRED' if manual_retreat else ''))
                 self.request('retreat',now)
@@ -547,7 +555,7 @@ class Mission:
 
     def result(self, result, now):
         p = self.pending
-        result_ttl=(self.cfg['execution'].get('detection_result_ttl_s',self.cfg['execution']['heartbeat_ttl_s'])
+        result_ttl=(self.cfg['execution']['detection_result_ttl_s']
                     if p and p.get('operation')=='detect' else self.cfg['execution']['heartbeat_ttl_s'])
         stamp=result.get('observed_ns')
         age=now-stamp/1e9 if type(stamp) is int else None
@@ -591,10 +599,28 @@ class Mission:
         transport_plan=('trajectory' in result or
             (p['operation']=='grasp_plan' and result.get('ok') is True
              and isinstance(result.get('grasp_plan'),dict)))
+        failure_reason=result.get('reason')
+        delayed_scene_refusal=(self.state in OBSERVATION_WAIT_PHASES
+            and p['operation'] in PRESET_COMPUTES
+            and result.get('ok') is False and not transport_plan
+            and isinstance(failure_reason,str) and transient_scene_error(failure_reason))
         if not transport_plan and age>result_ttl:
+            if delayed_scene_refusal:
+                # This reply cannot authorize motion. Discard it and replan
+                # only after the normal stationary and fresh-scene checks.
+                if (self.recovery_since is not None
+                        and now-self.recovery_since>=self.cfg['execution']['observation_recovery_timeout_s']):
+                    diagnostic.update(reason='OBSERVATION_RECOVERY_TIMEOUT',action='BLOCK')
+                    self.cancel(now,'OBSERVATION_RECOVERY_TIMEOUT:'+self.recovery_reason,True)
+                    return False
+                self.pending=None
+                self.defer_observation(failure_reason,now,p['operation'])
+                diagnostic.update(reason='COMPUTE_RESULT_STALE',action='REPLAN_WITH_FRESH_SCENE',
+                                  compute_failure_reason=failure_reason)
+                return False
             if self.state=='ARM_SEARCH' and p['operation']=='detect':
                 expired=(self.recovery_since is not None and
-                    now-self.recovery_since>=self.cfg['execution'].get('observation_recovery_timeout_s',30.))
+                    now-self.recovery_since>=self.cfg['execution']['observation_recovery_timeout_s'])
                 if not expired and self.stale_detection_retries<1:
                     self.stale_detection_retries+=1
                     self.pending=None
@@ -611,7 +637,7 @@ class Mission:
             return False
         diagnostic.update(reason='MATCHED_REQUEST',action='PROCESS_RESULT')
         if (self.recovery_since is not None
-                and now-self.recovery_since>=self.cfg['execution'].get('observation_recovery_timeout_s',30.)):
+                and now-self.recovery_since>=self.cfg['execution']['observation_recovery_timeout_s']):
             diagnostic.update(reason='OBSERVATION_RECOVERY_TIMEOUT',action='BLOCK')
             self.cancel(now,'OBSERVATION_RECOVERY_TIMEOUT:'+self.recovery_reason,True)
             return False
@@ -636,7 +662,7 @@ class Mission:
                 self.defer_observation(reason,now,operation)
                 return True
             if (operation=='grasp_plan' and reason=='TARGET_VIEW_INCOMPLETE'
-                    and self.cfg['refinement'].get('enabled',True) and not self.view_retreat_attempted):
+                    and self.cfg['refinement']['enabled'] and not self.view_retreat_attempted):
                 self.view_retreat_attempted=True
                 self.transition('VIEW_REFINEMENT',now,'TARGET_VIEW_INCOMPLETE')
                 self.request('refine',now)
@@ -680,7 +706,7 @@ class Mission:
                 self.grasp_attempt=1
                 self.view_retreat_attempted=False
                 self.attempt_segments=[]
-                refine=self.cfg['refinement'].get('enabled',True)
+                refine=self.cfg['refinement']['enabled']
                 self.transition('VIEW_REFINEMENT' if refine else 'PLAN_GRASP', now)
                 self.request('refine' if refine else 'grasp_plan', now)
             else:
@@ -724,7 +750,7 @@ class Mission:
             self.cancel(now,'COMPUTE_ACCEPTANCE_TIMEOUT:'+self.pending['operation'],True)
             return self.drain()
         r3, nav, owner = (self.inputs.get(n, {}) for n in ('r3','nav','owner'))
-        active = (r3.get('operation_profile') == 'full_mission' and r3.get('state') == 'ACTIVE'
+        active = (r3.get('operation_profile') == 'full_navigation_mission' and r3.get('state') == 'ACTIVE'
                   and r3.get('phase') in ('RL_ZERO','RL_ACTIVE') and r3.get('capabilities', {}).get('arm_motion') is True
                   and not r3.get('fault_latched'))
         if self.state == 'IDLE':
@@ -808,6 +834,11 @@ class Mission:
             if not command_valid or (self.state!='BASE_SETTLE' and not zero):
                 self.cancel(now, 'BASE_COMMAND_NONZERO', True)
             elif not self.fresh('legs',now) or len(self.inputs.get('legs',{}).get('q',[]))!=12 or not all(math.isfinite(v) for v in self.inputs['legs']['q']):
+                self.stale_input_diagnostic=input_diagnostic(self.cfg,'legs',self.inputs.get('legs',{}),now,
+                    phase=self.state,reason='COLLISION_LEGS_STALE',action='CANCEL_MISSION')
+                self.stale_input_diagnostic.update(state_before=self.state,stale_sources=['legs'],
+                    lease_present='legs' in self.received,
+                    joint_count=len(self.inputs.get('legs',{}).get('q',[])))
                 self.cancel(now,'COLLISION_LEGS_STALE',True)
             elif not self.fresh('base', now):
                 self.cancel(now, 'BASE_MEASUREMENT_STALE', True)
@@ -926,7 +957,7 @@ class Mission:
         # LegPlanTrace records it once. Never resend thousands of points here.
         pending=None if self.pending is None else {
             key:self.pending[key] for key in ('id','operation','kind','at','accepted','accepted_ns','acceptance_deadline') if key in self.pending}
-        return dict(automatic_retreat=bool(self.cfg['execution'].get('automatic_retreat',False)),operator_trial=bool(self.cfg.get('operator_trial')),retreat_operator_approval_required=self.state=='WAIT_RETREAT_APPROVAL',availability=self.availability,input_rejections=self.input_rejections,wait_goal_stale_since=self.wait_goal_stale_since,stale_input_diagnostic=self.stale_input_diagnostic,observation_recovery=dict(reason=self.recovery_reason,since=self.recovery_since,retry_operation=self.retry_operation,retry_active=self.recovery_retry_active,retries=self.observation_retries),test_mode='ready_observe' if self.ready_observe else 'full',last_observation=self.last_observation,last_compute_metrics=self.last_compute_metrics,grasp_verification='torque_width',grasp_assessment=self.inputs.get('owner',{}).get('grasp_assessment','UNKNOWN'),object_grasped=None,observed_ns=int(now*1e9), session_id=self.session, state=self.state,
+        return dict(automatic_retreat=bool(self.cfg['execution']['automatic_retreat']),operator_trial=bool(self.cfg.get('operator_trial')),retreat_operator_approval_required=self.state=='WAIT_RETREAT_APPROVAL',availability=self.availability,input_rejections=self.input_rejections,wait_goal_stale_since=self.wait_goal_stale_since,stale_input_diagnostic=self.stale_input_diagnostic,observation_recovery=dict(reason=self.recovery_reason,since=self.recovery_since,retry_operation=self.retry_operation,retry_active=self.recovery_retry_active,retries=self.observation_retries),test_mode='ready_observe' if self.ready_observe else 'full',last_observation=self.last_observation,last_compute_metrics=self.last_compute_metrics,grasp_verification='torque_width',grasp_assessment=self.inputs.get('owner',{}).get('grasp_assessment','UNKNOWN'),object_grasped=None,observed_ns=int(now*1e9), session_id=self.session, state=self.state,
                     reason=self.reason, navigation_session_id=self.nav_session,
                     invalid_input_diagnostic=self.invalid_input_diagnostic,
                     state_entered_ns=int(self.entered*1e9), base_motion_window=dict(self.base_motion_window),

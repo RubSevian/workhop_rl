@@ -22,14 +22,14 @@ def encode_request(request, now_ns):
 
 
 def acceptance_timeout(cfg):
-    value = cfg['execution'].get('compute_acceptance_timeout_s', 2.0)
+    value = cfg['execution']['compute_acceptance_timeout_s']
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
         raise ValueError('INVALID_COMPUTE_ACCEPTANCE_TIMEOUT')
     return float(value)
 
 
 def request_max_age(cfg):
-    value=cfg['execution'].get('compute_request_max_age_s',1.0)
+    value=cfg['execution']['compute_request_max_age_s']
     if type(value) not in (int,float) or not math.isfinite(value) or not 0<value<acceptance_timeout(cfg):
         raise ValueError('INVALID_COMPUTE_REQUEST_MAX_AGE')
     return float(value)

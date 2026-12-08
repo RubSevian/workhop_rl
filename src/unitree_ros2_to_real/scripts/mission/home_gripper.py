@@ -61,5 +61,5 @@ def start_changed(owner, trajectory, cfg):
     current = (owner['gripper_hold_target'] if owner['gripper_command_active'] else owner['q'][6])
     planned = trajectory['points'][0][6]
     error = (abs(current-planned) if owner['gripper_command_active'] else
-             gripper_start_error(current, planned, cfg['collision'].get('gripper_closed_measurement_tolerance_rad', 0.)))
+             gripper_start_error(current, planned, cfg['collision']['gripper_closed_measurement_tolerance_rad']))
     return error > cfg['execution']['start_tolerance_rad'] + 1e-9

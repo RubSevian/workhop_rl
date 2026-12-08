@@ -2,10 +2,13 @@
 STATUS_TOPICS = {
     'r3': '/go2/locomotion_status', 'owner': '/rars01/commissioning/state',
     'nav': '/go2/navigation/status', 'perception': '/rars01/mission/perception_health',
+    'legs': '/go2/scene/leg_samples',
 }
 
 
 def source_ttl(cfg, name):
+    if name == 'legs':
+        return cfg['limits']['legs_age_s']
     if name in ('base', 'scene'):
         return cfg['limits']['sensor_age_s']
     execution = cfg['execution']
@@ -15,7 +18,10 @@ def source_ttl(cfg, name):
 
 def input_diagnostic(cfg, name, data, now, *, phase, reason, action):
     stamp = data.get('observed_ns')
-    return dict(subsystem=name, source_topic=STATUS_TOPICS.get(name, name), reason=reason,
+    topic = STATUS_TOPICS.get(name, name)
+    if name == 'legs' and cfg['frames']['leg_state_transport'] == 'raw':
+        topic = '/lowstate'
+    return dict(subsystem=name, source_topic=topic, reason=reason,
                 source_stamp=stamp, receive_mono_ns=int(now * 1e9),
                 status_age_ms=(now - stamp / 1e9) * 1000 if type(stamp) is int else None,
                 ttl_ms=source_ttl(cfg, name) * 1000, phase=phase, action_taken=action,

@@ -1,3 +1,4 @@
+import math
 """Isolated geometry checks. No ROS participants, camera, serial SDK or motors.
 
 The parent retains scene admission, cancellation/budget hooks and result
@@ -24,7 +25,7 @@ class CollisionSupervisor:
     def __init__(self,cfg):
         self.cfg=cfg;self._profiling=False
         self._check_deadline_ns=None;self.work_deadline_ns=None
-        self.check_timeout_s=cfg['collision'].get('check_timeout_s',20.)
+        self.check_timeout_s=cfg['collision']['check_timeout_s']
         self.cancel_reason='';self.cancel_check=None
         self.last_stats={};self.last_failure={};self.last_reason=''
         self.environment_enabled=environment_checks_enabled(cfg['collision'])
@@ -47,7 +48,7 @@ def _child(pipe,cfg,geometry,cancel,factory,parent_pid):
             pipe.close();return
     try:
         from .compute_scheduling import inference_thread_nice
-        inference_thread_nice(cfg.get('compute',{}).get('inference_nice',0))
+        inference_thread_nice(cfg['compute']['inference_nice'])
         module,name=factory.split(':')
         checker=getattr(importlib.import_module(module),name)(cfg,geometry)
         pipe.send(('ready',dict(cache_hits=getattr(checker,'cache_hits',0),cache_misses=getattr(checker,'cache_misses',0))))
@@ -81,6 +82,11 @@ def _child(pipe,cfg,geometry,cancel,factory,parent_pid):
 
 class CollisionProcess:
     def __init__(self,local,cfg,geometry,*,factory='mission.collision_process:make_checker',startup_s=None):
+        self.poll_s=cfg['compute']['collision_ipc_poll_s']
+        self.stop_timeout_s=cfg['compute']['collision_stop_timeout_s']
+        self.io_join_s=cfg['compute']['collision_io_join_timeout_s']
+        if any(not isinstance(v,(int,float)) or not math.isfinite(v) or v<=0 for v in (self.poll_s,self.stop_timeout_s,self.io_join_s)):
+            raise ValueError('Invalid collision process timing configuration')
         self.local=local
         self._closed=False;self._error='';self._reply=None;self._identity=0
         self._condition=threading.Condition();self._busy=threading.Lock()
@@ -93,7 +99,7 @@ class CollisionProcess:
         try:
             self.process.start();child.close()
             deadline=time.monotonic()+(startup_s if startup_s is not None else cfg['startup']['model_timeout_s'])
-            while not self._pipe.poll(.02):
+            while not self._pipe.poll(self.poll_s):
                 if not self.process.is_alive():raise ValueError('COLLISION_PROCESS_START_EXITED')
                 if time.monotonic()>=deadline:raise ValueError('COLLISION_PROCESS_START_TIMEOUT')
             startup=self._pipe.recv()
@@ -154,7 +160,7 @@ class CollisionProcess:
         with self._condition:
             while (not self._closed and not self._error and self._reply is None
                     and time.monotonic()<deadline):
-                self._condition.wait(min(.02,max(0.,deadline-time.monotonic())))
+                self._condition.wait(min(self.poll_s,max(0.,deadline-time.monotonic())))
             done=self._reply is not None and self._reply[1]==identity
         if not done and not self._closed:
             self._error=self._error or 'COLLISION_PROCESS_CANCEL_TIMEOUT'
@@ -218,7 +224,7 @@ class CollisionProcess:
             self._closed=True;self._cancel.set();self._condition.notify_all()
         # This process owns geometry only, so termination has no actuator effect.
         if self.process.pid is not None:
-            self.process.terminate();self.process.join(timeout=1.)
-            if self.process.is_alive():self.process.kill();self.process.join(timeout=1.)
+            self.process.terminate();self.process.join(timeout=self.stop_timeout_s)
+            if self.process.is_alive():self.process.kill();self.process.join(timeout=self.stop_timeout_s)
         self._pipe.close()
-        if self._io_thread is not None:self._io_thread.join(timeout=.2)
+        if self._io_thread is not None:self._io_thread.join(timeout=self.io_join_s)

@@ -18,7 +18,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='grasp-owner-read-only-') as temporary:
         argv=[str(binary),'--ros-args','-p','read_only:=true','-p','connect_serial:=false',
               '-p','sdk_config_path:='+str(ROOT/'repos/rars01_graspnet/config/default.yaml'),
-              '-p','config_path:='+str(ROOT/'repos/workhop_rl/src/unitree_ros2_to_real/config/go2_rars01_real.yaml'),
+              '-p','config_path:='+str(ROOT/'repos/workhop_rl/src/unitree_ros2_to_real/tests/fixtures/r3_baseline/baseline_input.yaml'),
               '-p','mission_config_path:='+str(ROOT/'repos/rars01_graspnet/config/jetson_orin_nano.yaml'),
               '-p','workspace:='+str(ROOT),'-p','lock_directory:='+temporary+'/locks','-p','journal_path:='+temporary+'/journal']
         with open(Path(temporary)/'owner.log','w+') as log:

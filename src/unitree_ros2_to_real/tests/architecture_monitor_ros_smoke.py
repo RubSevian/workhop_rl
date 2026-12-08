@@ -13,7 +13,7 @@ rclpy.init();node=rclpy.create_node('architecture_monitor_synthetic_status_probe
 TOPICS={'r3':'/go2/locomotion_status','mission':'/go2/mission/status','nav':'/go2/navigation/status',
         'perception':'/rars01/mission/perception_health','arm':'/rars01/commissioning/state'}
 pubs={name:node.create_publisher(String,topic,1) for name,topic in TOPICS.items()}
-base={'r3':dict(state='ACTIVE',phase='RL_ZERO',operation_profile='full_mission',fault_latched=False,fault='',phase_warnings=[],blockers=[]),
+base={'r3':dict(state='ACTIVE',phase='RL_ZERO',operation_profile='full_navigation_mission',fault_latched=False,fault='',phase_warnings=[],blockers=[]),
       'mission':dict(state='WAIT_GOAL',test_mode='full',pending=None,availability=dict(navigation=True,manipulation=True)),
       'nav':dict(navigation_ready=True,input_mode='stack',block_reason='',tf_pair=dict(reason='OK')),
       'perception':dict(ready=True,camera_mode='standby',model_ready=True,busy=False),

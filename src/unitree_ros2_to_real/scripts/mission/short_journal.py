@@ -31,6 +31,7 @@ def compute_summary(metrics):
         failed[-1]['near_joint_limits']=near
         if call.get('attempts'):failed[-1]['last_attempt_reason']=call['attempts'][-1].get('reason')
     return dict(target_center=metrics.get('target_center',{}),target_shape=metrics.get('target_shape',{}),collision_profile=metrics.get('collision_profile',{}),
+        request_to_worker_s=metrics.get('request_to_worker_s'),
         live_validation_elapsed_s=metrics.get('live_validation_elapsed_s'),
         trajectory_build_elapsed_s=metrics.get('trajectory_build_elapsed_s'),
         elapsed_s=metrics.get('elapsed_s'),ik_summary=metrics.get('ik_summary',{}),scheduling=metrics.get('scheduling',{}),
@@ -156,7 +157,7 @@ class ShortJournal:
 
 def make_short_journal(cfg,workspace,component,session):
     import sys
-    if not cfg['execution'].get('short_journal_enabled',False):return None
+    if not cfg['execution']['short_journal_enabled']:return None
     journal=ShortJournal(Path(os.environ.get('SIM2REAL_RUNTIME_DIR',str(Path(workspace)/'.local/state')))/'short_journal',component,session,terminal=sys.stdout)
     journal.put('start',camera_max_age_s=cfg['execution'].get('camera_max_age_s'),mode='events_only')
     return journal

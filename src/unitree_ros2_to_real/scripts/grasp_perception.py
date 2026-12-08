@@ -5,7 +5,6 @@ Model inference runs in child processes; ROS health remains in this process.
 """
 import json
 import os
-import faulthandler
 from pathlib import Path
 from mission.leg_plan_trace import LegPlanTrace
 from mission.compute_cancel import ComputeCancellation
@@ -16,7 +15,8 @@ import threading
 import time
 import yaml
 import rclpy
-from rclpy.node import Node
+from mission.ros_node import MissionNode as Node
+from mission.callback_watchdog import CallbackWatchdog
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from std_msgs.msg import String
@@ -53,16 +53,16 @@ class Perception(Node):
         apply_operator_trial(self.cfg,self.declare_parameter('operator_trial',False).value)
         self.body_source=ROSBodySource(self,self.cfg);self.scene_buffer=SceneBuffer(self.cfg)
         self.leg_plan_trace=(LegPlanTrace(Path(os.environ.get('SIM2REAL_RUNTIME_DIR',str(Path(self.get_parameter('workspace').value)/'.local/state')))/'leg_plan_trace')
-                             if self.cfg['execution'].get('diagnostic_recording_enabled',True) else None)
+                             if self.cfg['execution']['diagnostic_recording_enabled'] else None)
         self.short_journal=make_short_journal(self.cfg,self.get_parameter('workspace').value,'perception',time.monotonic_ns())
         self.trace_owner={};self.home_owner=None
         self.arm_state_transport=self.declare_parameter('arm_state_transport','yaml').value
         if self.arm_state_transport not in ('yaml','typed'):raise ValueError('ARM_STATE_TRANSPORT')
         self.owner_topic='/rars01/commissioning/fast_state' if self.arm_state_transport=='typed' else '/rars01/commissioning/state'
-        leg_topic='/go2/scene/leg_samples' if self.cfg['frames'].get('leg_state_transport','raw')=='native_batch' else '/lowstate'
+        leg_topic='/go2/scene/leg_samples' if self.cfg['frames']['leg_state_transport']=='native_batch' else '/lowstate'
         self.publisher_cache=EndpointCache((self.owner_topic,leg_topic,'/go2/navigation/status',
             '/go2/locomotion_status','/go2/mission/status','/rars01/mission/compute','/state_estimation'),
-            self.cfg['execution'].get('publisher_check_max_age_s',.5))
+            self.cfg['execution']['publisher_check_max_age_s'])
         self.body_source.owner_cache=self.publisher_cache
         self.odom_owner_gid=None
         self.navigation_session='';self.scene_error='';self.last_navigation_stamp=0
@@ -72,9 +72,12 @@ class Perception(Node):
         self.camera_wanted=False;self.camera_intent_stamp=0
         self.health_sequence=0;self.health_stage='startup';self.health_stage_ns=time.monotonic_ns()
         self.health_stage_times={}
-        self.traceback_file=None
+        self.traceback_watchdog=None
         if self.short_journal is not None:
-            self.traceback_file=self.short_journal.path.with_suffix('.stacks.log').open('a')
+            self.traceback_watchdog=CallbackWatchdog(
+                self.short_journal.path.with_suffix('.stacks.log'),source_ttl(self.cfg,'perception'))
+            if self.traceback_watchdog.error:
+                self.get_logger().warning('CALLBACK_TRACE_UNAVAILABLE:'+self.traceback_watchdog.error)
         self.startup_checks=dict(geometry=False,yolo=False,graspnet=False,camera=False)
         self.lock=threading.Lock();self.last_request=0;self.request_session=''
         self.compute_cancel=ComputeCancellation()
@@ -89,11 +92,11 @@ class Perception(Node):
         if self.arm_state_transport=='typed':
             from rars01_state_interfaces.msg import ArmFastState
             owner_type=ArmFastState
-        self.owner_subscription=self.create_subscription(owner_type,self.owner_topic,self.owner,self.cfg['frames'].get('arm_history_depth',1))
+        self.owner_subscription=self.create_subscription(owner_type,self.owner_topic,self.owner,self.cfg['frames']['arm_history_depth'])
         self.odometry_subscription=self.create_subscription(Odometry,'/state_estimation',self.odom,
-            QoSProfile(depth=self.cfg['frames'].get('scene_receive_depth',32),reliability=ReliabilityPolicy.BEST_EFFORT))
+            QoSProfile(depth=self.cfg['frames']['scene_receive_depth'],reliability=ReliabilityPolicy.BEST_EFFORT))
         self.native_leg_input=None
-        if self.cfg['frames'].get('leg_state_transport','raw')=='native_batch':
+        if self.cfg['frames']['leg_state_transport']=='native_batch':
             from go2_scene_interfaces.msg import SceneLegBatch
             self.native_leg_input=NativeLegInput(self.scene_buffer,self.cfg)
             self.native_leg_subscription=self.create_subscription(SceneLegBatch,'/go2/scene/leg_samples',self.leg_batch,32)
@@ -103,7 +106,7 @@ class Perception(Node):
         self.create_subscription(String,'/rars01/mission/compute',self.request,1)
         self.create_subscription(String,'/go2/locomotion_status',self.r3_status,1)
         self.mission_status_subscription=self.create_subscription(String,'/go2/mission/status',self.mission_status,1)
-        self.create_timer(self.cfg['execution'].get('publisher_check_period_s',.1),self.refresh_publisher_cache)
+        self.create_timer(self.cfg['execution']['publisher_check_period_s'],self.refresh_publisher_cache)
         self.create_timer(self.cfg['execution']['tick_s'],self.tick)
         if physical and self.cfg['physical_enabled'] and not blockers(self.cfg):
             self.reason='INITIALIZING'
@@ -158,7 +161,7 @@ class Perception(Node):
             with self.lock:self.home_owner=None
             return
         try:
-            batch=take_batch(getattr(self,'owner_subscription',None),msg,self.cfg['frames'].get('arm_history_depth',1))
+            batch=take_batch(getattr(self,'owner_subscription',None),msg,self.cfg['frames']['arm_history_depth'])
             values=[to_mapping(m) if getattr(self,'arm_state_transport','yaml')=='typed' else decode_status(m.data) for m in batch]
             d=values[-1]
             from mission.home_gripper import snapshot
@@ -177,7 +180,7 @@ class Perception(Node):
                         self.scene_buffer.arm(historical['q'],historical['frame_received_ns'],historical['owner_session_id'])
             if self.backend:
                 q=d['q'];joint=JointState();joint.name=['joint'+str(i) for i in range(1,7)]+['gripper_left_joint','gripper_right_joint']
-                width=measured_gripper_width(self.backend.geometry,q[6],self.cfg['collision'].get('gripper_closed_measurement_tolerance_rad',0.));joint.position=q[:6]+[width/2,width/2]
+                width=measured_gripper_width(self.backend.geometry,q[6],self.cfg['collision']['gripper_closed_measurement_tolerance_rad']);joint.position=q[:6]+[width/2,width/2]
                 age=(time.monotonic_ns()-d['frame_received_ns'])/1e9
                 joint.header.stamp=Time(nanoseconds=max(0,self.get_clock().now().nanoseconds-int(age*1e9))).to_msg()
                 self.joints.publish(joint)
@@ -340,7 +343,7 @@ class Perception(Node):
     def work(self):
         try:
             from mission.compute_scheduling import inference_thread_nice,inference_thread_status
-            self.inference_nice=inference_thread_nice(self.cfg.get('compute',{}).get('inference_nice',0))
+            self.inference_nice=inference_thread_nice(self.cfg['compute'].get('inference_nice',0))
             self.inference_thread_info=inference_thread_status()
             self.get_logger().info('PLANNING_THREAD '+json.dumps(self.inference_thread_info))
             from mission.planning import Planning
@@ -352,11 +355,11 @@ class Perception(Node):
             self.backend.plan_trace=getattr(self,'leg_plan_trace',None)
             self.backend.short_journal=getattr(self,'short_journal',None)
             self.backend.collision.cancel_check=self.compute_cancel.check
-            if self.cfg['execution'].get('detection_debug_enabled',False):
+            if self.cfg['execution']['detection_debug_enabled']:
                 from mission.detection_debug import DetectionDebug
                 self.backend.detection_debug=DetectionDebug(Path(os.environ.get('SIM2REAL_RUNTIME_DIR',str(Path(self.get_parameter('workspace').value)/'.local/state')))/'detection_debug',
-                    archive=self.cfg['execution'].get('diagnostic_recording_enabled',True))
-            if self.cfg['compute'].get('grasp_debug_enabled',False):
+                    archive=self.cfg['execution']['diagnostic_recording_enabled'])
+            if self.cfg['compute']['grasp_debug_enabled']:
                 from mission.grasp_debug import GraspDebug
                 self.backend.grasp_debug=GraspDebug(Path(os.environ.get('SIM2REAL_RUNTIME_DIR',str(Path(self.get_parameter('workspace').value)/'.local/state')))/'grasp_debug')
             if self.stop_event.is_set():return
@@ -375,7 +378,8 @@ class Perception(Node):
                 out={k:request[k] for k in ('id','session_id','navigation_session_id','owner_session_id','goal_revision')}
                 if getattr(self,'controlled_stop',False) and (request['operation']!='home' or self.r3_phase not in CONTROLLED_HOME_PHASES):
                     self.busy=False;continue
-                compute_started=time.monotonic();scheduling=thread_counters();self.backend.compute_metrics={}
+                compute_started=time.monotonic();scheduling=thread_counters()
+                self.backend.compute_metrics=dict(request_to_worker_s=compute_started-request['observed_ns']/1e9)
                 self.backend.observation_verified={}
                 self.backend.collision.last_stats={}
                 self.backend.collision.cancel_reason=''
@@ -406,7 +410,7 @@ class Perception(Node):
                     out.update(ok=False,reason=str(e) or type(e).__name__)
                     if request['operation']=='grasp_plan':
                         diagnostics={key:self.backend.compute_metrics.get(key,[]) for key in ('grasp_rejections','collision_rejections')}
-                        if self.cfg['execution'].get('short_journal_enabled',False):
+                        if self.cfg['execution']['short_journal_enabled']:
                             from mission.terminal_status import reason_text
                             self.get_logger().warning('[РАСЧЁТ] '+reason_text(out['reason'])+' ['+out['reason']+']')
                         else:
@@ -449,8 +453,8 @@ class Perception(Node):
                 except Exception as error:self.get_logger().error(str(error))
 
     def destroy_node(self):
-        if getattr(self,'traceback_file',None) is not None:
-            faulthandler.cancel_dump_traceback_later()
+        if getattr(self,'traceback_watchdog',None) is not None:
+            self.traceback_watchdog.close()
         self.stop_event.set()
         if self.backend is not None:
             self.backend.collision.cancel_reason='SHUTDOWN'
@@ -473,8 +477,6 @@ class Perception(Node):
         if trace is not None:trace.close()
         journal=getattr(self,'short_journal',None)
         if journal is not None:journal.close()
-        if getattr(self,'traceback_file',None) is not None:
-            self.traceback_file.close()
         return super().destroy_node()
 
     def publish_completed(self):
@@ -505,22 +507,23 @@ class Perception(Node):
         tick_started=time.monotonic_ns()
         self.health_checkpoint('subscriptions')
         self.health_stage_times={}
-        if self.traceback_file is not None:
-            faulthandler.dump_traceback_later(source_ttl(self.cfg,'perception'),
-                file=self.traceback_file,repeat=False)
+        if getattr(self,'traceback_watchdog',None) is not None:
+            self.traceback_watchdog.beat()
         previous=getattr(self,'last_tick_started_ns',tick_started)
         self.last_tick_started_ns=tick_started
         self.tick_gap_s=(tick_started-previous)/1e9
         self.max_tick_gap_s=max(getattr(self,'max_tick_gap_s',0.),self.tick_gap_s)
         # A timer can be selected before ready subscriptions after a long callback.
         # Ingest already-received measurements BEFORE judging their real age.
+        # Revoke cancelled work first, then deliver completed work before the
+        # joint/odometry/TF batches. Completion timestamps remain unchanged.
+        dispatch_pending(self.mission_status_subscription,self.mission_status)
+        self.publish_completed()
         dispatch_pending(self.owner_subscription,self.owner)
         if self.native_leg_input is not None:
             dispatch_pending(self.native_leg_subscription,self.leg_batch)
         dispatch_pending(self.odometry_subscription,self.odom)
         dispatch_pending(self.body_source.listener.tf_sub,self.body_source.listener.callback)
-        dispatch_pending(self.mission_status_subscription,self.mission_status)
-        self.publish_completed()
         self.health_checkpoint('scene')
         try:
             bodies=self.body_source.select_many(self.navigation_session)
@@ -578,6 +581,7 @@ class Perception(Node):
             observation_verified=dict(getattr(self.backend,'observation_verified',{})),
             planning_progress=dict(self.backend.compute_metrics.get('active_stage') or {}) if self.backend else {},
             short_journal=self.short_journal.status() if getattr(self,'short_journal',None) else None,
+            callback_trace_error=self.traceback_watchdog.error if getattr(self,'traceback_watchdog',None) else '',
             collision_progress=dict(getattr(self.backend.collision,'last_stats',{})) if self.backend else {},
             leg_plan_trace=dict(path=str(trace.path),error=trace.error,dropped=trace.dropped) if trace else None,
             lowstate_decode=(self.native_leg_input.status() if getattr(self,'native_leg_input',None) else self.leg_reader.status()),tf_pair=dict(self.body_source.diagnostics),streams=self.scene_buffer.diagnostics(time.monotonic_ns())))))

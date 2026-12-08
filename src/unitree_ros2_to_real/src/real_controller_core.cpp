@@ -31,7 +31,7 @@ void RealControllerCore::Load(const std::string& config, const std::string& poli
   if(d["enable_actuator_output"].as<bool>()) throw std::runtime_error("R2 read-only profile forbids actuator output");
   if(d["control_period_ms"].as<int>()!=20) throw std::runtime_error("Policy requires 20 ms");
   duration_=Positive(d,"stand_duration_sec"); hold_duration_=Positive(d,"hold_transition_sec");
-  for(const auto* name:{"cmd_vel_timeout_sec","low_state_timeout_sec","arm_state_timeout_sec","max_linear_x","max_linear_y","max_yaw_rate"}) Positive(d,name);
+  for(const auto* name:{"cmd_vel_timeout_sec","low_state_timeout_sec","arm_state_timeout_sec"}) Positive(d,name);
   if(!d["safety"]["startup_disarmed"].as<bool>() || d["safety"]["actuator_output_default"].as<bool>() ||
      !d["sport_mode"]["require_release_verified"].as<bool>() ||
      d["remote"]["takeover_chord"].as<std::vector<std::string>>() != std::vector<std::string>{"L1","L2","A"} ||

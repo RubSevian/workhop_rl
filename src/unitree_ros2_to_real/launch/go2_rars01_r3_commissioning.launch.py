@@ -5,8 +5,7 @@ from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, Envi
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare, FindPackagePrefix
 
-PROFILES = ('read_only', 'arm_test', 'leg_safety_test', 'rl_zero_test',
-            'remote_test', 'nav_test', 'full_mission')
+PROFILES = ('remote_rl', 'full_navigation_mission')
 
 def _boolean(value):
     if value.lower() not in ('true', 'false', '1', '0'):
@@ -15,6 +14,9 @@ def _boolean(value):
 
 def _controller(context):
     get = lambda name: LaunchConfiguration(name).perform(context)
+    for obsolete in ('control_mode','motion_commands_enabled','remote_test_mode','remote_rl_mode'):
+        if context.launch_configurations.get(obsolete,'')!='':
+            raise ValueError('Obsolete launch argument '+obsolete+'; select operation_profile')
     profile = get('operation_profile')
     if profile and profile not in PROFILES:
         raise ValueError('Unknown operation_profile: ' + profile)
@@ -27,26 +29,23 @@ def _controller(context):
     scheduler = configured('policy_scheduler', runtime, 'policy_scheduler')
     if scheduler not in ('fifo20', 'other'):
         raise ValueError('policy_scheduler must be fifo20 or other')
-    if scheduler == 'other' and profile != 'read_only':
+    if scheduler == 'other' and profile:
         raise ValueError('OTHER is available only for explicit read_only inspection')
     parameters = {name: get(name) for name in
                   ('config_path', 'model_path', 'network_interface', 'arm_state_transport', 'navigation_state_transport')}
     parameters.update(operation_profile=profile, enable_actuator_output=False,
                       cooperative_policy_registration=scheduler == 'fifo20',
-                      policy_worker_self_test_frames=int(get('policy_worker_self_test_frames')),
+                      policy_worker_self_test_frames=int(get('policy_worker_self_test_frames') or config['diagnostics']['policy_worker_self_test_frames']),
                       io_diagnostics_path=get('io_diagnostics_path'),
                       remote_auto_sequence=_boolean(str(configured('remote_auto_sequence', runtime, 'remote_auto_sequence'))),
                       motion_diagnostics_enabled=_boolean(str(configured('motion_diagnostics_enabled', trace, 'enabled'))),
                       motion_diagnostics_duration_s=float(configured('motion_diagnostics_duration_s', trace, 'duration_s')),
                       motion_diagnostics_path=str(configured('motion_diagnostics_path', trace, 'path')))
     # Empty compatibility args are omitted: the immutable profile supplies defaults.
-    for name in ('read_only', 'remote_test_mode', 'motion_commands_enabled',
-                 'controlled_stop_lie_down_trial'):
+    for name in ('read_only', 'controlled_stop_lie_down_trial'):
         value = get(name)
         if value:
             parameters[name] = _boolean(value)
-    if get('control_mode'):
-        parameters['control_mode'] = get('control_mode')
     prefix = [PathJoinSubstitution([FindPackagePrefix('unitree_legged_real'),
                'lib', 'unitree_legged_real', 'r3_rt_guardian.py'])] if scheduler == 'fifo20' else None
     return [Node(package='unitree_legged_real', executable='go2_r3_commissioning', prefix=prefix,
@@ -61,21 +60,18 @@ def generate_launch_description():
         DeclareLaunchArgument('arm_state_transport', default_value='yaml'),
         DeclareLaunchArgument('navigation_state_transport', default_value='json'),
         DeclareLaunchArgument('config_path', default_value=PathJoinSubstitution([
-            FindPackageShare('unitree_legged_real'), 'config', 'go2_rars01_real.yaml'])),
+            FindPackageShare('unitree_legged_real'), 'config', 'profiles', 'go2_rars01_commissioning.yaml'])),
         DeclareLaunchArgument('model_path'),
         DeclareLaunchArgument('network_interface', default_value=EnvironmentVariable(
             'GO2_NETWORK_INTERFACE', default_value='')),
         DeclareLaunchArgument('operation_profile', default_value=''),
         DeclareLaunchArgument('policy_scheduler', default_value=''),
-        DeclareLaunchArgument('policy_worker_self_test_frames', default_value='0'),
+        DeclareLaunchArgument('policy_worker_self_test_frames', default_value=''),
         DeclareLaunchArgument('io_diagnostics_path', default_value=''),
         DeclareLaunchArgument('remote_auto_sequence', default_value=''),
         DeclareLaunchArgument('motion_diagnostics_enabled', default_value=''),
         DeclareLaunchArgument('motion_diagnostics_duration_s', default_value=''),
         DeclareLaunchArgument('motion_diagnostics_path', default_value=''),
-        DeclareLaunchArgument('remote_test_mode', default_value=''),
-        DeclareLaunchArgument('control_mode', default_value=''),
-        DeclareLaunchArgument('motion_commands_enabled', default_value=''),
         DeclareLaunchArgument('read_only', default_value=''),
         DeclareLaunchArgument('controlled_stop_lie_down_trial', default_value=''),
         OpaqueFunction(function=_controller),

@@ -51,7 +51,7 @@ class StartupTests(unittest.TestCase):
         from unittest.mock import Mock
         import queue,threading
         node=Perception.__new__(Perception)
-        node.cfg={'execution':{'heartbeat_ttl_s':.25}}
+        node.cfg={'execution':{'heartbeat_ttl_s':.25,'compute_acceptance_timeout_s':2.,'compute_request_max_age_s':1.}}
         node.controlled_stop=False;node.vision_cancel_complete=False;node.vision_reloading=False
         node.r3_output_stopped=True;node.r3_phase='';node.r3_state='';node.last_r3_stamp=0;node.cancel_thread=None
         node.backend=SimpleNamespace(collision=SimpleNamespace(work_deadline_ns=None),stop_task_perception=Mock(),
@@ -69,7 +69,7 @@ class StartupTests(unittest.TestCase):
         node.count_publishers=Mock(return_value=1);node.get_logger=Mock(return_value=Mock())
         return node
 
-    def test_camera_starts_in_worker_after_settle_status_and_closes_on_cancel(self):
+    def test_camera_starts_in_worker_during_checked_scan_motion_and_closes_on_cancel(self):
         import json
         n=self.perception_mock();n.camera_intent_stamp=0;n.camera_wanted=False
         n.backend.camera_mode='standby'
@@ -78,21 +78,26 @@ class StartupTests(unittest.TestCase):
         from unittest.mock import Mock
         n.backend.resume_camera=Mock(side_effect=start)
         n.backend.pause_camera=Mock(side_effect=stop)
-        def status(state):
+        def status(state,pending=None):
             n.mission_status(SimpleNamespace(data=json.dumps(dict(
-                session_id='test',observed_ns=time.monotonic_ns(),state=state))))
+                session_id='test',observed_ns=time.monotonic_ns(),state=state,pending=pending))))
         status('BASE_SETTLE')
+        n.service_camera_intent()
+        status('ARM_SCAN_POSE',dict(kind='compute',operation='scan_pose'))
+        n.service_camera_intent()
+        n.backend.resume_camera.assert_not_called()
+        status('ARM_SCAN_POSE',dict(kind='motion',operation='scan_pose'))
         n.backend.resume_camera.assert_not_called() # Callback never opens camera.
         n.service_camera_intent()
         n.backend.resume_camera.assert_called_once()
-        status('ARM_SCAN_POSE');n.service_camera_intent()
-        n.backend.resume_camera.assert_called_once() # No restart on the scan transition.
+        status('ARM_SEARCH');n.service_camera_intent()
+        n.backend.resume_camera.assert_called_once()
         n.camera_intent_stamp=time.monotonic_ns()-int(1e9)
         n.service_camera_intent()
         n.backend.pause_camera.assert_not_called() # Do not cycle hardware on a late heartbeat.
         status('BLOCKED');n.service_camera_intent()
         n.backend.pause_camera.assert_called_once()
-        status('BASE_SETTLE');n.service_camera_intent()
+        status('ARM_SCAN_POSE',dict(kind='motion',operation='scan_pose'));n.service_camera_intent()
         self.assertEqual(n.backend.resume_camera.call_count,2)
         status('RETURN_HOME');n.service_camera_intent()
         self.assertEqual(n.backend.pause_camera.call_count,2)
@@ -173,7 +178,7 @@ class StartupTests(unittest.TestCase):
                 self.worker=SimpleNamespace(close=lambda force:calls.append('inference stopped'))
             def close(self):calls.append('backend closed')
         node=Perception.__new__(Perception)
-        node.cfg={'startup':{'shutdown_timeout_s':1.},'execution':{}};node.backend=None;node.startup_checks={}
+        node.cfg={'startup':{'shutdown_timeout_s':1.},'execution':{'detection_debug_enabled':False,'diagnostic_recording_enabled':False},'compute':{'inference_nice':0,'grasp_debug_enabled':False}};node.backend=None;node.startup_checks={}
         from mission.compute_cancel import ComputeCancellation
         node.compute_cancel=ComputeCancellation()
         node.stop_event=threading.Event();node.jobs=queue.Queue(1);node.completed=queue.Queue(1);node.receipts=Mock();node.short_journal=None
@@ -326,16 +331,16 @@ class StartupTests(unittest.TestCase):
 
     def test_camera_probe_standby_resume_and_dead_worker(self):
         p=Planning.__new__(Planning)
-        p.cfg={'startup':{'camera_probe_frames':3,'camera_probe_timeout_s':1.,'camera_stop_timeout_s':2.},'execution':{'camera_max_age_s':.6}}
-        p.grasp={'camera':{'fps':30}}
+        p.cfg={'startup':{'camera_probe_frames':3,'camera_probe_timeout_s':1.,'camera_stop_timeout_s':2.,'camera_frame_wait_timeout_s':1.,'camera_ipc_poll_s':.02},'execution':{'camera_max_age_s':.6}}
+        p.grasp={'camera':{'fps':30,'processing_mode':'continuous'}}
         p.camera=None;p.camera_mode='unverified';p.camera_error=''
         p.startup_checks=dict(geometry=True,yolo=True,graspnet=True,camera=True)
         p.worker=SimpleNamespace(is_alive=lambda:True);p.yolo_worker=SimpleNamespace(is_alive=lambda:True)
         cameras=[]
         # Probe lifecycle is tested at the process facade boundary here;
         # real spawn/IPC and blocked SDK calls have their own camera_process_test.
-        def make_camera(cfg, start_timeout, stop_timeout, mode):
-            c=Camera();cameras.append(c);return CameraPump(c,stop_timeout,mode)
+        def make_camera(cfg, start_timeout, stop_timeout, mode, **kwargs):
+            c=Camera();cameras.append(c);return CameraPump(c,stop_timeout,mode,1.)
         with patch('mission.camera_process.CameraProcess',side_effect=make_camera):
             p.resume_camera();self.assertTrue(p.sensors_ready())
             first_stamp=p.camera.last_frame_timing['color_system_ns']
@@ -349,22 +354,22 @@ class StartupTests(unittest.TestCase):
 
     def test_camera_repeated_frames_do_not_pass_probe(self):
         p=Planning.__new__(Planning)
-        p.cfg={'startup':{'camera_probe_frames':3,'camera_probe_timeout_s':.05,'camera_stop_timeout_s':2.},'execution':{'camera_max_age_s':.6}}
-        p.grasp={'camera':{'fps':30}};p.camera=None;p.camera_mode='unverified';p.camera_error=''
+        p.cfg={'startup':{'camera_probe_frames':3,'camera_probe_timeout_s':.05,'camera_stop_timeout_s':2.,'camera_frame_wait_timeout_s':1.,'camera_ipc_poll_s':.02},'execution':{'camera_max_age_s':.6}}
+        p.grasp={'camera':{'fps':30,'processing_mode':'continuous'}};p.camera=None;p.camera_mode='unverified';p.camera_error=''
         p.startup_checks=dict(geometry=True,yolo=True,graspnet=True,camera=False)
         camera=Camera();original=camera.get_frame;stamp=time.time_ns()
         def repeated():
             frames=original();camera.last_frame_timing={'color_system_ns':stamp,'depth_system_ns':stamp,'color_global_ns':stamp,'depth_global_ns':stamp};return frames
         camera.get_frame=repeated
         with patch('mission.camera_process.CameraProcess',
-                   side_effect=lambda cfg,start_timeout,stop_timeout,mode:CameraPump(camera,stop_timeout,mode)):
+                   side_effect=lambda cfg,start_timeout,stop_timeout,mode,**kwargs:CameraPump(camera,stop_timeout,mode,1.)):
             with self.assertRaisesRegex(ValueError,'CAMERA_PROBE_TIMEOUT'):p.resume_camera()
         self.assertEqual(p.camera_mode,'failed');self.assertTrue(camera.closed)
 
     def test_camera_retry_discards_expired_frame_without_hiding_fault(self):
         from unittest.mock import Mock
         p=Planning.__new__(Planning)
-        p.cfg={'execution':{'camera_admission_attempts':3}}
+        p.cfg={'execution':{'camera_admission_attempts':3,'camera_admission_candidates':1}}
         p.compute_metrics={};p.collision=SimpleNamespace(check_deadline=Mock())
         result=object()
         p._frame_once=Mock(side_effect=[ValueError('RGBD_STALE_OR_REPEATED'),result])

@@ -30,7 +30,7 @@ class Fixture:
         cfg['frames']['vehicle_to_mount']=copy.deepcopy(cfg['frames']['vehicle_to_mount_candidate'])
         self.m=Mission(cfg,'synthetic-coordinator');self.frames=FrameChain(cfg)
         self.branch=branch;self.effects=[];self.commands=0
-        self.r3=dict(state='ACTIVE',phase='RL_ZERO',operation_profile='full_mission',capabilities={'arm_motion':True},fault_latched=False,controller_session_id='r3',navigation_session_id='nav',motion_command=[0,0,0])
+        self.r3=dict(state='ACTIVE',phase='RL_ZERO',operation_profile='full_navigation_mission',capabilities={'arm_motion':True},fault_latched=False,controller_session_id='r3',navigation_session_id='nav',motion_command=[0,0,0])
         self.nav=dict(session_id='nav',navigation_ready=True,goal=dict(revision=0,stamp_ns=0,state='IDLE'))
         self.owner=dict(owner_session_id='arm',mission_capable=True,arm_emergency_validated=False,q=[0.]*7,feedback_ready=True,target_valid=True,arm_home_ready=True,gripper_hold_confirmed=False,gripper_command_active=False,grasp_verification="stub",mission_id=0,mission_state='IDLE')
         self.perception=dict(ready=True)
@@ -166,6 +166,8 @@ class Integration(unittest.TestCase):
         planner=Planning.__new__(Planning);planner.cfg=copy.deepcopy(CFG)
         planner.grasp={'robot':{'rars01':{'position_velocity_limits_rad_s':[1.]*6+[.1],
             'command_rate_hz':100,'max_grasp_width_m':.08},'ready_pose':{'duration':1.}}}
+        planner.grasp['robot'].setdefault('gripper',{'rars01':{'closed_position_rad':0.}})
+        planner.grasp['robot'].setdefault('motion',{}).setdefault('minimum_duration_s',3.5)
         planner.geometry=SimpleNamespace(motor_angle_for_width=lambda width:.8)
         planner.collision_scene=lambda sample: {'fixture':'scene'}
         planner.collision=SimpleNamespace(check=Mock(return_value=True),last_reason='BLOCKED',last_failure='BLOCKED')
@@ -802,6 +804,8 @@ class Integration(unittest.TestCase):
         planner=Planning.__new__(Planning);planner.cfg=copy.deepcopy(CFG)
         planner.cfg['search']['speed_rad_s']=.01
         planner.grasp={'robot':{'rars01':{'position_velocity_limits_rad_s':[1.]*7,'command_rate_hz':100}}}
+        planner.grasp['robot'].setdefault('gripper',{'rars01':{'closed_position_rad':0.}})
+        planner.grasp['robot'].setdefault('motion',{}).setdefault('minimum_duration_s',3.5)
         start=np.zeros(7);target=np.array([.1,0,0,0,0,0])
         regular=planner.samples(start,[target],.1)
         scanning=planner.samples(start,[target],.1,search=True)
@@ -1031,6 +1035,8 @@ class Integration(unittest.TestCase):
         from mission.planning import Planning
         planner=Planning.__new__(Planning);planner.cfg=cfg;planner.frames=chain
         planner.grasp={'robot':{'rars01':{'command_rate_hz':100,'position_velocity_limits_rad_s':[1.]*7}}}
+        planner.grasp['robot'].setdefault('gripper',{'rars01':{'closed_position_rad':0.}})
+        planner.grasp['robot'].setdefault('motion',{}).setdefault('minimum_duration_s',3.5)
         snapshot=SceneSnapshot(body,tuple([0.]*7),tuple([0.,.8,-1.5]*4),now,now,'arm')
         context=dict(body=body,odom_vehicle=vehicle,odom_mono_ns=now,legs=list(snapshot.legs),legs_ns=now,feedback_ns=now,owner_session_id='arm',scene_snapshot=snapshot.data())
         np.testing.assert_allclose(planner.collision_scene(context)['map_body'],body.map_body,atol=1e-12)
@@ -1168,6 +1174,8 @@ class Integration(unittest.TestCase):
             q=[0.]*6,q7=[0.]*7,scene_snapshot=scene)
         planner=Planning.__new__(Planning);planner.cfg=f.m.cfg;planner.frames=f.frames
         planner.grasp={'robot':{'rars01':{'command_rate_hz':100,'position_velocity_limits_rad_s':[1.]*7}}}
+        planner.grasp['robot'].setdefault('gripper',{'rars01':{'closed_position_rad':0.}})
+        planner.grasp['robot'].setdefault('motion',{}).setdefault('minimum_duration_s',3.5)
         checked=[];geometry=[]
         planner.collision=SimpleNamespace(validated_scene=lambda *args:checked.append('fresh admission'),
             check=lambda points,scene,payload:geometry.append(copy.deepcopy(scene)) or True,
@@ -1422,6 +1430,8 @@ class Integration(unittest.TestCase):
         from mission.planning import Planning
         planner=Planning.__new__(Planning);planner.cfg=copy.deepcopy(CFG)
         planner.grasp={'robot':{'rars01':{'position_velocity_limits_rad_s':[1.]*7,'command_rate_hz':100}}}
+        planner.grasp['robot'].setdefault('gripper',{'rars01':{'closed_position_rad':0.}})
+        planner.grasp['robot'].setdefault('motion',{}).setdefault('minimum_duration_s',3.5)
         start=np.zeros(7);start[1]=-.00057220459;start[6]=-.0036
         points=planner.samples(start,[np.zeros(6)],1.)
         self.assertGreaterEqual(points[:,1].min(),0.);self.assertGreaterEqual(points[:,6].min(),0.)

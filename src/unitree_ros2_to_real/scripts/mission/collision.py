@@ -130,9 +130,9 @@ class Collision:
         self.data,self.gdata=self.model.createData(),self.geom.createData()
         self.margin=float(cfg['collision']['margin_m'])
         if not np.isfinite(self.margin) or self.margin<=0:raise ValueError('COLLISION_MARGIN_INVALID')
-        self.broadphase_enabled=cfg['collision'].get('broadphase_enabled',True)
-        self.broadphase_padding=float(cfg['collision'].get('broadphase_padding_m',1e-9))
-        self.check_timeout_s=cfg['collision'].get('check_timeout_s',20.)
+        self.broadphase_enabled=cfg['collision']['broadphase_enabled']
+        self.broadphase_padding=float(cfg['collision']['broadphase_padding_m'])
+        self.check_timeout_s=cfg['collision']['check_timeout_s']
         if (type(self.broadphase_enabled) is not bool or not np.isfinite(self.broadphase_padding)
                 or self.broadphase_padding<=0 or (self.check_timeout_s is not None and (not np.isfinite(self.check_timeout_s) or self.check_timeout_s<=0))):
             raise ValueError('COLLISION_COMPUTE_SETTINGS_INVALID')
@@ -288,10 +288,10 @@ class Collision:
         state,legs=np.asarray(state,dtype=float),np.asarray(legs,dtype=float)
         if state.shape!=(7,) or legs.shape!=(12,) or not np.isfinite(np.r_[state,legs]).all():raise ValueError('INVALID_JOINT_STATE')
         q=self.pin.neutral(self.model)
-        width=measured_gripper_width(self.gripper,float(state[6]),self.cfg['collision'].get('gripper_closed_measurement_tolerance_rad',0.))
+        width=measured_gripper_width(self.gripper,float(state[6]),self.cfg['collision']['gripper_closed_measurement_tolerance_rad'])
         for (name,k,lower,upper),value in zip(self._joint_mapping,(*legs,*state[:6],width/2,width/2)):
             q[k]=validate_geometry_joint(name,value,lower,upper,
-                self.cfg['collision'].get('arm_joint_measurement_tolerance_rad',0.))
+                self.cfg['collision']['arm_joint_measurement_tolerance_rad'])
         self.pin.forwardKinematics(self.model,self.data,q);self.pin.updateFramePlacements(self.model,self.data)
         self.pin.updateGeometryPlacements(self.model,self.data,self.geom,self.gdata)
         poses=self.rigid_placements([t.homogeneous for t in self.gdata.oMg])

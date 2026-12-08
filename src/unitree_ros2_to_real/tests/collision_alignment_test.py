@@ -225,7 +225,8 @@ class Alignment(unittest.TestCase):
   full=copy.deepcopy(CFG);full['collision']['environment_enabled']=True
   for name in ('floor_z_in_map_m_missing','scene_revision_missing'):
    self.assertIn(name,blockers(full))
-  self.assertTrue(environment_checks_enabled({})) # old configs retain full checks
+
+  with self.assertRaises(KeyError):environment_checks_enabled({}) # mandatory configuration, no fallback
   for value in (None,'false',0,1):
    with self.assertRaises(ValueError):environment_checks_enabled(dict(environment_enabled=value))
   c=copy.copy(self.c);c.cfg=copy.deepcopy(CFG)

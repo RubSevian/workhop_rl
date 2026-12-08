@@ -1,4 +1,6 @@
 #pragma once
+#include <cmath>
+#include <stdexcept>
 #include "safety_io.hpp"
 #include "system_state.hpp"
 #include "system_readiness.hpp"
@@ -32,11 +34,11 @@ struct R3Profile {
  int policy_period_ms=20,port_period_ms=10,status_period_ms=100;
  int sdk_query_period_ms=100,sdk_query_timeout_ms=2000,sdk_release_timeout_ms=8000;
  double lowcmd_discovery_timeout_s=20,lowcmd_clear_duration_s=.5;
- double vx_bound=.20,vy_bound=.10,wz_bound=.10,max_command_duration_s=1;
  std::optional<std::array<double,3>> remote_stick_bounds;
  std::optional<std::array<double,3>> navigation_bounds;
- std::array<double,3> NavigationBounds() const {return navigation_bounds.value_or(std::array<double,3>{vx_bound,vy_bound,wz_bound});}
- std::array<double,3> RemoteBounds() const {return remote_stick_bounds.value_or(std::array<double,3>{vx_bound,vy_bound,wz_bound});}
+ std::array<double,3> NavigationBounds() const {if(!navigation_bounds)throw std::invalid_argument("Missing motion_limits.full_navigation_mission");return *navigation_bounds;}
+ std::array<double,3> RemoteBounds() const {if(!remote_stick_bounds)throw std::invalid_argument("Missing motion_limits.remote_rl");return *remote_stick_bounds;}
+ double remote_deadband=0.;
  double q_capture_tolerance=.01;
  double arm_home_timeout_s=10,arm_home_settle_s=.2,lie_down_timeout_s=12,lie_down_tolerance=.15,lie_down_settle_s=.2;
  int deadline_burst_limit=3;
@@ -74,7 +76,7 @@ struct PolicyTicket {
 };
 class R3Supervisor {
  public:
- explicit R3Supervisor(R3Profile profile,OperationProfile operation=OperationProfile::REMOTE_TEST);
+ explicit R3Supervisor(R3Profile profile,OperationProfile operation=OperationProfile::REMOTE_RL);
  R3Reply Dispatch(SystemEvent event,SafetyTime now,SystemPhase phase=SystemPhase::DISARMED);
  R3Reply DispatchEvents(std::span<const SystemEvent> events,SafetyTime now);
  SystemState system_state() const {return system_state_;}
@@ -106,13 +108,13 @@ class R3Supervisor {
  R3Reply RequestLieDown(SafetyTime now);
  R3Reply ControlledAbort(SafetyTime now);
  R3Reply Emergency(SafetyTime now);
- R3Reply ManualCommand(const std::array<double,3>& command,double duration_s,SafetyTime now);
  R3Reply RemoteTestCommand(const std::array<double,3>& command,SafetyTime now);
  R3Reply NavigationCommand(const std::array<double,3>& command,SafetyTime now);
  R3Reply RequestReturnToStock(SafetyTime now);
  void ConfirmStockObserved(SafetyTime now);
  void ConfirmOutputStopped();
  void Fault(const std::string& reason,SafetyTime now);
+ R3Reply CommandTimeout(SafetyTime now);
  void RenewDeadman(SafetyTime now);
  std::optional<PolicyTicket> BeginPolicy(SafetyTime now);
  bool PolicyResult(const PolicyTicket& ticket,const std::array<float,12>& motor_q,double elapsed_ms,SafetyTime now);
@@ -201,7 +203,7 @@ class R3Supervisor {
  bool navigation_active_=false,reset_policy_=false,arm_hold_request_=false,have_policy_=false;
  std::array<float,12> start_{},target_{},policy_q_{};
  std::array<double,3> command_{};
- SafetyTime transition_{},command_stamp_{},command_end_{},policy_stamp_{},policy_observation_stamp_{};
+ SafetyTime transition_{},command_stamp_{},policy_stamp_{},policy_observation_stamp_{};
  bool have_command_=false;
  size_t deadline_misses_=0;int deadline_burst_=0;
  uint64_t policy_generation_=0,next_policy_id_=0;

@@ -3,6 +3,7 @@
 The ROS process never executes SDK open/read/close, even in a Python thread.
 Original exposure timestamps accompany every frame and freshness observation.
 """
+import math
 import importlib
 import os
 import multiprocessing as mp
@@ -16,7 +17,7 @@ def sys_platform_linux():
     return sys.platform.startswith("linux")
 
 
-def _camera_child(pipe, grasp, stop_timeout, mode, factory, parent_pid):
+def _camera_child(pipe, grasp, stop_timeout, mode, factory, parent_pid, frame_wait_timeout_s, ipc_poll_s):
     # Linux camera child must not retain USB if the owning process disappears.
     if sys_platform_linux():
         import ctypes
@@ -29,11 +30,11 @@ def _camera_child(pipe, grasp, stop_timeout, mode, factory, parent_pid):
         source = getattr(importlib.import_module(module), name)(grasp)
         source.open()
         from .planning import CameraPump
-        pump = CameraPump(source, stop_timeout, mode)
+        pump = CameraPump(source, stop_timeout, mode, frame_wait_timeout_s)
         pipe.send(('ready', pump.K))
         frame_wait_s=frame_send_s=max_frame_wait_s=max_frame_send_s=0.
         while True:
-            if pipe.poll(.02):
+            if pipe.poll(ipc_poll_s):
                 command = pipe.recv()
                 if command == 'close':break
                 if command == 'frame':
@@ -71,15 +72,17 @@ def _camera_child(pipe, grasp, stop_timeout, mode, factory, parent_pid):
 
 class CameraProcess:
     def __init__(self, grasp, start_timeout_s, stop_timeout_s, processing_mode,
-                 factory='drivers.camera:make_camera'):
+                 factory='drivers.camera:make_camera', *, frame_wait_timeout_s, ipc_poll_s):
+        if any(type(v) not in (int,float) or not math.isfinite(v) or v<=0 for v in (start_timeout_s,stop_timeout_s,frame_wait_timeout_s,ipc_poll_s)):
+            raise ValueError('Invalid configured camera process timing')
         self.condition=threading.Condition();self.send_lock=threading.Lock()
         self.K=None;self.last_frame_timing=None;self.health=None;self.error=''
         self.frame=None;self.frame_error='';self.pending=False;self.closed=False
-        self.stop_timeout_s=stop_timeout_s
+        self.stop_timeout_s=stop_timeout_s;self.frame_wait_timeout_s=frame_wait_timeout_s
         ctx=mp.get_context('spawn')
         self.pipe, child=ctx.Pipe()
         self.process=ctx.Process(target=_camera_child,
-            args=(child,grasp,stop_timeout_s,processing_mode,factory,os.getpid()),daemon=True,name='rgbd-sdk')
+            args=(child,grasp,stop_timeout_s,processing_mode,factory,os.getpid(),frame_wait_timeout_s,ipc_poll_s),daemon=True,name='rgbd-sdk')
         self.process.start();child.close()
         self.receiver=threading.Thread(target=self._receive,daemon=True,name='rgbd-ipc')
         self.receiver.start()
@@ -155,7 +158,7 @@ class CameraProcess:
             if self.frame is None and not self.pending and not self.frame_error:
                 self.pending=True
                 with self.send_lock:self.pipe.send('frame')
-            if not self.condition.wait_for(lambda:self.frame is not None or self.frame_error or self.error or self.closed,1.):
+            if not self.condition.wait_for(lambda:self.frame is not None or self.frame_error or self.error or self.closed,self.frame_wait_timeout_s):
                 raise ValueError('RGBD_TIMEOUT')
             if self.closed:raise ValueError('RGBD_CLOSED')
             if self.error:raise ValueError('RGBD_ACQUISITION_FAILED:'+self.error)

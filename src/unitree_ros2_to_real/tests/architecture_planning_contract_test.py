@@ -143,6 +143,8 @@ class PlanningContracts(unittest.TestCase):
         p.grasp={'robot':{'motion':{'pregrasp_duration_s':1.,'grasp_duration_s':1.,'retreat_duration_s':1.},
                          'rars01':{'command_rate_hz':100.,'position_velocity_limits_rad_s':[1.]*7},
                          'gripper':{'rars01':{'closed_position_rad':0.}}}}
+        p.grasp['robot'].setdefault('gripper',{'rars01':{'closed_position_rad':0.}})
+        p.grasp['robot'].setdefault('motion',{}).setdefault('minimum_duration_s',3.5)
         p.collision=NS(check_deadline=lambda:None,validated_scene=lambda *a,**k:None,
                        check=lambda *a,**k:(_ for _ in ()).throw(AssertionError('geometry rerun')))
         return p,sample
@@ -326,7 +328,7 @@ class PlanningContracts(unittest.TestCase):
             return dict(grasps=np.zeros((1,17)),elapsed_s=.1)
         p.worker=NS(infer=infer);p.camera=NS(K=np.eye(3))
         # This test isolates snapshot admission; membership has its own RGB-D tests.
-        p.cfg['target_binding']={'enabled':False}
+        p.cfg['target_binding']=dict(p.cfg['target_binding'],enabled=False)
         p.grasp['graspnet']=dict(num_point=1,min_depth=.1,max_depth=2.,collision_thresh=.01,
                                 voxel_size=.01,target_margin_px=0,target_expand_ratio=1.,worker_timeout_s=1.)
         p.grasp['robot']['rars01'].update(max_grasp_width_m=.1,max_grasp_depth_m=.1)
@@ -401,7 +403,7 @@ class PlanningContracts(unittest.TestCase):
             return dict(grasps=np.zeros((1,17)),elapsed_s=.1)
         p.worker=NS(infer=infer);p.camera=NS(K=np.eye(3))
         # This test isolates snapshot admission; membership has its own RGB-D tests.
-        p.cfg['target_binding']={'enabled':False}
+        p.cfg['target_binding']=dict(p.cfg['target_binding'],enabled=False)
         p.grasp['graspnet']=dict(num_point=1,min_depth=.1,max_depth=2.,collision_thresh=.01,
                                 voxel_size=.01,target_margin_px=0,target_expand_ratio=1.,worker_timeout_s=1.)
         p.grasp['robot']['rars01'].update(max_grasp_width_m=.1,max_grasp_depth_m=.1)

@@ -2,6 +2,7 @@
 import json
 import queue
 import threading
+import math
 from types import SimpleNamespace as NS
 from pathlib import Path
 import sys
@@ -9,6 +10,7 @@ sys.path.insert(0,str(Path(__file__).parent))
 import first_grasp_mission_test as integration
 from grasp_perception import Perception
 from mission.compute_cancel import ComputeCancellation
+import pytest
 
 
 def search():
@@ -17,18 +19,28 @@ def search():
     return f,r
 
 
-def test_342ms_negative_result_advances_search_and_common_ttl_is_unchanged():
-    f,request=search();r=f.compute(request);r['found']=False
-    f.now+=.322;f.feed()  # feed advances the fixture clock by another 20 ms
+@pytest.mark.parametrize('age',(.394169952,.428900672,.499,.500,.500000001,.501))
+@pytest.mark.parametrize('found',(False,True))
+def test_configured_500ms_boundary_and_recorded_delays(age,found):
+    f,request=search();r=f.compute(request);r['found']=found
+    now=float(math.ceil(f.now)+1)
+    r['observed_ns']=round((now-age)*1e9)
+    f.now=now-.02;f.feed()
     assert f.m.cfg['execution']['heartbeat_ttl_s']==.25
-    assert f.m.result(r,f.now)
-    assert f.m.state!='BLOCKED'
-    assert f.m.last_result_diagnostic['result_ttl_s']==.35
+    assert f.m.cfg['execution']['detection_result_ttl_s']==.5
+    accepted=f.m.result(r,now)
+    assert accepted==(age<=.5)
+    assert f.m.last_result_diagnostic['result_ttl_s']==.5
+    if accepted:
+        assert f.m.state!='BLOCKED'
+    else:
+        assert f.m.object_anchor is None and f.m.retry_operation=='detect'
+        assert not any(kind=='trajectory' for kind,_ in f.m.effects)
 
 
 def test_stale_positive_is_discarded_and_only_one_fresh_request_is_allowed():
     f,request=search();r=f.compute(request)
-    f.now+=.36;f.feed()
+    f.now+=.50;f.feed()
     assert not f.m.result(r,f.now)
     assert f.m.object_anchor is None and f.m.pending is None
     assert f.m.retry_operation=='detect' and not f.m.effects
@@ -39,14 +51,14 @@ def test_stale_positive_is_discarded_and_only_one_fresh_request_is_allowed():
     assert len(requests)==1 and requests[0]['id']!=request['id']
     assert requests[0]['operation']=='detect'
     assert not any(k=='trajectory' for k,_ in effects)
-    late=f.compute(requests[0]);f.now+=.36;f.feed()
+    late=f.compute(requests[0]);f.now+=.50;f.feed()
     assert not f.m.result(late,f.now)
     assert f.m.state=='BLOCKED' and f.m.reason=='DETECTION_RESULT_RETRY_EXHAUSTED'
     assert f.m.object_anchor is None and since is not None
 
 
 def test_cancel_prevents_retry_and_late_target_admission():
-    f,request=search();r=f.compute(request);f.now+=.36;f.feed()
+    f,request=search();r=f.compute(request);f.now+=.50;f.feed()
     f.m.result(r,f.now);f.m.cancel(f.now,'OPERATOR_CANCEL')
     f.now+=.3;effects=f.tick(False)
     assert not any(k=='compute' for k,_ in effects)
@@ -55,7 +67,7 @@ def test_cancel_prevents_retry_and_late_target_admission():
 
 def test_retry_requires_zero_command_and_has_existing_recovery_deadline():
     for fail in ('motion','deadline'):
-        f,request=search();r=f.compute(request);f.now+=.36;f.feed();f.m.result(r,f.now)
+        f,request=search();r=f.compute(request);f.now+=.50;f.feed();f.m.result(r,f.now)
         if fail=='motion':f.r3.update(phase='RL_ACTIVE',motion_command=[.1,0,0]);f.now+=.3
         else:f.now+=31
         effects=f.tick(False)
@@ -77,3 +89,19 @@ def test_delivery_preserves_completion_timestamp_and_honors_cancellation():
         assert len(sent)==(0 if cancelled else 1)
         if sent:
             assert sent[0]['observed_ns']==1 and sent[0]['publish_started_ns']>1
+
+
+def test_prepared_motion_is_not_current_after_cancel_or_replacement():
+    f,_=search();f.m.pending=None
+    f.m.request('scan_step',f.now)
+    compute=f.m.drain()[-1][1]
+    assert f.m.effect_current('compute',compute)
+    assert f.m.result(f.compute(compute),f.now)
+    trajectory=next(data for kind,data in f.m.drain() if kind=='trajectory')
+    assert not f.m.effect_current('compute',compute)
+    assert f.m.effect_current('trajectory',trajectory)
+    f.m.pending['id']+=1
+    assert not f.m.effect_current('trajectory',trajectory)
+    f.m.pending['id']-=1
+    f.m.cancel(f.now,'OPERATOR_CANCEL')
+    assert not f.m.effect_current('trajectory',trajectory)

@@ -18,7 +18,7 @@ monitor=importlib.util.module_from_spec(spec);spec.loader.exec_module(monitor)
 
 class MonitorTests(unittest.TestCase):
     def test_thirty_seconds_steady_rl_zero_is_silent(self):
-        m=OperatorEvents();s=dict(state='ACTIVE',phase='RL_ZERO',operation_profile='full_mission',
+        m=OperatorEvents();s=dict(state='ACTIVE',phase='RL_ZERO',operation_profile='full_navigation_mission',
             phase_warnings=[],blockers=[],arm_ready=True,navigation_ready=True,perception_ready=True)
         self.assertIsNotNone(m.observe('r3',s,0,0))
         for tick in range(1,3001):
@@ -31,7 +31,7 @@ class MonitorTests(unittest.TestCase):
         self.assertIsNone(m.observe('r3',s,3002,3002))
 
     def test_modes_and_readiness_in_all_five_components(self):
-        cases={'r3':('operation_profile','full_mission','remote_test','arm_ready'),
+        cases={'r3':('operation_profile','full_navigation_mission','remote_rl','arm_ready'),
                'nav':('input_mode','stack','external','navigation_ready'),
                'mission':('test_mode','full','ready_observe','ready'),
                'perception':('camera_mode','standby','active','ready'),

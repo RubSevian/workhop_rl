@@ -11,7 +11,7 @@ from mission.collision import CollisionCancelled,CollisionComputeTimeout
 
 
 def worker(**options):
-    cfg=dict(compute=dict(inference_nice=0),**options)
+    cfg=dict(compute=dict(inference_nice=0,collision_ipc_poll_s=.02,collision_stop_timeout_s=1.,collision_io_join_timeout_s=.2),**options)
     local=Checker(cfg)
     return CollisionProcess(local,cfg,None,factory='collision_process_fixture:make_checker',startup_s=5.)
 
@@ -105,7 +105,7 @@ def test_unresponsive_cancel_is_terminated_and_never_reused():
 
 def test_startup_failure_and_timeout_are_bounded():
     with pytest.raises(ValueError,match='START_FAILED'):worker(start_error=True)
-    cfg=dict(compute=dict(inference_nice=0),start_delay=5.)
+    cfg=dict(compute=dict(inference_nice=0,collision_ipc_poll_s=.02,collision_stop_timeout_s=1.,collision_io_join_timeout_s=.2),start_delay=5.)
     with pytest.raises(ValueError,match='START_TIMEOUT'):
         CollisionProcess(Checker(cfg),cfg,None,factory='collision_process_fixture:make_checker',startup_s=.05)
 

@@ -15,7 +15,7 @@ class ContractTests(unittest.TestCase):
         from mission.publisher_cache import PublisherCache
         p=NS(publisher_cache=PublisherCache(('compute',)),receipts=NS(publish=lambda msg:None),short_journal=None,backend=object(),busy=False,count_publishers=lambda _:1,controlled_stop=True,
              r3_phase='ARM_RETURN_HOME',vision_cancel_complete=False,last_request=0,request_session='',
-             compute_cancel=ComputeCancellation(),jobs=queue.Queue(),cfg={'execution':{'heartbeat_ttl_s':.25}})
+             compute_cancel=ComputeCancellation(),jobs=queue.Queue(),cfg={'execution':{'heartbeat_ttl_s':.25,'compute_acceptance_timeout_s':2.,'compute_request_max_age_s':1.}})
         p.refresh_publisher_cache=lambda:p.publisher_cache.refresh(p.count_publishers)
         r=dict(id=7,session_id='m',navigation_session_id='nav',owner_session_id='arm',goal_revision=1,operation='home',observed_ns=time.monotonic_ns())
         msg=NS(data=json.dumps(r));gp.Perception.request(p,msg)
@@ -51,7 +51,7 @@ class ContractTests(unittest.TestCase):
             cancel_future=None,owner_cancel_ack=True,cancel_retry_at=0.,stop_home=None,stop_home_attempted=False,
             home_dispatch=HomeDispatch(),stop_home_status=None,stop_home_result='',
             get_logger=lambda:NS(info=lambda msg:None),grip_observer=None,grip_error='',grip_log=None,
-            cfg={'collision':{}})
+            cfg={'collision':{'payload_enabled':True,'environment_enabled':True}})
         with patch.object(gm,'dispatch_pending',lambda *args:None):
             gm.Coordinator.tick(s)
             self.assertFalse(health[-1]['ready']);self.assertFalse(sent)

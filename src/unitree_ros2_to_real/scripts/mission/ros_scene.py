@@ -4,6 +4,7 @@ import json
 import time
 import threading
 from collections import deque
+from itertools import groupby
 import numpy as np
 from scipy.spatial.transform import Rotation
 from rclpy.time import Time
@@ -96,7 +97,7 @@ class ROSBodySource:
     def __init__(self,node,cfg):
         self.node,self.cfg=node,cfg
         self.buffer=BodyTransformBuffer(cfg['frames']['odometry_buffer_size'])
-        self.listener=TransformListener(self.buffer,node,cfg['frames'].get('scene_receive_depth',32))
+        self.listener=TransformListener(self.buffer,node,cfg['frames']['scene_receive_depth'])
         self.provider=BodyPoseProvider(cfg)
         self.pending=deque(maxlen=cfg['frames']['odometry_buffer_size'])
         self.last_input_stamp=0;self.input_fault=''
@@ -107,7 +108,7 @@ class ROSBodySource:
         self.receive_stats=dict(callbacks=0,messages=0,max_batch=0)
 
     def push_batch(self,subscription,first):
-        batch=take_batch(subscription,first,self.cfg['frames'].get('scene_receive_depth',32))
+        batch=take_batch(subscription,first,self.cfg['frames']['scene_receive_depth'])
         self.receive_stats['callbacks']+=1
         self.receive_stats['messages']+=len(batch)
         self.receive_stats['max_batch']=max(self.receive_stats['max_batch'],len(batch))
@@ -129,8 +130,8 @@ class ROSBodySource:
         for future TF. One executor-owned owner observation covers the batch.
         """
         result=[];history_pairs=0;live_added=False;fallbacks=0;started=time.monotonic_ns()
-        limit=self.cfg['frames'].get('scene_pair_batch_size',32)
-        budget=round(self.cfg['frames'].get('scene_pair_batch_budget_s',.01)*1e9)
+        limit=self.cfg['frames']['scene_pair_batch_size']
+        budget=round(self.cfg['frames']['scene_pair_batch_budget_s']*1e9)
         if self.input_fault:
             self.provider.fault=self.input_fault
             raise ValueError(self.input_fault)
@@ -211,20 +212,17 @@ class ROSBodySource:
         latest_stamp=latest.header.stamp.sec*10**9+latest.header.stamp.nanosec
         d['latest_tf_stamp_ns']=latest_stamp
         attempts=0
-        indexed=self.cfg['frames'].get('tf_index_enabled',False)
+        indexed=self.cfg['frames']['tf_index_enabled']
         received=None if indexed else {self.buffer.sample_key(t):t for t in self.buffer.samples}
         d.update(tf_samples=self.buffer.received_count() if indexed else len(received),candidate_reason='',candidate_position_error_m=None,candidate_quaternion_error=None,
                  using_previous_pair=self.provider.last is not None)
         d.update(reason='BODY_TF_WAITING',detail='No fresh odometry with an available TF')
         messages=reversed(self.pending)
         if oldest_first:
-            # Try the latest received revision at each stamp first, while
-            # advancing stamps forwards so provider continuity is never reset.
-            groups={}
-            for msg in self.pending:
-                stamp=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
-                groups.setdefault(stamp,[]).append(msg)
-            messages=(msg for stamp in sorted(groups) for msg in reversed(groups[stamp]))
+            # push() enforces timestamp order. Group only the visited stamps,
+            # trying their newest revisions first without sorting the queue.
+            groups=groupby(self.pending,lambda msg:msg.header.stamp.sec*10**9+msg.header.stamp.nanosec)
+            messages=(msg for _,revisions in groups for msg in reversed(list(revisions)))
         for msg in messages:
             stamp=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
             if stamp>latest_stamp:continue
@@ -281,8 +279,9 @@ class ROSBodySource:
         at=Time(nanoseconds=stamp)
         vehicle=self.buffer.lookup_transform('map','vehicle',at)
         state=self.buffer.lookup_transform('map','aft_mapped',at)
-        for parent,child in (('map','camera_init'),('aft_mapped','vehicle')):
-            fixed=transform_matrix(self.buffer.lookup_transform(parent,child,at).transform)
+        map_camera_init=transform_matrix(self.buffer.lookup_transform('map','camera_init',at).transform)
+        aft_vehicle=transform_matrix(self.buffer.lookup_transform('aft_mapped','vehicle',at).transform)
+        for fixed in (map_camera_init,aft_vehicle):
             graph.append(np.round(fixed,12).tobytes())
         revision=hashlib.sha256(b'|'.join(graph)).hexdigest()
         if (vehicle.header.frame_id!='map' or vehicle.child_frame_id!='vehicle'
@@ -291,7 +290,7 @@ class ROSBodySource:
         p,q=msg.pose.pose.position,msg.pose.pose.orientation
         expected=pose_matrix([p.x,p.y,p.z,q.x,q.y,q.z,q.w])
         if msg.header.frame_id!='map':
-            expected=transform_matrix(self.buffer.lookup_transform('map',msg.header.frame_id,at).transform)@expected
+            expected=map_camera_init@expected
         actual=transform_matrix(state.transform)
         a=Rotation.from_matrix(actual[:3,:3]).as_quat();b=Rotation.from_matrix(expected[:3,:3]).as_quat()
         if (np.max(np.abs(actual[:3,3]-expected[:3,3]))>self.cfg['limits']['tf_position_tolerance_m']

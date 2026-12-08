@@ -128,7 +128,7 @@ def test_perception_passes_fresh_owner_without_renewing_duplicate_or_lost_source
                  take_batch=lambda subscription, msg, depth: [msg],
                  transient_scene_error=transient_scene_error)
     exec(compile(ast.Module(body=methods, type_ignores=[]), str(source), 'exec'), scope)
-    cfg = {'frames': {'max_state_skew_s': .05},
+    cfg = {'frames': {'max_state_skew_s': .05, 'arm_history_depth':1},
            'execution': {'heartbeat_ttl_s': .25},
            'limits': {'sensor_age_s': .5, 'arm_age_s': .5, 'legs_age_s': .5}}
     scene = SceneBuffer(cfg)

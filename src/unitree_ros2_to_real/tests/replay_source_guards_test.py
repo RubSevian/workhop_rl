@@ -22,7 +22,7 @@ for update in ({'ROS_DOMAIN_ID':'0'},{'ROS_LOCALHOST_ONLY':'0'},{'GO2_NETWORK_IN
 for update in ({'ROS_DOMAIN_ID':'229'},{}):
     args=[str(production),'--ros-args','-p','policy_worker_self_test_frames:=1','-p','motion_diagnostics_enabled:=false','-p','model_path:=/not-loaded.pt','-p','config_path:=/not-loaded.yaml']
     # Valid domain with a physical profile also has to fail before model load.
-    if not update:args+=['-p','operation_profile:=remote_test']
+    if not update:args+=['-p','operation_profile:=remote_rl']
     run=subprocess.run(args,env=base|update,capture_output=True,text=True,timeout=10)
     assert run.returncode==1 and 'Startup failed closed' in run.stderr+run.stdout
     assert 'Explicit existing config_path' not in run.stderr+run.stdout

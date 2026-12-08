@@ -3,13 +3,14 @@ import math
 import xml.etree.ElementTree as ET
 import yaml
 
-TARGET_BINDING_DEFAULTS=dict(enabled=False,finger_length_m=.08,finger_height_m=.03,voxel_size_m=.003,
-              min_target_voxels=10,min_target_fraction=.5)
+
 
 
 def validate_target_binding(options):
     if not isinstance(options,dict):raise ValueError('target_binding must be a mapping')
-    cfg=dict(TARGET_BINDING_DEFAULTS,**options)
+    cfg=dict(options)
+    required={'enabled','finger_length_m','finger_height_m','voxel_size_m','min_target_voxels','min_target_fraction'}
+    if set(cfg)!=required:raise ValueError('target_binding requires all configured fields')
     if type(cfg['enabled']) is not bool:raise ValueError('target_binding.enabled must be boolean')
     for key in ('finger_length_m','finger_height_m','voxel_size_m'):
         if type(cfg[key]) not in (int,float) or not math.isfinite(cfg[key]) or not 0<cfg[key]<=.2:
@@ -24,13 +25,13 @@ def validate_target_binding(options):
 
 
 def environment_checks_enabled(collision):
-    enabled = collision.get('environment_enabled', True)
+    enabled = collision['environment_enabled']
     if type(enabled) is not bool:
         raise ValueError('collision.environment_enabled must be a boolean')
     return enabled
 
 def payload_checks_enabled(collision):
-    enabled = collision.get('payload_enabled', True)
+    enabled = collision['payload_enabled']
     if type(enabled) is not bool:
         raise ValueError('collision.payload_enabled must be a boolean')
     return enabled
@@ -38,7 +39,7 @@ def payload_checks_enabled(collision):
 def apply_operator_trial(cfg, enabled):
     """Explicit staged commissioning, never physical qualification evidence."""
     if type(enabled) is not bool:raise ValueError('operator_trial must be boolean')
-    if enabled and cfg.get('test_mode','full')!='full':raise ValueError('operator_trial requires test_mode=full')
+    if enabled and cfg['test_mode']!='full':raise ValueError('operator_trial requires test_mode=full')
     cfg['operator_trial']=enabled
     return cfg
 
@@ -106,22 +107,22 @@ def load(path, workspace):
         request_max_age = admission.request_max_age
     acceptance_timeout(cfg)
     request_max_age(cfg)
-    period=cfg['execution'].get('publisher_check_period_s',.1)
-    age=cfg['execution'].get('publisher_check_max_age_s',.5)
+    period=cfg['execution']['publisher_check_period_s']
+    age=cfg['execution']['publisher_check_max_age_s']
     if (type(period) not in (int,float) or type(age) not in (int,float)
             or not math.isfinite(period) or not math.isfinite(age) or not 0<period<age<=.5):
         raise ValueError('invalid publisher check period/maximum age')
-    period=cfg['execution'].get('coordinator_publisher_check_period_s',.1)
-    age=cfg['execution'].get('coordinator_publisher_check_max_age_s',1.)
+    period=cfg['execution']['coordinator_publisher_check_period_s']
+    age=cfg['execution']['coordinator_publisher_check_max_age_s']
     if (type(period) not in (int,float) or type(age) not in (int,float)
             or not math.isfinite(period) or not math.isfinite(age) or not 0<period<age<=1.):
         raise ValueError('invalid coordinator publisher check period/maximum age')
-    cfg['target_binding']=validate_target_binding(cfg.get('target_binding',{}))
-    if type(cfg.get('local_height_filters_enabled',True)) is not bool:
+    cfg['target_binding']=validate_target_binding(cfg['target_binding'])
+    if type(cfg['local_height_filters_enabled']) is not bool:
         raise ValueError('local_height_filters_enabled must be boolean')
-    if cfg.get('test_mode','full') not in ('full','ready_observe'):
+    if cfg['test_mode'] not in ('full','ready_observe'):
         raise ValueError('invalid test_mode')
-    aliases=cfg.get('object_class_aliases',[])
+    aliases=cfg['object_class_aliases']
     if not isinstance(aliases,list) or any(not isinstance(name,str) or not name.strip() for name in aliases):
         raise ValueError('invalid object_class_aliases')
     if cfg['version'] != 1:
@@ -132,17 +133,17 @@ def load(path, workspace):
     navigation=yaml.safe_load(Path(cfg['paths']['navigation']).read_text())
     # This module is also loaded directly by launch via importlib (no package).
     for key, maximum in (('arm_r3_status_ttl_s', .50), ('nav_readiness_ttl_s', .50), ('mission_health_ttl_s', .50), ('r3_status_ttl_s', .50), ('nav_status_ttl_s', .60), ('perception_status_ttl_s', 1.50)):
-        value=cfg['execution'].get(key,cfg['execution']['heartbeat_ttl_s'])
+        value=cfg['execution'][key]
         if type(value) not in (int,float) or not math.isfinite(value) or not 0<value<=maximum:
             raise ValueError('invalid execution.'+key)
-    legs_age=cfg['frames'].get('leg_feedback_max_age_s',deployment['rars01']['feedback_timeout_s'])
-    nav_mission_ttl=navigation['bridge'].get('mission_health_timeout_s',.5)
+    legs_age=cfg['frames']['leg_feedback_max_age_s']
+    nav_mission_ttl=navigation['bridge']['mission_health_timeout_s']
     if (type(nav_mission_ttl) not in (int,float)
-            or nav_mission_ttl!=cfg['execution'].get('mission_health_ttl_s',cfg['execution']['heartbeat_ttl_s'])):
+            or nav_mission_ttl!=cfg['execution']['mission_health_ttl_s']):
         raise ValueError('mission_health_ttl_s must match navigation.bridge.mission_health_timeout_s')
     if type(legs_age) not in (int,float) or not math.isfinite(legs_age) or not 0<legs_age<=.5:
         raise ValueError('invalid frames.leg_feedback_max_age_s (maximum 0.5 s)')
-    arm_age=cfg['frames'].get('arm_feedback_max_age_s',deployment['rars01']['feedback_timeout_s'])
+    arm_age=cfg['frames']['arm_feedback_max_age_s']
     if type(arm_age) not in (int,float) or not math.isfinite(arm_age) or not 0<arm_age<=.5:
         raise ValueError('invalid frames.arm_feedback_max_age_s (maximum 0.5 s)')
     cfg['limits']={'legs_age_s':legs_age,'sensor_age_s':navigation['bridge'].get('tf_timeout_s',navigation['bridge']['sensor_timeout_s']),
@@ -172,21 +173,21 @@ def load(path, workspace):
                 raise ValueError(f'nonpositive {group}.{key}')
     if 'rrt_connect' in cfg['compute']:
         validate_rrt_config(cfg['compute']['rrt_connect'])
-    generations=cfg['compute'].get('grasp_generation_count',1)
+    generations=cfg['compute']['grasp_generation_count']
     if type(generations) is not int or not 1<=generations<=3:
         raise ValueError('compute.grasp_generation_count must be an integer in [1,3]')
     budget=cfg['compute'].get('grasp_generation_budget_s')
     if budget is not None and (type(budget) not in (int,float) or not math.isfinite(budget) or budget<=0):
         raise ValueError('compute.grasp_generation_budget_s must be null or finite and positive')
-    nice=cfg['compute'].get('inference_nice',0)
-    if type(cfg['compute'].get('collision_process',False)) is not bool:
+    nice=cfg['compute']['inference_nice']
+    if type(cfg['compute']['collision_process']) is not bool:
         raise ValueError('compute.collision_process must be boolean')
     if type(nice) is not int or not 0<=nice<=19:raise ValueError('compute.inference_nice must be in [0,19]')
     if type(cfg['compute']['cpu_threads']) is not int or cfg['compute']['cpu_threads']<1:
         raise ValueError('compute.cpu_threads must be a positive integer')
-    if type(cfg['compute'].get('grasp_full_diagnostics',True)) is not bool:
+    if type(cfg['compute']['grasp_full_diagnostics']) is not bool:
         raise ValueError('compute.grasp_full_diagnostics must be boolean')
-    if type(cfg['compute'].get('grasp_debug_enabled',False)) is not bool:
+    if type(cfg['compute']['grasp_debug_enabled']) is not bool:
         raise ValueError('compute.grasp_debug_enabled must be boolean')
     startup=cfg['startup']
     if type(startup['camera_probe_frames']) is not int or startup['camera_probe_frames']<1:
@@ -219,7 +220,7 @@ def load(path, workspace):
     if (type(observations) is not int or type(confirmations) is not int
             or not 1<=confirmations<=observations<=5):
         raise ValueError('search requires 1 <= confirmation_frames <= observations <= 5')
-    if cfg['refinement'].get('full_view_enabled',False):
+    if cfg['refinement']['full_view_enabled']:
         for key,maximum in (('frame_margin_fraction',.24),):
             value=cfg['refinement'].get(key)
             if type(value) not in (int,float) or not math.isfinite(value) or not 0<value<=maximum:
@@ -246,24 +247,24 @@ def load(path, workspace):
     for key in ('odometry_buffer_size','tf_lookup_attempts_per_tick'):
         if type(cfg['frames'][key]) is not int or cfg['frames'][key]<1:
             raise ValueError('invalid frames.'+key)
-    size=cfg['frames'].get('scene_pair_batch_size',32)
-    budget=cfg['frames'].get('scene_pair_batch_budget_s',.01)
+    size=cfg['frames']['scene_pair_batch_size']
+    budget=cfg['frames']['scene_pair_batch_budget_s']
     if (type(size) is not int or not 1<=size<=32 or type(budget) not in (int,float)
             or not math.isfinite(budget) or not 0<budget<=.05):
         raise ValueError('invalid frames scene pair batch')
     history=cfg['frames']['odometry_history_s']
-    depth=cfg['frames'].get('arm_history_depth',1)
+    depth=cfg['frames']['arm_history_depth']
     if type(depth) is not int or not 1<=depth<=400:
         raise ValueError('frames.arm_history_depth must be in [1,400]')
-    arm_tolerance=cfg['collision'].get('arm_joint_measurement_tolerance_rad',0.)
+    arm_tolerance=cfg['collision']['arm_joint_measurement_tolerance_rad']
     if type(arm_tolerance) not in (int,float) or not math.isfinite(arm_tolerance) or not 0<=arm_tolerance<=math.radians(2)+1e-12:
         raise ValueError('invalid collision.arm_joint_measurement_tolerance_rad')
-    grip_tolerance=cfg['collision'].get('gripper_closed_measurement_tolerance_rad',0.)
+    grip_tolerance=cfg['collision']['gripper_closed_measurement_tolerance_rad']
     if type(grip_tolerance) not in (int,float) or not math.isfinite(grip_tolerance) or not 0<=grip_tolerance<=math.radians(5)+1e-12:
         raise ValueError('invalid collision.gripper_closed_measurement_tolerance_rad')
-    if type(cfg['collision'].get('retreat_physical_clearance_validated',False)) is not bool:
+    if type(cfg['collision']['retreat_physical_clearance_validated']) is not bool:
         raise ValueError('collision.retreat_physical_clearance_validated must be boolean')
-    if not isinstance(cfg['collision'].get('retreat_physical_clearance_evidence',''),str):
+    if not isinstance(cfg['collision']['retreat_physical_clearance_evidence'],str):
         raise ValueError('collision.retreat_physical_clearance_evidence must be string')
     for section,key in (('execution','state_timeout_s'),('execution','mission_timeout_s'),
                         ('execution','navigation_timeout_s'),('search','timeout_s'),('collision','check_timeout_s')):
@@ -271,28 +272,28 @@ def load(path, workspace):
         if value is not None and (type(value) not in (int,float) or not math.isfinite(value) or value<=0):
             raise ValueError('invalid optional timeout '+section+'.'+key)
     state_timeout=cfg['execution']['state_timeout_s']
-    result_ttl=cfg['execution'].get('detection_result_ttl_s',cfg['execution']['heartbeat_ttl_s'])
+    result_ttl=cfg['execution']['detection_result_ttl_s']
     if type(result_ttl) not in (int,float) or not math.isfinite(result_ttl) or result_ttl<=0:
         raise ValueError('invalid execution.detection_result_ttl_s')
-    recovery=cfg['execution'].get('observation_recovery_timeout_s',30.)
-    retry=cfg['execution'].get('observation_retry_delay_s',.25)
+    recovery=cfg['execution']['observation_recovery_timeout_s']
+    retry=cfg['execution']['observation_retry_delay_s']
     if not 0<retry<recovery or (state_timeout is not None and recovery>state_timeout):
         raise ValueError('observation recovery must be bounded by state_timeout_s')
-    candidates=cfg['execution'].get('camera_admission_candidates',1)
+    candidates=cfg['execution']['camera_admission_candidates']
     if type(candidates) is not int or not 1<=candidates<=8:
         raise ValueError('execution.camera_admission_candidates must be in [1,8]')
-    attempts=cfg['execution'].get('camera_admission_attempts',1)
+    attempts=cfg['execution']['camera_admission_attempts']
     if type(attempts) is not int or not 1<=attempts<=10:
         raise ValueError('execution.camera_admission_attempts must be in [1,10]')
-    if cfg['frames'].get('leg_state_transport','raw') not in ('raw','native_batch'):
+    if cfg['frames']['leg_state_transport'] not in ('raw','native_batch'):
         raise ValueError('frames.leg_state_transport must be raw/native_batch')
     for key,default,upper in [('leg_collector_period_ms',20,100),('leg_collector_capacity',512,1000)]:
         value=cfg['frames'].get(key,default)
         if type(value) is not int or not 1<=value<=upper:raise ValueError('Invalid frames.'+key)
-    depth=cfg['frames'].get('scene_receive_depth',32)
+    depth=cfg['frames']['scene_receive_depth']
     if type(depth) is not int or not 1<=depth<=400:
         raise ValueError('frames.scene_receive_depth must be in [1,400]')
-    if type(cfg['frames'].get('tf_index_enabled',False)) is not bool:
+    if type(cfg['frames']['tf_index_enabled']) is not bool:
         raise ValueError('frames.tf_index_enabled must be boolean')
     if type(history) not in (int,float) or not math.isfinite(history) or history<cfg['limits']['sensor_age_s']:
         raise ValueError('frames.odometry_history_s must cover sensor_age_s')
@@ -303,13 +304,13 @@ def load(path, workspace):
     if type(verification.get('max_attempts',2)) is not int or verification.get('max_attempts',2)!=2:
         raise ValueError('grasp_verification.max_attempts must be 2')
     if verification.get('mode') not in ('stub','torque_width'):raise ValueError('unsupported grasp_verification.mode')
-    control=cfg.get('gripper_torque_control',{})
+    control=cfg['gripper_torque_control']
     if control.get('mode')!='measured_contact':raise ValueError('unsupported gripper_torque_control.mode')
     for key in ('kp','kd','close_speed_rad_s','contact_torque_nm','hold_gain_rad_s_per_nm','hold_deadband_nm','max_target_lead_rad'):
         v=control.get(key)
         if type(v) not in (int,float) or not math.isfinite(v) or v<=0:raise ValueError('invalid gripper_torque_control.'+key)
     if control['hold_deadband_nm']>=control['contact_torque_nm']:raise ValueError('invalid gripper hold deadband')
-    a=cfg.get('grasp_assessment',{})
+    a=cfg['grasp_assessment']
     if verification.get('mode')=='torque_width':
         for key in ('contact_torque_nm','min_grasp_width_m','confirmation_duration_s'):
             v=a.get(key)
@@ -317,7 +318,7 @@ def load(path, workspace):
     duration=verification.get('close_duration_s')
     if type(duration) not in (int,float) or not math.isfinite(duration) or duration<=0 or (state_timeout is not None and duration>=state_timeout):
         raise ValueError('invalid grasp_verification.close_duration_s')
-    if type(cfg['collision'].get('broadphase_enabled',True)) is not bool:
+    if type(cfg['collision']['broadphase_enabled']) is not bool:
         raise ValueError('collision.broadphase_enabled must be a boolean')
     for key,default in (('broadphase_padding_m',1e-9),):
         value=cfg['collision'].get(key,default)
@@ -336,7 +337,7 @@ def load(path, workspace):
 def blockers(cfg):
     environment = environment_checks_enabled(cfg['collision'])
     result = []
-    if cfg.get('test_mode','full')=='full' and not physical_retreat_qualified(cfg['collision']) and cfg.get('operator_trial') is not True and cfg['execution'].get('automatic_retreat') is not True:
+    if cfg['test_mode']=='full' and not physical_retreat_qualified(cfg['collision']) and cfg.get('operator_trial') is not True and cfg['execution'].get('automatic_retreat') is not True:
         result.append('physical_retreat_clearance_unqualified')
     if cfg['frames']['vehicle_to_mount'] is None:
         result.append('vehicle_to_mount_missing')

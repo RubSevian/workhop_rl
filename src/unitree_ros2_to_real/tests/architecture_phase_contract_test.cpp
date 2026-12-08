@@ -20,7 +20,7 @@ void start(R3Supervisor& s){
  assert(s.RequestStand(time_at(100)).success);
 }
 void pd_phase_contract(const R3Profile& p){
- R3Supervisor s(p,OperationProfile::FULL_MISSION);start(s);
+ R3Supervisor s(p,OperationProfile::FULL_NAVIGATION_MISSION);start(s);
  for(int tick=1;tick<=5000;++tick){
   double t=100+tick*.002;auto in=healthy(t);in.navigation_ready=in.perception_ready=false;
   in.arm_stamp=in.target_stamp=time_at(100);in.ready.arm_feedback_ready=in.ready.arm_target_ready=false;
@@ -41,7 +41,7 @@ void stand_delay_contract(const R3Profile& p){
  // A callback/IO pause of 45 ms is not the PD_CAPTURE confirmation deadline.
  // Stand uses its ordinary LowState watchdog and time-based interpolation.
  for(double pause:{.027,.045,.501}) {
-  R3Supervisor s(p,OperationProfile::FULL_MISSION);start(s);
+  R3Supervisor s(p,OperationProfile::FULL_NAVIGATION_MISSION);start(s);
   auto in=healthy(101);s.Observe(in,time_at(101));assert(s.Tick(time_at(101)));
   const double now=101+pause;in=healthy(now);in.lowstate_stamp=time_at(101);
   s.Observe(in,time_at(now));auto packet=s.Tick(time_at(now));assert(packet);
@@ -57,19 +57,19 @@ void stand_delay_contract(const R3Profile& p){
 }
 void critical_sources(const R3Profile& p){
  for(bool arm_fault:{false,true}){
-  R3Supervisor s(p,OperationProfile::FULL_MISSION);start(s);auto in=healthy(101);
+  R3Supervisor s(p,OperationProfile::FULL_NAVIGATION_MISSION);start(s);auto in=healthy(101);
   if(arm_fault)in.arm_fault_confirmed=true;else in.lowstate_stamp=time_at(100.499);
   s.Observe(in,time_at(101));assert(s.fault_latched());auto packet=s.Tick(time_at(101));assert(packet);
   for(int j=0;j<12;++j){assert(packet->motor_cmd[j].kp==0);assert(packet->motor_cmd[j].kd==3);}
  }
- R3Supervisor s(p,OperationProfile::FULL_MISSION);auto in=healthy(100);in.perception_ready=false;
+ R3Supervisor s(p,OperationProfile::FULL_NAVIGATION_MISSION);auto in=healthy(100);in.perception_ready=false;
  s.Observe(in,time_at(100));assert(!s.StartRemoteSequence(time_at(100)).success);assert(!s.output_enabled());
 }
 void emergency_priority(const R3Profile& p){
  for(auto phase:{SystemPhase::PRECHECK,SystemPhase::STAND_TRANSITION,SystemPhase::HOLDING,
        SystemPhase::RL_ZERO,SystemPhase::RL_ACTIVE,SystemPhase::ARM_RETURN_HOME,
        SystemPhase::PD_CAPTURE,SystemPhase::LIE_DOWN,SystemPhase::LIE_DOWN_PASSIVE}){
-  R3Supervisor s(p,OperationProfile::FULL_MISSION);start(s);
+  R3Supervisor s(p,OperationProfile::FULL_NAVIGATION_MISSION);start(s);
   s.Dispatch(SystemEvent::ADVANCE_PHASE,time_at(100),phase);
   const std::array<SystemEvent,3> requests{SystemEvent::REQUEST_A,SystemEvent::REQUEST_X,SystemEvent::REQUEST_B};
   assert(s.DispatchEvents(requests,time_at(100)).success);assert(s.fault_latched());
@@ -77,7 +77,7 @@ void emergency_priority(const R3Profile& p){
   assert(!s.Dispatch(SystemEvent::REQUEST_A,time_at(100)).success);
   const auto ports=s.ConsumePortRequests();assert(ports.arm_emergency);assert(!ports.arm_return_home);
  }
- R3Supervisor s(p,OperationProfile::FULL_MISSION);
+ R3Supervisor s(p,OperationProfile::FULL_NAVIGATION_MISSION);
  assert(s.Dispatch(SystemEvent::REQUEST_B,time_at(100)).success);assert(s.fault_latched());
  assert(!s.output_enabled());assert(!s.Tick(time_at(100)));
 }

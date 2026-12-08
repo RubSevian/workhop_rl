@@ -3,7 +3,7 @@
 #include <cassert>
 using namespace sim2real;
 inline SafetyTime time_at(double s){return SafetyTime{}+std::chrono::duration_cast<SafetyClock::duration>(std::chrono::duration<double>(s));}
-inline R3Profile system_fixture(){R3Profile p;p.kp.fill(40);p.kd.fill(1);p.rl_kp.fill(25);p.rl_kd.fill(1);p.stand.fill(.2F);
+inline R3Profile system_fixture(){R3Profile p;p.remote_deadband=.01;p.remote_stick_bounds=std::array<double,3>{.2,.1,.1};p.navigation_bounds=std::array<double,3>{.2,.1,.1};p.kp.fill(40);p.kd.fill(1);p.rl_kp.fill(25);p.rl_kd.fill(1);p.stand.fill(.2F);
  p.emergency_kd=std::array<float,12>{};p.emergency_kd->fill(3);p.emergency_evidence="OFFLINE_ONLY";
  p.gate0_verified=p.mapping_verified=p.robot_supported=p.remote_chords_verified=p.emergency_validated=p.policy_timing_reviewed=p.lie_down_validated=true;
  p.lie_down=std::array<float,12>{.01F,1.30F,-2.70F,-.01F,1.30F,-2.70F,-.30F,1.30F,-2.70F,.30F,1.30F,-2.70F};

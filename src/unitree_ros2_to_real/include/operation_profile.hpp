@@ -1,7 +1,7 @@
 #pragma once
 #include <string_view>
 namespace sim2real {
-enum class OperationProfile { READ_ONLY, ARM_TEST, LEG_SAFETY_TEST, RL_ZERO_TEST, REMOTE_TEST, NAV_TEST, FULL_MISSION };
+enum class OperationProfile { READ_ONLY, REMOTE_RL, FULL_NAVIGATION_MISSION };
 enum class CommandSource { NONE, REMOTE, NAVIGATION };
 enum class TakeoverLimit { NONE, HOLD_CURRENT, RL };
 struct OperationCapabilities {
@@ -15,5 +15,4 @@ OperationProfile ParseOperationProfile(std::string_view name);
 const char* OperationProfileName(OperationProfile profile);
 const char* CommandSourceName(CommandSource source);
 OperationCapabilities ResolveOperationCapabilities(OperationProfile profile);
-OperationProfile LegacyOperationProfile(bool read_only,std::string_view control_mode,bool motion_commands_enabled);
 } // namespace sim2real

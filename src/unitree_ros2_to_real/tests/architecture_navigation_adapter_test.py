@@ -13,7 +13,7 @@ from go2_navigation_bridge import NavigationBridge
 
 class NavAdapterContracts(unittest.TestCase):
     def node(self):
-        calls=[];gate=NavigationGate(recovery_samples=5)
+        calls=[];gate=NavigationGate(recovery_samples=5, limits=(.2,.1,.1))
         node=NS(gate=gate,goals=GoalTracker(),goal_after_ns=100,command_after_ns=100,
                 mission_health=NS(base_locked=False,return_request_ns=0),path_recovery=PathRecovery(),
                 header_valid=lambda msg:True,header_age=lambda msg:0.,

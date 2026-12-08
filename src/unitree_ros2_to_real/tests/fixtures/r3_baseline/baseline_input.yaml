@@ -1,3 +1,14 @@
+# Frozen synthetic regression limits; not an operational speed source.
+# Keep this test input independent of the checkout path and live tuning.
+motion_limits:
+  full_navigation_mission:
+    max_linear_speed: 0.35
+    max_wz: 0.35
+    max_linear_acceleration: 0.2
+  remote_rl:
+    max_vx: 1.0
+    max_vy: 0.5
+    max_wz: 0.5
 go2_rars01:
   # Strict Phase-2 actor path; ignores the legacy `observations` list.
   observation_layout: "go2_rars01_unified_v1"
@@ -104,6 +115,11 @@ real_deployment:
       sdk_query_timeout_ms: 2000
       sdk_release_timeout_ms: 8000
       trace_io_period_s: 0.02
+    diagnostics:
+      probe_duration_s: 60.0
+      probe_max_duration_s: 600.0
+      policy_worker_self_test_frames: 0
+      policy_warmup_frames: 20
     runtime:
       policy_execution: monotonic_thread
       policy_scheduler: fifo20
@@ -161,7 +177,7 @@ real_deployment:
     hold_current_tolerance_rad: 0.01
     deadline_burst_limit: 3
     remote:
-      command_limits: {max_vx: 0.5, max_vy: 0.5, max_wz: 0.5}
+      stick_deadband: 0.01 # нормированная ось пульта
       controlled_abort_chord: [L1, L2, X] # Zero RL -> HOME -> measured PD -> lie-down -> SYSTEM_HOLD.
       emergency_chord: [L1, L2, B]
     emergency:
@@ -169,6 +185,7 @@ real_deployment:
       evidence: "Source candidate (not physically validated): https://github.com/unitreerobotics/unitree_rl_lab/blob/main/deploy/robots/go2/config/config.yaml and deploy/include/FSM/State_Passive.h; checked 2026-10-04"
       motor_kd: [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3] # Official Go2 Passive candidate; physical gate stays false.
     controlled_stop:
+      failed_arm_pd_stop_enabled: false # frozen historical behaviour for regression
       lie_down_trial: false # Explicit launch override permits commissioning, not validation.
       arm_home_timeout_s: 30.0 # Total X-to-HOME budget: preparation, planning, motion and confirmation.
       arm_home_settle_s: 0.2
@@ -184,7 +201,6 @@ real_deployment:
       reached_tolerance_rad: 0.15
       settle_s: 0.2
       # Fixed gains remain actor fixed_kp/fixed_kd = 40/1.
-    navigation_command_limits: {max_vx: 0.35, max_vy: 0.35, max_wz: 0.35}
     manual:
       max_vx: 0.20
       max_vy: 0.10

@@ -106,7 +106,7 @@ class Tests(unittest.TestCase):
                 clock=NS(monotonic=lambda:now[0],monotonic_ns=lambda:round(now[0]*1e9),thread_time=time.thread_time)
                 scope=dict(time=clock,dispatch_pending=dispatch_pending,json=json,yaml=yaml,
                     decode_status=decode_status,source_ttl=source_ttl,TERMINAL={'BLOCKED','CANCELLED'},
-                    TickTiming=lambda:NS(mark=lambda _:None))
+                    TickTiming=lambda **kwargs:NS(mark=lambda _:None))
                 exec(compile(ast.fix_missing_locations(ast.Module(body=[tick,observe],type_ignores=[])),str(source),'exec'),scope)
                 node=NS(engine=f.m,cfg=f.m.cfg,physical=True,blockers=[],status_subscriptions=inboxes,
                     native_leg_input=None,odometry_subscription=None,base=None,refresh_scene=slow_scene,
@@ -127,6 +127,48 @@ class Tests(unittest.TestCase):
                     self.assertIn(f.m.state,('BLOCKED','CANCELLED'))
                     if scenario in ('missing','expired','future'):
                         self.assertEqual(f.m.stale_input_diagnostic['stale_sources'],['r3','nav'])
+
+    def test_ready_detection_is_ingested_before_slow_scene_or_before_step(self):
+        import ast,copy,time
+        from first_grasp_mission_test import Integration
+        source=Path(__file__).parents[1]/'scripts/grasp_mission.py'
+        cls=next(n for n in ast.parse(source.read_text()).body if isinstance(n,ast.ClassDef) and n.name=='Coordinator')
+        tick=copy.deepcopy(next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=='tick'))
+        end=next(i for i,n in enumerate(tick.body) if isinstance(n,ast.Expr)
+            and isinstance(n.value,ast.Call) and isinstance(n.value.func,ast.Attribute)
+            and n.value.func.attr=='mark' and n.value.args[0].value=='engine_step')
+        tick.body=tick.body[:end]+[ast.Return(value=ast.Name(id='effects',ctx=ast.Load()))]
+        for arrival in ('already_queued','during_scene'):
+            with self.subTest(arrival=arrival):
+                f,request=Integration().observation_fixture()
+                f.m.effects.clear()
+                result=f.compute(request);result['found']=False
+                f.now+=.38;f.feed() # Completion is already 400 ms old.
+                now=[f.now];inbox=self.subscription([result] if arrival=='already_queued' else [])
+                handled=[]
+                def receive(message):
+                    handled.append((now[0],f.m.result(message,now[0])))
+                def slow_scene():
+                    f.now+=.18;f.feed();now[0]=f.now # Another 200 ms.
+                    if arrival=='during_scene':
+                        # A newer completion arrives while scene work owns the executor.
+                        newer=copy.deepcopy(result)
+                        newer['observed_ns']=round((f.now-.40)*1e9)
+                        inbox.handle.rows.append(newer)
+                scope=dict(time=NS(monotonic=lambda:now[0],monotonic_ns=lambda:round(now[0]*1e9)),
+                    dispatch_pending=dispatch_pending,TickTiming=lambda **kw:NS(mark=lambda _:None))
+                exec(compile(ast.fix_missing_locations(ast.Module(body=[tick],type_ignores=[])),str(source),'exec'),scope)
+                node=NS(engine=f.m,cfg=f.m.cfg,physical=True,blockers=[],status_subscriptions={},
+                    compute_result_subscription=inbox,result=receive,native_leg_input=None,
+                    odometry_subscription=None,base=None,refresh_scene=slow_scene,
+                    body_source=NS(listener=NS(tf_sub=None,callback=None)),input_diagnostics=NS(tick=lambda _:None))
+                node.get_clock=lambda:NS(now=lambda:NS(nanoseconds=round(now[0]*1e9)))
+                effects=scope['tick'](node)
+                self.assertEqual(len(handled),1)
+                self.assertTrue(handled[0][1])
+                self.assertFalse(any(k=='trajectory' for k,_ in effects))
+                self.assertNotEqual(f.m.state,'BLOCKED')
+                self.assertEqual(f.m.cfg['execution']['detection_result_ttl_s'],.5)
 
 
 if __name__=='__main__':unittest.main()

@@ -3,11 +3,14 @@
 #include <cassert>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 
 int main() {
   using Adapter = NavigationCommandAdapter;
   const auto t0 = Adapter::Clock::now();
-  Adapter adapter(0.5);
+  Adapter adapter(0.5, {1.F,.5F,.5F});
+  Adapter unconfigured;assert(!unconfigured.Accept(1,0,0,t0));
+  try{adapter.SetTimeout(-1);assert(false);}catch(const std::invalid_argument&){}
   const std::array<float, 3> zero{{0.0F, 0.0F, 0.0F}};
   const std::array<float, 3> clamped{{1.0F, -0.5F, 0.5F}};
 

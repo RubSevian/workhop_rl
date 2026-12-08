@@ -43,7 +43,7 @@ def test_cancelled_plan_cannot_be_resurrected():
 
 def test_stale_observation_and_bad_timestamps_do_not_hang_pending():
     f,r=pending('detect')
-    assert not f.m.result(r,f.now+.351)
+    assert not f.m.result(r,f.now+f.m.cfg['execution']['detection_result_ttl_s']+.001)
     assert f.m.state=='BLOCKED' and f.m.reason=='COMPUTE_RESULT_STALE'
     assert f.m.pending is None
     for stamp in (None,-1,int(1000e9)):
@@ -57,3 +57,118 @@ def test_recovery_timeout_still_blocks_delayed_plan():
     assert not f.m.result(r,f.now+1)
     assert f.m.state=='BLOCKED'
     assert f.m.reason.startswith('OBSERVATION_RECOVERY_TIMEOUT')
+
+
+def scan_pose_failure(reason='SCENE_SNAPSHOT_STALE:live_legs'):
+    f=Fixture();f.start()
+    for _ in range(600):
+        for kind,request in f.tick(False):
+            if kind=='compute' and request['operation']=='scan_pose':
+                result=f.compute(request)
+                del result['trajectory']
+                result.update(ok=False,reason=reason)
+                f.now+=.588839488;f.feed()  # Recorded 608.839488 ms reply age.
+                assert abs(f.now-result['observed_ns']/1e9-.608839488)<1e-8
+                return f,request,result
+    raise AssertionError('scan pose computation was not requested')
+
+
+def test_delayed_scene_refusal_retries_scan_only_after_fresh_scene():
+    f,original,result=scan_pose_failure()
+    f.perception.update(ready=False,reason=result['reason'])
+    f.m.drain()
+    assert not f.m.result(result,f.now)
+    assert f.m.last_result_diagnostic['action']=='REPLAN_WITH_FRESH_SCENE'
+    since=f.m.recovery_since
+    assert not f.m.result(result,f.now) and f.m.recovery_since==since
+    f.now+=.3
+    assert not f.tick(False)
+    f.perception.update(ready=True,reason='READY')
+    effects=f.tick(False)
+    assert len(effects)==1 and effects[0][0]=='compute'
+    retry=effects[0][1]
+    assert retry['operation']=='scan_pose' and retry['id']!=original['id']
+    assert f.m.result(f.compute(retry),f.now)
+    assert [kind for kind,_ in f.m.drain()]==['trajectory']
+
+
+def test_delayed_scene_refusal_cannot_extend_deadline_or_retry_in_motion():
+    for case in ('hard_failure','expired','moving','foreign'):
+        f,request,result=scan_pose_failure('IK_FAIL' if case=='hard_failure' else 'SCENE_SNAPSHOT_STALE:live_legs')
+        if case=='expired':
+            f.m.recovery_since=f.now-f.m.cfg['execution']['observation_recovery_timeout_s']-.1
+            f.m.recovery_reason=result['reason']
+        if case=='foreign':result['owner_session_id']='foreign'
+        assert not f.m.result(result,f.now)
+        if case=='moving':
+            f.r3.update(phase='RL_ACTIVE',motion_command=[.1,0.,0.]);f.now+=.3
+            effects=f.tick(False)
+        else:effects=f.m.drain()
+        assert not any(kind in ('compute','trajectory') for kind,_ in effects)
+        if case=='foreign':
+            assert f.m.pending['id']==request['id'] and f.m.recovery_since is None
+        else:
+            assert f.m.state=='BLOCKED'
+            if case=='expired':assert f.m.reason.startswith('OBSERVATION_RECOVERY_TIMEOUT:')
+            if case=='hard_failure':assert f.m.reason=='COMPUTE_RESULT_STALE'
+
+
+def test_repeated_delayed_scene_refusals_keep_original_recovery_deadline():
+    f,original,result=scan_pose_failure()
+    assert not f.m.result(result,f.now)
+    since=f.m.recovery_since
+    previous=original['id']
+    for _ in range(3):
+        f.now+=.3
+        effects=f.tick(False)
+        assert [kind for kind,_ in effects]==['compute']
+        retry=effects[0][1]
+        assert retry['operation']=='scan_pose' and retry['id']!=previous
+        previous=retry['id']
+        result=f.compute(retry)
+        del result['trajectory']
+        result.update(ok=False,reason='SCENE_SNAPSHOT_STALE:live_legs')
+        f.now+=.588839488;f.feed()
+        assert not f.m.result(result,f.now)
+        assert f.m.recovery_since==since
+        assert not f.m.drain()
+    f.now=since+f.m.cfg['execution']['observation_recovery_timeout_s']
+    effects=f.tick(False)
+    assert f.m.state=='BLOCKED'
+    assert f.m.reason=='OBSERVATION_RECOVERY_TIMEOUT:SCENE_SNAPSHOT_STALE:live_legs'
+    assert not any(kind in ('compute','trajectory') for kind,_ in effects)
+
+
+def test_scan_retry_continues_full_mission_with_camera_phase_contract():
+    from mission.camera_intent import camera_requested
+    f,_,result=scan_pose_failure()
+    assert not f.m.result(result,f.now)
+    assert not camera_requested(f.m.status(f.now))
+    checked_scan=False
+    for _ in range(4000):
+        effects=f.tick(False)
+        for kind,data in effects:
+            if kind in ('compute','trajectory'):
+                assert f.m.effect_current(kind,data)
+            if kind=='compute' and data['operation']=='scan_pose':
+                assert not camera_requested(f.m.status(f.now))
+                assert f.m.result(f.compute(data),f.now)
+                assert camera_requested(f.m.status(f.now))
+                checked_scan=True
+            else:f.effect(kind,data)
+        assert f.m.state not in ('CANCELLED','BLOCKED'),f.m.status(f.now)
+        if f.m.state=='GRASP_PRESUMED_SUCCESS':break
+    assert checked_scan and f.m.state=='GRASP_PRESUMED_SUCCESS'
+    assert not camera_requested(f.m.status(f.now))
+
+
+def test_cancel_after_delayed_scene_refusal_prevents_retry_and_camera_start():
+    from mission.camera_intent import camera_requested
+    f,_,result=scan_pose_failure()
+    assert not f.m.result(result,f.now)
+    f.m.cancel(f.now,'OPERATOR_CANCEL')
+    f.now+=.3
+    effects=f.tick(False)
+    assert f.m.state=='CANCELLED'
+    assert not any(kind in ('compute','trajectory') for kind,_ in effects)
+    assert not camera_requested(f.m.status(f.now))

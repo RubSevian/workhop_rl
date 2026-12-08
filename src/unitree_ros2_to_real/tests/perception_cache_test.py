@@ -95,7 +95,7 @@ def test_request_age_config_cannot_exceed_ack_deadline(value):
 def test_disabled_scheduler_counters_are_unknown_not_zero(monkeypatch):
     from mission import compute_scheduling as scheduling
     before=dict(wall_ns=1_000_000_000,cpu_ns=500_000_000)
-    monkeypatch.setattr(scheduling,'thread_counters',lambda:dict(wall_ns=3_000_000_000,cpu_ns=1_000_000_000))
+    monkeypatch.setattr(scheduling,'thread_counters',lambda **kwargs:dict(wall_ns=3_000_000_000,cpu_ns=1_000_000_000))
     result=scheduling.thread_elapsed(before)
     assert result['off_cpu_s']==1.5 and result['runqueue_wait_s'] is None
     assert result['schedstats_available'] is False

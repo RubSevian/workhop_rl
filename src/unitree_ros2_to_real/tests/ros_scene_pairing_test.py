@@ -128,6 +128,37 @@ class PairingTests(unittest.TestCase):
         self.source.push(odom(self.now))
         self.assertEqual(self.source.select('nav').ros_ns,self.now)
 
+    def test_oldest_pair_only_visits_needed_timestamp_groups(self):
+        from collections import deque
+        class CountedQueue(deque):
+            visited=0
+            def __iter__(self):
+                for message in super().__iter__():
+                    self.visited+=1
+                    yield message
+        stamps=[self.now-100_000_000+i*1_000_000 for i in range(100)]
+        for stamp in stamps:
+            self.source.push(odom(stamp))
+            self.buffer.set_transform(tf('camera_init','aft_mapped',stamp),'test')
+        self.source.pending=CountedQueue(self.source.pending,maxlen=512)
+        selected=self.source.select('nav',oldest_first=True)
+        self.assertEqual(selected.ros_ns,stamps[0])
+        self.assertLessEqual(self.source.pending.visited,2)
+
+    def test_oldest_pair_tries_newest_revision_then_matching_older_revision(self):
+        stamp=self.now-10_000_000
+        for position in (.01,.02):
+            message=odom(stamp);message.pose.pose.position.x=position
+            self.source.push(message)
+        self.source.push(odom(self.now))
+        transform=tf('camera_init','aft_mapped',stamp)
+        transform.transform.translation.x=.01
+        self.buffer.set_transform(transform,'test')
+        self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test')
+        selected=self.source.select('nav',oldest_first=True)
+        self.assertEqual(selected.ros_ns,stamp)
+        self.assertAlmostEqual(selected.map_vehicle[0][3],.01)
+
     def test_slow_scene_tick_retains_intermediate_verified_pairs(self):
         self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test')
         self.source.push(odom(self.now));initial=self.source.select('nav')

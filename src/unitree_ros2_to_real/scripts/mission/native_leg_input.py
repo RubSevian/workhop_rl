@@ -8,7 +8,7 @@ class NativeLegInput:
     def apply(self,batch,now_ns):
         if (not batch.source_session_id or type(batch.observed_ns) is not int
                 or not 0<batch.observed_ns<=now_ns
-                or len(batch.samples)>self.cfg['frames'].get('leg_collector_capacity',512)):
+                or len(batch.samples)>self.cfg['frames']['leg_collector_capacity']):
             raise ValueError('INVALID_NATIVE_LEG_BATCH')
         if batch.observed_ns<=self.last_batch:return None
         samples=[];previous=0

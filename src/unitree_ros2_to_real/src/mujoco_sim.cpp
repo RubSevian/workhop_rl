@@ -322,7 +322,7 @@ void RobotController::set_heightmap(const std::array<float, 17*11>& hm)
 }
 
 // InterfaceRos implementation
-InterfaceRos::InterfaceRos() : Node("low_level_cmd_sender"), command_adapter_(0.5) {
+InterfaceRos::InterfaceRos() : Node("low_level_cmd_sender"), command_adapter_() {
     const std::string arm_config_path = declare_parameter<std::string>(
         "rars01_arm_sim_config",
         std::string(CONFIG_BASE_DIR) + "/../unitree_mujoco/simulate/rars01_arm_sim.yaml");
@@ -340,7 +340,11 @@ InterfaceRos::InterfaceRos() : Node("low_level_cmd_sender"), command_adapter_(0.
     // subscribe to heightmap image from real robot node
     heightmap_sub = create_subscription<sensor_msgs::msg::Image>(
     "/height_map/image", 10, std::bind(&InterfaceRos::HeightmapImageHandler, this, _1));
-    const double cmd_vel_timeout_sec = declare_parameter<double>("cmd_vel_timeout_sec", 0.5);
+    const auto motion_profile=declare_parameter<std::string>("motion_profile_path",std::string(CONFIG_BASE_DIR)+"/config/profiles/go2_rars01_commissioning.yaml");
+    const auto motion_config=YAML::LoadFile(motion_profile);
+    const auto motion=motion_config["motion_limits"]["full_navigation_mission"];
+    const double cmd_vel_timeout_sec=motion_config["real_deployment"]["cmd_vel_timeout_sec"].as<double>();
+    command_adapter_.SetLimits({motion["max_linear_speed"].as<float>(),motion["max_linear_speed"].as<float>(),motion["max_wz"].as<float>()});
     const bool initial_navigation_active = declare_parameter<bool>("initial_navigation_active", false);
     auto_start_rl_ = declare_parameter<bool>("auto_start_rl", false);
     const std::string cmd_vel_topic = declare_parameter<std::string>("cmd_vel_topic", "/cmd_vel");

@@ -2,12 +2,21 @@
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+# Exact tolerances of the original allclose checks (rtol=1e-5). These
+# fixed-size checks run for every scene pose, including its history samples.
+_LAST_ROW = np.array([0., 0., 0., 1.])
+_LAST_ROW_TOLERANCE = 1e-8 + 1e-5 * _LAST_ROW
+_ROTATION_IDENTITY = np.eye(3)
+_ROTATION_TOLERANCE = 1e-6 + 1e-5 * _ROTATION_IDENTITY
+
 def rigid(value):
     t = np.asarray(value, dtype=float)
-    if t.shape != (4,4) or not np.isfinite(t).all() or not np.allclose(t[3], [0,0,0,1], atol=1e-8):
+    if (t.shape != (4,4) or not np.isfinite(t).all()
+            or not (np.abs(t[3] - _LAST_ROW) <= _LAST_ROW_TOLERANCE).all()):
         raise ValueError('INVALID_TRANSFORM')
     r = t[:3,:3]
-    if not np.allclose(r.T@r, np.eye(3), atol=1e-6) or abs(np.linalg.det(r)-1)>1e-6:
+    if (not (np.abs(r.T@r - _ROTATION_IDENTITY) <= _ROTATION_TOLERANCE).all()
+            or abs(np.linalg.det(r)-1)>1e-6):
         raise ValueError('INVALID_ROTATION')
     return t
 
