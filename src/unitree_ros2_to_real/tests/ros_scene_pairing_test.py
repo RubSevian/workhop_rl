@@ -39,6 +39,28 @@ def tf(parent,child,stamp=0):
 
 
 class PairingTests(unittest.TestCase):
+    def test_zero_wait_lookup_matches_stock_buffer_results_and_exceptions(self):
+        for stamp in (self.now-100_000_000,self.now):
+            transform=tf('camera_init','aft_mapped',stamp)
+            transform.transform.translation.x=(stamp-self.now)/1e9
+            self.buffer.set_transform(transform,'test')
+        for target,source in (('map','vehicle'),('map','missing'),('missing','vehicle'),('','vehicle')):
+            for stamp in (0,self.now,self.now-50_000_000,self.now+1,self.now-200_000_000):
+                outcomes=[]
+                for lookup in (lambda:Buffer.lookup_transform(self.buffer,target,source,Time(nanoseconds=stamp)),
+                               lambda:self.buffer.lookup_transform(target,source,Time(nanoseconds=stamp))):
+                    try:outcomes.append(lookup())
+                    except TransformException as error:outcomes.append((type(error),str(error)))
+                self.assertEqual(outcomes[0],outcomes[1],(target,source,stamp))
+        self.buffer.clear()
+        with self.assertRaises(TransformException):self.buffer.lookup_transform('map','vehicle',Time())
+
+    def test_explicit_wait_keeps_stock_buffer_behavior(self):
+        timeout=Duration(seconds=.01);at=Time(nanoseconds=self.now);result=object()
+        with patch.object(Buffer,'lookup_transform',return_value=result) as lookup:
+            self.assertIs(self.buffer.lookup_transform('map','vehicle',at,timeout),result)
+            lookup.assert_called_once_with('map','vehicle',at,timeout)
+
     def setUp(self):
         self.now=10**12
         self.cfg=copy.deepcopy(CFG)

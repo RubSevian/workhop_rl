@@ -24,7 +24,7 @@ from mission.status_codec import decode_status
 from mission.input_diagnostics import InputDiagnostics
 from mission.subscription_batch import take_batch, dispatch_pending
 from mission.native_leg_input import NativeLegInput
-from mission.arm_fast_state import to_mapping
+from mission.arm_fast_state import to_mapping_batch
 from mission.leg_state_reader import LegStateReader
 from mission.ros_scene import ROSBodySource, report_scene
 from mission.config import apply_operator_trial, load, blockers, physical_retreat_qualified
@@ -168,7 +168,7 @@ class Coordinator(Node):
             owner_values=[]
             if name=='owner':
                 batch=take_batch(getattr(self,'owner_subscription',None),msg,self.cfg['frames']['arm_history_depth'])
-                owner_values=[to_mapping(m) if typed else decode_status(m.data) for m in batch]
+                owner_values=to_mapping_batch(batch) if typed else [decode_status(m.data) for m in batch]
                 value=owner_values[-1]
             else:value=json.loads(msg.data) if name in ('nav','perception') else decode_status(msg.data)
             if not isinstance(value,dict):raise ValueError('status must be a mapping')
@@ -256,11 +256,15 @@ class Coordinator(Node):
         self.body_source.push_batch(self.odometry_subscription,msg)
 
     def refresh_scene(self):
+        timing=TickTiming() if getattr(self,'short_journal',None) is not None else None
         try:
             bodies=self.body_source.select_many(self.engine.inputs.get('nav',{}).get('session_id',''))
             self.scene_buffer.bodies.extend(bodies)
+            if timing is not None:timing.mark('body_pairs')
             dispatch_pending(self.owner_subscription,lambda msg:self.observe('owner',msg,None))
+            if timing is not None:timing.mark('owner_updates')
             scene=self.scene_buffer.snapshot(time.monotonic_ns())
+            if timing is not None:timing.mark('joint_selection')
             body=scene.body
             rotation=Rotation.from_matrix(np.asarray(body.map_body)[:3,:3])
             tilt=float(np.arccos(np.clip(rotation.as_matrix()[2,2],-1,1)))
@@ -274,6 +278,9 @@ class Coordinator(Node):
             if self.body_source.provider.fault and self.engine.state not in ('IDLE',*TERMINAL):
                 self.engine.cancel(time.monotonic(),str(error),True)
         report_scene(self,self.scene_error or 'READY')
+        if timing is not None:
+            timing.mark('observations_and_report')
+            self.scene_stage_timing=timing.stages
 
     def compute_receipt(self,msg):
         if not self.physical or self.blockers or self.count_publishers('/rars01/mission/compute_receipt')!=1:return

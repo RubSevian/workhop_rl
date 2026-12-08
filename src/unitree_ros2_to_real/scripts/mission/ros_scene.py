@@ -48,6 +48,16 @@ class BodyTransformBuffer(Buffer):
         self._received={}
         self._received_lock=threading.RLock()
 
+    def lookup_transform(self,target_frame,source_frame,time,timeout=None):
+        # Jazzy's zero-timeout wrapper runs can_transform and then performs
+        # the same lookup again regardless of that result. The native lookup
+        # already raises the original TF exception when data is unavailable.
+        # Scene selection never waits; explicit waiting callers retain the
+        # standard Buffer behavior. No transform or timestamp is cached here.
+        if timeout is not None and timeout.nanoseconds!=0:
+            return super().lookup_transform(target_frame,source_frame,time,timeout)
+        return self.lookup_transform_core(target_frame,source_frame,time)
+
     @staticmethod
     def sample_key(transform):
         return (transform.header.stamp.sec*10**9+transform.header.stamp.nanosec,

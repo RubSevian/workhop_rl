@@ -14,7 +14,13 @@ def encode_request(request, now_ns):
     body={k:v for k,v in request.items() if k!='observed_ns'}
     plan=body.get('grasp_plan')
     op=body.get('operation')
-    if isinstance(plan,dict) and op in ('pregrasp','approach','retreat','close') and plan.get('approved_segments'):
+    if isinstance(plan,dict) and op=='home':
+        # HOME builds and validates its own trajectory against the live owner
+        # and scene. Only a return from confirmed scan uses the saved scan_q;
+        # completed grasp segments are never consumed by HOME.
+        body['grasp_plan']=({key:plan[key] for key in ('scan_q',) if key in plan}
+                            if request.get('home_from_scan') else {})
+    elif isinstance(plan,dict) and op in ('pregrasp','approach','retreat','close') and plan.get('approved_segments'):
         body['grasp_plan']=dict(plan,approved_segments={op:plan['approved_segments'][op]})
     encoded=json.dumps(body,allow_nan=False,separators=(',',':'))
     stamp=now_ns()

@@ -32,7 +32,7 @@ from mission.status_codec import decode_status
 from mission.subscription_batch import take_batch, dispatch_pending
 from mission.native_leg_input import NativeLegInput
 from mission.scene_wait import camera_context, transient_scene_error
-from mission.arm_fast_state import to_mapping
+from mission.arm_fast_state import to_mapping_batch
 from mission.leg_state_reader import LegStateReader
 from mission.ros_scene import ROSBodySource, report_scene
 from mission.startup import MARKER,verified
@@ -162,7 +162,8 @@ class Perception(Node):
             return
         try:
             batch=take_batch(getattr(self,'owner_subscription',None),msg,self.cfg['frames']['arm_history_depth'])
-            values=[to_mapping(m) if getattr(self,'arm_state_transport','yaml')=='typed' else decode_status(m.data) for m in batch]
+            values=(to_mapping_batch(batch) if getattr(self,'arm_state_transport','yaml')=='typed'
+                    else [decode_status(m.data) for m in batch])
             d=values[-1]
             from mission.home_gripper import snapshot
             with self.lock:
@@ -292,9 +293,11 @@ class Perception(Node):
 
     def request(self,msg):
         from mission.compute_admission import receipt,request_max_age
+        callback_started_ns=time.monotonic_ns()
         try:
             if len(msg.data)>2000000:raise ValueError('oversized')
             d=json.loads(msg.data);stamp=d['observed_ns']
+            decoded_ns=time.monotonic_ns()
             # Validate receipt fields before mutating the queue or cancellation identity.
             ack=receipt(d,False,'',time.monotonic_ns())
             # Rare admission: verify the graph directly, even with a warm cache.
@@ -310,6 +313,8 @@ class Perception(Node):
                     'SESSION_CHANGED' if self.request_session and d['session_id']!=self.request_session else
                     'QUEUE_FULL' if self.jobs.full() else '')
             ack.update(reason=reason or 'ACCEPTED',accepted=not bool(reason),observed_ns=now_ns,
+                decode_s=(decoded_ns-callback_started_ns)/1e9,
+                admission_s=(now_ns-decoded_ns)/1e9,
                 request_age_s=(now_ns-stamp)/1e9 if type(stamp) is int else None,
                 request_max_age_s=max_age)
             if reason:
@@ -323,6 +328,7 @@ class Perception(Node):
             journal=getattr(self,'short_journal',None)
             if journal is not None:
                 journal.put('compute_started',request_id=d['id'],mission_session_id=d['session_id'],operation=d['operation'],
+                    decode_s=ack['decode_s'],admission_s=ack['admission_s'],
                     request_age_s=ack['request_age_s'],request_max_age_s=max_age,request_bytes=len(msg.data.encode('utf-8')))
         except (ValueError,KeyError,TypeError,queue.Full):return
 

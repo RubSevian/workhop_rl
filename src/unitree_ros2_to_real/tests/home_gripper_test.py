@@ -1,11 +1,13 @@
 """HOME admission under a changing grip, using the real planner without hardware."""
 import copy
+import json
 from unittest.mock import patch
 
 import pytest
 
 import architecture_planning_contract_test as contracts
 from mission.home_gripper import snapshot
+from mission.compute_admission import encode_request
 
 
 def fixture(active=True):
@@ -22,6 +24,28 @@ def fixture(active=True):
     request = dict(operation='home', owner=owner, owner_session_id='arm', navigation_session_id='nav',
                    home_from_scan=True, grasp_plan={'scan_q': sample['q'][:]})
     return p, sample, request, now
+
+
+@pytest.mark.parametrize('from_scan', [True,False])
+@pytest.mark.parametrize('active', [True,False])
+def test_compact_home_request_produces_same_checked_trajectory(from_scan,active):
+    p,sample,request,now=fixture(active)
+    request['home_from_scan']=from_scan
+    request['grasp_plan']['approved_segments']={'retreat':{'points':[[9.]*7]*1000}}
+    request['grasp_plan']['world_grasp_anchor']={'historical':'not a HOME input'}
+    encoded,_=encode_request(request,lambda:now);compact=json.loads(encoded)
+    checks=[]
+    p.collision.check=lambda *args,**kwargs:checks.append(copy.deepcopy(args)) or True
+    with patch('mission.planning.time.monotonic_ns',return_value=now):
+        expected=p.execute(request,lambda *args:sample)
+        first_checks=len(checks)
+        actual=p.execute(compact,lambda *args:sample)
+        assert actual==expected
+        assert len(checks)==2*first_checks
+        p.validate_result(actual,lambda *args:sample,compact)
+        sample['home_owner']['owner_session_id']='restarted'
+        with pytest.raises(ValueError,match='HOME_OWNER_SESSION_CHANGED'):
+            p.execute(compact,lambda *args:sample)
 
 
 def test_regulated_angle_is_not_mistaken_for_measured_jaw_start_error():
@@ -60,8 +84,10 @@ def test_unheld_changed_jaw_uses_fresh_measurement_on_single_replan():
 
 
 @pytest.mark.parametrize('before_calculation', [True, False])
-def test_recorded_loss_of_regulation_rejects_home_without_reclosing(before_calculation):
+@pytest.mark.parametrize('wire', [True,False])
+def test_recorded_loss_of_regulation_rejects_home_without_reclosing(before_calculation,wire):
     p, sample, request, now = fixture()
+    if wire:request=json.loads(encode_request(request,lambda:now)[0])
     with patch('mission.planning.time.monotonic_ns', return_value=now):
         result = p.execute(request, lambda *args: sample)
         sample['home_owner'].update(gripper_command_active=False, grasp_assessment='UNKNOWN', q=[0.]*6+[.327])

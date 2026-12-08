@@ -13,12 +13,14 @@ from mission.compute_scheduling import thread_counters,thread_elapsed
 class TimingTest(unittest.TestCase):
     def test_slow_publish_and_external_gap_preserve_previous_tick(self):
         journal = Mock()
-        node = SimpleNamespace(short_journal=journal, input_diagnostics=Mock())
+        node = SimpleNamespace(short_journal=journal, input_diagnostics=Mock(),
+            scene_stage_timing={'body_pairs':{'wall_s':.03,'thread_cpu_s':.005}})
         with patch('mission.tick_timing.time.monotonic_ns', side_effect=[0, 10_000_000, 130_000_000]), patch('mission.tick_timing.time.thread_time_ns', side_effect=[0, 5_000_000, 6_000_000]):
             first = TickTiming()
             first.mark('status_encode')
             first.finish(node)
         row = journal.put.call_args.kwargs['tick']
+        self.assertEqual(row['scene_stages'],node.scene_stage_timing)
         self.assertAlmostEqual(row['stages']['status_publish']['wall_s'], .12)
         self.assertAlmostEqual(row['stages']['status_publish']['thread_cpu_s'], .001)
         with patch('mission.tick_timing.time.monotonic_ns', side_effect=[400_000_000, 405_000_000]), patch('mission.tick_timing.time.thread_time_ns', side_effect=[16_000_000, 17_000_000]):

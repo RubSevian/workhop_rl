@@ -5,12 +5,16 @@ ARRAYS = ('measured_q', 'measured_dq', 'motor_ids', 'valid', 'motor_id', 'motor_
 REJECTION_DEFAULTS = dict(rejected_plan_id=0, rejected_session_id='', rejected_owner_session_id='',
     rejected_navigation_session_id='', rejected_goal_revision=0, rejected_ns=0, rejection_reason='')
 
-def to_mapping(msg):
+def _validate(msg):
     if msg.schema_version != 2:
         raise ValueError('ARM_STATE_SCHEMA_VERSION')
     if sum(len(getattr(msg,key)) for key in ('owner_session_id','mission_state',
             'mission_error','mission_blocker','rejected_session_id','rejected_owner_session_id','rejected_navigation_session_id','rejection_reason','grasp_verification','grasp_assessment','grasp_assessment_reason','owner_state','last_error'))>2_000_000:
         raise ValueError('oversized input')
+
+
+def to_mapping(msg):
+    _validate(msg)
     value = {key: getattr(msg,key) for key in FIELDS}
     for key in ARRAYS:
         # Fixed-size ROS arrays may expose numpy scalars; wire requests use JSON.
@@ -20,6 +24,23 @@ def to_mapping(msg):
     if msg.accepted_target_valid:
         value.update(accepted_target=[float(item) for item in msg.accepted_target],accepted_ns=msg.accepted_ns)
     return value
+
+
+def to_mapping_batch(messages):
+    """Keep every causal joint sample, decode full status only for the last.
+
+    Both ROS consumers use historical rows only for scene history. Schema and
+    text bounds are still checked on every message before admitting any rows.
+    The latest row keeps all authority, fault, gripper and rejection fields.
+    """
+    values=[]
+    for msg in messages[:-1]:
+        _validate(msg)
+        values.append(dict(observed_ns=msg.observed_ns,owner_session_id=msg.owner_session_id,
+            feedback_ready=msg.feedback_ready,frame_received_ns=msg.frame_received_ns,
+            q=[float(item) for item in msg.q]))
+    values.append(to_mapping(messages[-1]))
+    return values
 
 
 def from_mapping(value):

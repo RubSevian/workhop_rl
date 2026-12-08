@@ -4,11 +4,77 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 import yaml
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from mission.arm_fast_state import to_mapping,from_mapping,REJECTION_DEFAULTS
+from mission.arm_fast_state import to_mapping,to_mapping_batch,from_mapping,REJECTION_DEFAULTS
 from rclpy.serialization import serialize_message,deserialize_message
 from rars01_state_interfaces.msg import ArmFastState
 
 class Tests(unittest.TestCase):
+    def test_consumers_keep_same_history_and_latest_grip_state(self):
+        import threading,time
+        from unittest.mock import patch
+        from grasp_mission import Coordinator
+        from grasp_perception import Perception
+        from mission.scene import SceneBuffer
+        from subscription_batch_test import Handle
+        now=time.monotonic_ns()
+        cfg={'frames':{'arm_history_depth':32},'execution':{'heartbeat_ttl_s':.25}}
+        for feedback in (True,False):
+            messages=[]
+            for i in range(8):
+                value=self.payload()
+                value.update(observed_ns=now-(8-i)*1_000_000,frame_received_ns=now-(8-i)*1_000_000,
+                    owner_session_id='old' if i<2 else 'new',q=[.01*i]*7,
+                    feedback_ready=feedback if i==7 else i%3!=0,
+                    gripper_command_active=i<7,grasp_assessment='UNKNOWN' if i==7 else 'GRASPED')
+                messages.append(from_mapping(value))
+            for consumer,module in ((Coordinator,'grasp_mission'),(Perception,'grasp_perception')):
+                outcomes=[]
+                for decode in (lambda batch:[to_mapping(m) for m in batch],to_mapping_batch):
+                    observed=[]
+                    engine=NS(state='IDLE',received={},inputs={},input_rejections={},
+                        observe=lambda name,value,at:observed.append(value) or True)
+                    node=NS(cfg=cfg,arm_state_transport='typed',owner_topic='owner',topics={'owner':'owner'},
+                        gids={'owner':b'a'},gid_since={'owner':0},engine=engine,
+                        owner_subscription=NS(handle=Handle(messages[1:]),msg_type=object,raw=False),
+                        scene_buffer=SceneBuffer(cfg),home_owner=None,lock=threading.Lock(),backend=None,
+                        publisher_cache=NS(unique=lambda *args:True),
+                        get_publishers_info_by_topic=lambda _:[NS(endpoint_gid=b'a')],
+                        observe_gripper=lambda value:None)
+                    with patch(module+'.to_mapping_batch',side_effect=decode),patch(module+'.time.monotonic_ns',return_value=now):
+                        if consumer is Coordinator:consumer.observe(node,'owner',messages[0],None)
+                        else:consumer.owner(node,messages[0])
+                    outcomes.append((list(node.scene_buffer.arms),node.home_owner,observed))
+                self.assertEqual(outcomes[0],outcomes[1])
+                latest=outcomes[1][2][-1] if consumer is Coordinator else outcomes[1][1]
+                self.assertFalse(latest['gripper_command_active'])
+                self.assertEqual(latest['grasp_assessment'],'UNKNOWN')
+
+    def test_batch_retains_all_causal_history_and_latest_authority_fields(self):
+        rows=[]
+        for i in range(32):
+            value=self.payload()
+            value.update(observed_ns=100+i,frame_received_ns=80+i,
+                owner_session_id='old' if i<4 else 'current',feedback_ready=i%5!=0,
+                q=[float(i)]*7,mission_error='fault' if i==31 else '',
+                gripper_command_active=i<31,grasp_assessment='UNKNOWN' if i==31 else 'GRASPED')
+            rows.append(deserialize_message(serialize_message(from_mapping(value)),ArmFastState))
+        old=[to_mapping(row) for row in rows];new=to_mapping_batch(rows)
+        self.same(old[-1],new[-1])
+        for before,after in zip(old[:-1],new[:-1]):
+            self.same({key:before[key] for key in after},after)
+        rows[0].q[0]=999.
+        self.assertEqual(new[0]['q'][0],0.)
+        self.assertEqual(new[-1]['mission_error'],'fault')
+        self.assertFalse(new[-1]['gripper_command_active'])
+        self.same(to_mapping(rows[-1]),to_mapping_batch(rows[-1:])[0])
+
+    def test_invalid_historical_schema_or_text_rejects_entire_batch(self):
+        for index in (0,1,2):
+            for field,value,reason in (('schema_version',999,'SCHEMA'),('mission_error','x'*2_000_001,'oversized')):
+                rows=[from_mapping(self.payload()) for _ in range(3)]
+                setattr(rows[index],field,value)
+                with self.assertRaisesRegex(ValueError,reason):to_mapping_batch(rows)
+
     def payload(self):
         value=yaml.safe_load((Path(__file__).with_name('fixtures')/'arm_owner_state.yaml').read_text())
         value.update(REJECTION_DEFAULTS)

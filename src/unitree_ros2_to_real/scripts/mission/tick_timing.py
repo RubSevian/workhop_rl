@@ -30,6 +30,7 @@ class TickTiming:
         row['between_ticks_thread_cpu_s'] = None if previous is None else (self.started_cpu_ns-previous['finished_cpu_ns'])/1e9
         journal = getattr(node, 'short_journal', None)
         if journal is not None and max(gap, row['wall_s']) >= .1:
+            row['scene_stages']=getattr(node,'scene_stage_timing',{})
             if self.scheduling_before is not None:
                 row['scheduling']=thread_elapsed(self.scheduling_before)
             journal.put('mission_tick_timing', tick=row, previous_tick=previous,

@@ -22,6 +22,21 @@ def test_wire_request_keeps_selected_approval_and_does_not_mutate_full_plan():
     assert len(wire)<len(json.dumps(request))/3
 
 
+def test_home_request_omits_completed_segments_but_keeps_identity_and_owner():
+    plan=dict(scan_q=[.1]*6,world_grasp_anchor={'epoch':'original'},approved_segments={
+        op:dict(points=[[i]*7]*500) for i,op in enumerate(('pregrasp','approach','retreat','close'))})
+    for from_scan in (False,True):
+        request=dict(operation='home',id=7,session_id='mission',owner_session_id='owner',
+            navigation_session_id='nav',goal_revision=3,home_from_scan=from_scan,grasp_plan=plan,
+            owner={'gripper_command_active':True,'grasp_assessment':'GRASPED'},observed_ns=1)
+        before=copy.deepcopy(request)
+        wire,stamp=encode_request(request,lambda:42);decoded=json.loads(wire)
+        assert request==before
+        assert decoded==dict(request,observed_ns=stamp,
+                             grasp_plan={'scan_q':plan['scan_q']} if from_scan else {})
+        assert len(wire)<len(json.dumps(request))/20
+
+
 def dispatched():
     f,result=pending()
     request=f.m.effects[-1][1]
