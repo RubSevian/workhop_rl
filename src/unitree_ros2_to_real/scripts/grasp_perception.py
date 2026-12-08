@@ -341,7 +341,12 @@ class Perception(Node):
                 self.backend.pause_camera()
 
     def work(self):
+        camera_lifecycle=None
         try:
+            from mission.camera_lifecycle import CameraLifecycle
+            # Capture normal scheduling before lowering this planning thread.
+            camera_lifecycle=CameraLifecycle()
+            self.get_logger().info('CAMERA_LIFECYCLE_THREAD '+json.dumps(camera_lifecycle.scheduling))
             from mission.compute_scheduling import inference_thread_nice,inference_thread_status
             self.inference_nice=inference_thread_nice(self.cfg['compute'].get('inference_nice',0))
             self.inference_thread_info=inference_thread_status()
@@ -351,7 +356,8 @@ class Perception(Node):
                 if self.stop_event.is_set():raise RuntimeError('PERCEPTION_SHUTDOWN')
                 self.reason='INITIALIZING:'+stage
                 self.get_logger().info(self.reason)
-            self.backend=Planning(self.cfg,progress=progress,startup_checks=self.startup_checks)
+            self.backend=Planning(self.cfg,progress=progress,startup_checks=self.startup_checks,
+                                  camera_lifecycle=camera_lifecycle)
             self.backend.plan_trace=getattr(self,'leg_plan_trace',None)
             self.backend.short_journal=getattr(self,'short_journal',None)
             self.backend.collision.cancel_check=self.compute_cancel.check
@@ -451,6 +457,7 @@ class Perception(Node):
             if self.backend is not None:
                 try:self.backend.close()
                 except Exception as error:self.get_logger().error(str(error))
+            if camera_lifecycle is not None:camera_lifecycle.close()
 
     def destroy_node(self):
         if getattr(self,'traceback_watchdog',None) is not None:

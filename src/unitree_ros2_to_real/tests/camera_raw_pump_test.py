@@ -41,6 +41,10 @@ class RawPumpTests(unittest.TestCase):
         try:
             pump.get_frame();self.assertEqual(pump.last_frame_timing['color_system_ns'],source.stamp)
             self.assertFalse(pump.fresh(.6))
+            diagnostics=pump.acquisition_snapshot()
+            self.assertEqual(diagnostics['last_raw_timing']['color_global_ns'],source.stamp)
+            self.assertEqual(diagnostics['consecutive_failures'],0)
+            self.assertGreater(diagnostics['raw_frames'],0)
         finally:pump.close()
     def test_raw_dropout_invalidates_health_and_wakes_consumer(self):
         source=Source();pump=CameraPump(source,2.,'latest_raw',1.)
@@ -50,6 +54,12 @@ class RawPumpTests(unittest.TestCase):
             while not pump.error and time.monotonic()<deadline:time.sleep(.005)
             self.assertFalse(pump.fresh(.6))
             with self.assertRaisesRegex(ValueError,'RGBD_ACQUISITION_FAILED'):pump.get_frame()
+            diagnostics=pump.acquisition_snapshot()
+            self.assertEqual(diagnostics['consecutive_failures'],source._FRAME_FAIL_LIMIT)
+            self.assertEqual(diagnostics['acquire_failures'],source._FRAME_FAIL_LIMIT)
+            self.assertEqual(diagnostics['last_acquire_error'],'RGBD_RAW_TIMING_INVALID')
+            self.assertIsNone(diagnostics['last_raw_timing'])
+            self.assertGreater(diagnostics['acquire_completed_ns'],diagnostics['acquire_started_ns'])
         finally:pump.close()
     def test_close_interrupts_waiting_consumer(self):
         source=Source();pump=CameraPump(source,2.,'latest_raw',1.);pump.close()

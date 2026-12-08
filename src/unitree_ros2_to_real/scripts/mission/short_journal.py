@@ -106,7 +106,7 @@ class ShortJournal:
             invalid_input_diagnostic=copy.deepcopy(getattr(engine,'invalid_input_diagnostic',None)),
             anchor_recovery=engine.anchor_diagnostic() if hasattr(engine,"anchor_diagnostic") else None,
             camera={key:runtime.get(key) for key in ('ready','reason','color_age_s','depth_age_s',
-                'ipc_health_age_s','ipc_timing','acquisition')})
+                'ipc_health_age_s','ipc_timing','acquisition','scheduling')})
 
     def compute(self,request,result,metrics):
         self.put('compute_result',request_id=request['id'],

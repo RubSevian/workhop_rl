@@ -1,5 +1,6 @@
 """Only synthetic camera children; never imports a hardware driver or ROS node."""
 import ctypes
+import os
 import sys
 import threading
 import time
@@ -9,6 +10,8 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from mission.camera_process import CameraProcess
+from mission.camera_lifecycle import CameraLifecycle
+from mission.compute_scheduling import inference_thread_nice,inference_thread_status
 
 class FakeCamera:
     _fps=30;_FRAME_FAIL_LIMIT=3
@@ -33,6 +36,55 @@ class FakeCamera:
 def make_fake(cfg):return FakeCamera(cfg)
 
 class Tests(unittest.TestCase):
+    def test_camera_keeps_original_priority_after_planner_is_lowered_and_reopens(self):
+        lifecycle=CameraLifecycle()
+        baseline=inference_thread_status()
+        errors=[];samples=[]
+        def planner():
+            try:
+                inference_thread_nice(min(19,baseline['nice']+5))
+                planning=inference_thread_status()
+                for _ in range(2):
+                    camera=lifecycle.call(lambda:CameraProcess({},10.,.3,'latest_raw',
+                        'camera_process_test:make_fake',frame_wait_timeout_s=1.,ipc_poll_s=.02))
+                    try:
+                        camera.get_frame()
+                        deadline=time.monotonic()+2
+                        while not camera.diagnostics(2.)['acquisition'].get('scheduling') and time.monotonic()<deadline:
+                            time.sleep(.01)
+                        samples.append((planning,camera.diagnostics(2.)))
+                    finally:lifecycle.call(camera.close)
+                    self.assertFalse(camera.process.is_alive())
+                    self.assertFalse(camera.receiver.is_alive())
+            except BaseException as error:errors.append(error)
+        thread=threading.Thread(target=planner)
+        try:
+            thread.start();thread.join(30)
+            self.assertFalse(thread.is_alive())
+            if errors:raise errors[0]
+            self.assertEqual(len(samples),2)
+            for planning,camera in samples:
+                self.assertEqual(planning['nice'],min(19,baseline['nice']+5))
+                for actual in (lifecycle.scheduling,camera['scheduling']['process'],
+                               camera['scheduling']['receiver'],camera['acquisition']['scheduling']):
+                    self.assertEqual(actual['nice'],baseline['nice'])
+                    self.assertEqual(actual['scheduler'],baseline['scheduler'])
+                    self.assertEqual(actual['cpu_affinity'],baseline['cpu_affinity'])
+            self.assertEqual(os.getpriority(os.PRIO_PROCESS,baseline['tid']),baseline['nice'])
+        finally:lifecycle.close()
+
+    def test_lifecycle_recovers_after_failed_open_and_rejects_work_after_close(self):
+        lifecycle=CameraLifecycle()
+        try:
+            with self.assertRaisesRegex(ValueError,'synthetic open failure'):
+                lifecycle.call(lambda:self.camera({'fail':True}))
+            camera=lifecycle.call(lambda:self.camera({}))
+            lifecycle.call(camera.close)
+            self.assertFalse(camera.process.is_alive())
+        finally:lifecycle.close()
+        lifecycle.close()
+        with self.assertRaises(RuntimeError):lifecycle.call(lambda:None)
+
     def test_diagnostics_distinguish_freshness_and_process_faults(self):
         from types import SimpleNamespace as NS
         c=CameraProcess.__new__(CameraProcess);c.condition=threading.Condition()

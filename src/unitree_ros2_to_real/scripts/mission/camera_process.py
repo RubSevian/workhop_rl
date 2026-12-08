@@ -26,6 +26,8 @@ def _camera_child(pipe, grasp, stop_timeout, mode, factory, parent_pid, frame_wa
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     pump = source = None
     try:
+        from .compute_scheduling import inference_thread_status
+        pipe.send(('scheduling', inference_thread_status()))
         module, name = factory.split(':')
         source = getattr(importlib.import_module(module), name)(grasp)
         source.open()
@@ -53,9 +55,8 @@ def _camera_child(pipe, grasp, stop_timeout, mode, factory, parent_pid, frame_wa
                           pump.latest[2] if pump.latest else None)
                 valid = pump.decode_valid if mode == 'latest_raw' else pump.latest is not None
                 health = (dict(timing) if timing else None, valid, pump.error)
-            pipe.send(('acquisition',dict(sent_mono_ns=time.monotonic_ns(),
-                acquire_started_ns=pump.acquire_started_ns,acquire_completed_ns=pump.acquire_completed_ns,
-                acquire_wall_s=pump.acquire_wall_s,max_acquire_wall_s=pump.max_acquire_wall_s,raw_frames=pump.raw_frames,
+                acquisition=pump.acquisition_snapshot()
+            pipe.send(('acquisition',dict(acquisition,sent_mono_ns=time.monotonic_ns(),
                 frame_wait_s=frame_wait_s,max_frame_wait_s=max_frame_wait_s,
                 frame_send_s=frame_send_s,max_frame_send_s=max_frame_send_s)))
             pipe.send(('health', health))
@@ -96,6 +97,8 @@ class CameraProcess:
 
     def _receive(self):
         try:
+            from .compute_scheduling import inference_thread_status
+            self.receiver_scheduling=inference_thread_status()
             while True:
                 kind, value=self.pipe.recv()
                 received_ns=time.monotonic_ns()
@@ -103,6 +106,7 @@ class CameraProcess:
                     self.receiver_lock_wait_s=(time.monotonic_ns()-received_ns)/1e9
                     self.max_receiver_lock_wait_s=max(getattr(self,'max_receiver_lock_wait_s',0.),self.receiver_lock_wait_s)
                     if kind=='ready':self.K=value
+                    elif kind=='scheduling':self.process_scheduling=value
                     elif kind=='acquisition':
                         self.acquisition=value
                         self.acquisition_transport_s=max(0.,(received_ns-value['sent_mono_ns'])/1e9)
@@ -138,6 +142,8 @@ class CameraProcess:
                     'CAMERA_FRAME_STALE' if any(v>ttl for v in ages.values()) else 'READY')
             received=getattr(self,'health_received_ns',None)
             return dict(ready=reason=='READY',reason=reason,process_alive=alive,
+                scheduling=dict(process=getattr(self,'process_scheduling',{}),
+                                receiver=getattr(self,'receiver_scheduling',{})),
                 acquisition=dict(getattr(self,'acquisition',{})),
                 ipc_timing={name:getattr(self,name,None) for name in (
                     'acquisition_transport_s','max_acquisition_transport_s',

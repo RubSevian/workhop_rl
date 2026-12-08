@@ -34,6 +34,63 @@ class Camera:
         return np.zeros((4,4,3),dtype=np.uint8),np.zeros((4,4),dtype=np.uint16)
 
 class StartupTests(unittest.TestCase):
+    def test_planning_worker_creates_camera_lifecycle_before_lowering_priority(self):
+        import threading
+        from grasp_perception import Perception
+        from mission.compute_scheduling import inference_thread_status
+        baseline=inference_thread_status();seen={}
+        node=SimpleNamespace(cfg={'compute':{'inference_nice':min(19,baseline['nice']+5)}},
+            backend=None,startup_checks={},get_logger=lambda:Mock())
+        def backend(cfg,**kwargs):
+            lifecycle=kwargs['camera_lifecycle'];seen['lifecycle']=lifecycle
+            seen['camera']=lifecycle.call(inference_thread_status)
+            seen['planner']=inference_thread_status()
+            raise RuntimeError('synthetic initialization failure')
+        with patch('mission.planning.Planning',side_effect=backend):
+            worker=threading.Thread(target=lambda:Perception.work(node))
+            worker.start();worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(seen['camera']['nice'],baseline['nice'])
+        self.assertEqual(seen['planner']['nice'],min(19,baseline['nice']+5))
+        self.assertIn('synthetic initialization failure',node.reason)
+        with self.assertRaises(RuntimeError):seen['lifecycle'].call(lambda:None)
+
+    def test_camera_stop_waits_for_in_progress_probe_and_leaves_no_open_camera(self):
+        import threading
+        from mission.camera_lifecycle import CameraLifecycle
+        p=Planning.__new__(Planning)
+        p.cfg={'startup':{'camera_probe_frames':1,'camera_probe_timeout_s':2.,'camera_stop_timeout_s':1.,
+                         'camera_frame_wait_timeout_s':1.,'camera_ipc_poll_s':.02},'execution':{'camera_max_age_s':2.}}
+        p.grasp={'camera':{'fps':30,'processing_mode':'continuous'}}
+        p.camera=None;p.camera_mode='standby';p.camera_error='';p.startup_checks={}
+        p.camera_lifecycle=CameraLifecycle()
+        entered=threading.Event();release=threading.Event();closed=threading.Event();errors=[]
+        camera=Camera()
+        def make_camera(*args,**kwargs):
+            entered.set()
+            if not release.wait(2):raise RuntimeError('test did not release probe')
+            return camera
+        def start():
+            try:p.resume_camera()
+            except BaseException as error:errors.append(error)
+        def stop():
+            try:p.pause_camera();closed.set()
+            except BaseException as error:errors.append(error)
+        starter=threading.Thread(target=start);stopper=threading.Thread(target=stop)
+        try:
+            with patch('mission.camera_process.CameraProcess',side_effect=make_camera):
+                starter.start();self.assertTrue(entered.wait(2))
+                stopper.start();self.assertFalse(closed.wait(.03))
+                release.set();starter.join(3);stopper.join(3)
+            self.assertFalse(starter.is_alive());self.assertFalse(stopper.is_alive())
+            if errors:raise errors[0]
+            self.assertTrue(camera.closed);self.assertIsNone(p.camera)
+            self.assertEqual(p.camera_mode,'standby')
+        finally:
+            release.set();starter.join(3)
+            if stopper.ident is not None:stopper.join(3)
+            p.camera_lifecycle.close()
+
     def test_controlled_stop_closes_only_task_inference_and_keeps_geometry(self):
         from unittest.mock import Mock
         p=Planning.__new__(Planning);p._closed=False

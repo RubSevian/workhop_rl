@@ -36,6 +36,8 @@ class CameraPump:
         self.processing_mode=processing_mode;self.requested=0;self.completed=0
         self.raw_timing=None;self.decode_valid=False
         self.acquire_started_ns=0;self.acquire_completed_ns=0;self.acquire_wall_s=0.;self.max_acquire_wall_s=0.
+        self.acquire_attempts=0;self.acquire_failures=0;self.consecutive_failures=0
+        self.last_acquire_error='';self.last_raw_timing=None;self.scheduling={}
         self.raw_frames=0;self.processed_frames=0;self.acquisition_cpu_s=0.;self.processing_cpu_s=0.
         self.running=True
         self.stop_timeout_s=stop_timeout_s
@@ -44,6 +46,8 @@ class CameraPump:
         self.thread.start()
     def run(self):
         try:
+            from .compute_scheduling import inference_thread_status
+            self.scheduling=inference_thread_status()
             if self.processing_mode=='latest_raw':
                 self.run_raw()
                 return
@@ -58,29 +62,27 @@ class CameraPump:
         except Exception as error:
             with self.condition:self.error=str(error);self.condition.notify_all()
     def run_raw(self):
-        failures=0
         while self.running:
             cpu=time.thread_time()
-            try:
+            with self.condition:
                 self.acquire_started_ns=time.monotonic_ns()
+                self.acquire_attempts+=1
+            try:
                 frames=self.source.acquire_frames()
-                self.acquire_completed_ns=time.monotonic_ns()
-                self.acquire_wall_s=(self.acquire_completed_ns-self.acquire_started_ns)/1e9
-                self.max_acquire_wall_s=max(self.max_acquire_wall_s,self.acquire_wall_s)
                 timing=self.source.frame_timing(frames)
-            except Exception:
+            except Exception as error:
+                self._acquisition_completed(None,str(error) or type(error).__name__)
                 self.acquisition_cpu_s+=time.thread_time()-cpu
-                failures+=1
-                if failures>=self.source._FRAME_FAIL_LIMIT:raise
+                if self.consecutive_failures>=self.source._FRAME_FAIL_LIMIT:raise
                 continue
             self.acquisition_cpu_s+=time.thread_time()-cpu
             if (not timing or timing['color_system_ns']<=0 or timing['depth_system_ns']<=0
                     or abs(timing['color_system_ns']-timing['depth_system_ns'])>1e9/self.source._fps):
-                failures+=1
-                if failures>=self.source._FRAME_FAIL_LIMIT:raise RuntimeError('RGBD_RAW_ACQUISITION_FAILED')
+                self._acquisition_completed(timing,'RGBD_RAW_TIMING_INVALID')
+                if self.consecutive_failures>=self.source._FRAME_FAIL_LIMIT:raise RuntimeError('RGBD_RAW_ACQUISITION_FAILED')
                 continue
-            failures=0
             with self.condition:
+                self._acquisition_completed(timing,'')
                 self.raw_frames+=1;self.raw_timing=dict(timing)
                 request=self.requested
                 wanted=request>self.completed
@@ -97,6 +99,26 @@ class CameraPump:
                     self.processed_frames+=1
                     self.latest=(color,depth,dict(timing));self.sequence+=1;self.completed=request
                     self.condition.notify_all()
+
+    def _acquisition_completed(self,timing,error):
+        with self.condition:
+            self.acquire_completed_ns=time.monotonic_ns()
+            self.acquire_wall_s=(self.acquire_completed_ns-self.acquire_started_ns)/1e9
+            self.max_acquire_wall_s=max(self.max_acquire_wall_s,self.acquire_wall_s)
+            self.last_raw_timing=dict(timing) if timing else None
+            if error:
+                self.acquire_failures+=1;self.consecutive_failures+=1
+                self.last_acquire_error=error
+            else:self.consecutive_failures=0
+
+    def acquisition_snapshot(self):
+        with self.condition:
+            return dict(acquire_started_ns=self.acquire_started_ns,acquire_completed_ns=self.acquire_completed_ns,
+                acquire_wall_s=self.acquire_wall_s,max_acquire_wall_s=self.max_acquire_wall_s,
+                raw_frames=self.raw_frames,acquire_attempts=self.acquire_attempts,
+                acquire_failures=self.acquire_failures,consecutive_failures=self.consecutive_failures,
+                last_acquire_error=self.last_acquire_error,last_raw_timing=self.last_raw_timing,
+                scheduling=self.scheduling)
     def stats(self):
         with self.condition:
             return dict(processing_mode=self.processing_mode,raw_frames=self.raw_frames,
@@ -132,10 +154,11 @@ class CameraPump:
         with self.condition:self.latest=None;self.last_frame_timing=None;self.raw_timing=None
 
 class Planning:
-    def __init__(self, cfg, initialize_perception=True, progress=None, startup_checks=None):
+    def __init__(self, cfg, initialize_perception=True, progress=None, startup_checks=None, *, camera_lifecycle=None):
         report=progress or (lambda stage:None)
         report('geometry_imports')
         self.cfg=cfg;self.compute_metrics={};self._closed=False
+        self.camera_lifecycle=camera_lifecycle
         self.startup_checks=startup_checks if startup_checks is not None else dict(geometry=False,yolo=False,graspnet=False,camera=False)
         self.camera_mode='unverified';self.camera=None;self.camera_error=''
         self.frames=FrameChain(cfg)
@@ -222,6 +245,11 @@ class Planning:
         self.last_detection=None;self.scan_joints=None;self.last_frame_mono_ns=0
 
     def resume_camera(self):
+        lifecycle=getattr(self,'camera_lifecycle',None)
+        return lifecycle.call(self._resume_camera) if lifecycle is not None else self._resume_camera()
+
+    def _resume_camera(self):
+        if getattr(self,'_closed',False):raise ValueError('PERCEPTION_CLOSED')
         if self.camera_mode=='active':return
         from .camera_process import CameraProcess
         self.camera_mode='starting';self.camera_start_ns=time.monotonic_ns();self.camera_error=''
@@ -262,6 +290,10 @@ class Planning:
             raise
 
     def pause_camera(self):
+        lifecycle=getattr(self,'camera_lifecycle',None)
+        return lifecycle.call(self._pause_camera) if lifecycle is not None else self._pause_camera()
+
+    def _pause_camera(self):
         camera=self.camera
         # Publish intentional standby before close() blocks/sets CAMERA_CLOSED.
         # The worker remains busy until close returns; no new job can start.
@@ -1120,7 +1152,7 @@ class Planning:
         if getattr(self,'grasp_debug',None) is not None:self.grasp_debug.close()
         errors=[]
         try:
-            if getattr(self,'camera',None) is not None:self.camera.close()
+            self.pause_camera()
         except Exception as error:errors.append(str(error))
         finally:
             self.camera=None;self.camera_mode='closed'
