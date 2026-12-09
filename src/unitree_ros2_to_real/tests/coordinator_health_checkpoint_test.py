@@ -1,3 +1,5 @@
+## @file coordinator_health_checkpoint_test.py
+# @brief Offline replay of coordinator supervision; no ROS import or actuator access.
 """Offline replay of coordinator supervision; no ROS import or actuator access.
 
 Recorded stage durations are retained, including the 815 ms tick and its tail.
@@ -47,19 +49,35 @@ STAGES = [
 BETWEEN = [.030401984, .071924960]
 
 
+## @brief Replay recorded planning-stage latencies on a synthetic clock through the real coordinator tick
+#   path.
 class Replay:
+    ## @brief Build isolated Replay test state for `ns`, `index`, `overhead_s`, `mode`, `gid`.
+    # @param checkpoints Synthetic checkpoints used to exercise this fixture specified acceptance/rejection
+    #   branch.
+    # @param overhead_s Overhead interval or time value in seconds.
     def __init__(self, *, checkpoints=True, overhead_s=.0):
         self.ns=483357982048;self.index=0;self.overhead_s=overhead_s
         self.mode='fresh';self.gid=bytes([1]*16);self.count=1;self.samples=[]
         clock=NS(monotonic=lambda:self.ns/1e9,monotonic_ns=lambda:self.ns,
                  thread_time=time.thread_time)
         replay=self
+        ## @brief Advance the replay clock by the selected recorded stage timing.
         class Timing:
+            ## @brief Build isolated Timing test state for `health_samples`.
+            # @param unused Additional named values forwarded unchanged or attached to the diagnostic
+            #   record.
             def __init__(self,**unused):self.health_samples=[]
+            ## @brief Supply the synthetic mark behavior used by this regression fixture; delegates to
+            #   `name.endswith`.
+            # @param name Source, topic, operation or field identifier selecting the retained state entry.
             def mark(self,name):
                 # Extra checkpoint work is explicit, rather than silently free.
                 if name.endswith('_health_inputs'):replay.advance(replay.overhead_s)
                 replay.advance(STAGES[replay.index].get(name,0.))
+            ## @brief Finalize the retained run observations and release this evaluator work.
+            # @param node ROS node or compatible offline fixture providing the interfaces used by this
+            #   helper.
             def finish(self,node):self.mark('status_publish')
         source=ast.parse((PACKAGE/'scripts/grasp_mission.py').read_text())
         cls=next(n for n in source.body if isinstance(n,ast.ClassDef) and n.name=='Coordinator')
@@ -86,10 +104,24 @@ class Replay:
             nav=dict(session_id='nav'),
             owner=dict(owner_session_id='arm',q=[0.]*7,mission_capable=True,feedback_ready=True,target_valid=True),
             perception=dict(ready=True,reason='READY'))
+        ## @brief Expose queued synthetic messages through the bounded subscription-take interface.
         class Handle:
+            ## @brief Build isolated Handle test state for `name`, `last`, `first`.
+            # @param name Source, topic, operation or field identifier selecting the retained state entry.
             def __init__(self,name):self.name=name;self.last=0;self.first=None
+            ## @brief Enter the owned resource scope.
+            # @return The computed or retained `self` value.
             def __enter__(self):return self
+            ## @brief Leave the synthetic subscription scope without consuming an exception or performing
+            #   cleanup.
+            # @param args Additional positional values forwarded to the existing callable or retained by
+            #   this fixture.
             def __exit__(self,*args):pass
+            ## @brief Supply the synthetic take message behavior used by this regression fixture; delegates
+            #   to `dict`.
+            # @param args Additional positional values forwarded to the existing callable or retained by
+            #   this fixture.
+            # @return Tuple of `NS(data=json.dumps(value))`, `None`.
             def take_message(self,*args):
                 if replay.mode=='missing':return None
                 stamp=replay.ns//20000000*20000000
@@ -105,6 +137,7 @@ class Replay:
                 return NS(data=json.dumps(value)),None
         subs={name:NS(handle=Handle(name),msg_type=object,raw=False) for name in templates}
         cache=EndpointCache(tuple(templates),1.)
+        ## @brief Refresh the viewer from saved observations rather than opening camera/motor interfaces.
         def refresh():cache.refresh(lambda topic:[NS(endpoint_gid=self.gid)]*self.count,now_ns=lambda:self.ns)
         refresh()
         client=NS(service_is_ready=lambda:True)
@@ -128,7 +161,13 @@ class Replay:
         for name in names:setattr(self.node,name,MethodType(scope[name],self.node))
         if not checkpoints:self.node.health_checkpoint=lambda *args:None
 
+    ## @brief Supply the synthetic advance behavior used by this regression fixture; delegates to `round`.
+    # @param seconds Seconds supplied to `round` by this helper.
     def advance(self,seconds):self.ns+=round(seconds*1e9)
+    ## @brief Replay recorded heavy-stage timing through real coordinator ticks and return the largest
+    #   heartbeat publication gap.
+    # @return Largest consecutive publication gap in seconds, measured from the original synthetic
+    #   monotonic status stamps.
     def run(self):
         for i in range(len(STAGES)):
             self.index=i
@@ -140,7 +179,11 @@ class Replay:
                    for a,b in zip(self.samples,self.samples[1:]))
 
 
+## @brief Check coordinator health checkpoint contracts, including recorded trace reproduces failure without
+#   checkpoints, recorded stages and added checkpoint cost fit existing lease, missing expired future and
+#   unready inputs cannot renew permission.
 class CheckpointTests(unittest.TestCase):
+    ## @brief Verify that recorded trace reproduces failure without checkpoints.
     def test_recorded_trace_reproduces_failure_without_checkpoints(self):
         replay=Replay(checkpoints=False)
         gap=replay.run()
@@ -148,6 +191,7 @@ class CheckpointTests(unittest.TestCase):
         gaps=[(b['observed_ns']-a['observed_ns'])/1e9 for a,b in zip(replay.samples,replay.samples[1:])]
         self.assertAlmostEqual(gaps[-1],.605820832,places=4)
 
+    ## @brief Verify that recorded stages and added checkpoint cost fit existing lease.
     def test_recorded_stages_and_added_checkpoint_cost_fit_existing_lease(self):
         for overhead in (0.,.025,.05):
             with self.subTest(extra_checkpoint_s=overhead):
@@ -157,6 +201,7 @@ class CheckpointTests(unittest.TestCase):
                 self.assertTrue(all(sample['phase']=='PREGRASP' for sample in replay.samples))
                 self.assertEqual(replay.node.engine.effects,[])
 
+    ## @brief Verify that missing expired future and unready inputs cannot renew permission.
     def test_missing_expired_future_and_unready_inputs_cannot_renew_permission(self):
         for mode in ('missing','expired','future','not_ready'):
             with self.subTest(mode=mode):
@@ -164,6 +209,7 @@ class CheckpointTests(unittest.TestCase):
                 self.assertFalse(any(sample['ready'] for sample in replay.samples))
                 if mode!='not_ready':self.assertEqual(replay.node.engine.received,{})
 
+    ## @brief Verify that repeated samples do not renew original source leases.
     def test_repeated_samples_do_not_renew_original_source_leases(self):
         replay=Replay();replay.mode='duplicate';replay.run()
         self.assertTrue(replay.samples[0]['ready'])
@@ -172,12 +218,14 @@ class CheckpointTests(unittest.TestCase):
             self.assertEqual(replay.node.engine.inputs[name]['observed_ns'],sub.handle.first)
             self.assertEqual(replay.node.engine.received[name],sub.handle.first/1e9)
 
+    ## @brief Verify that competing publishers remain a refusal.
     def test_competing_publishers_remain_a_refusal(self):
         replay=Replay();replay.count=2;replay.node.prioritized_graph_refresh[1]()
         replay.run()
         self.assertFalse(any(sample['ready'] for sample in replay.samples))
         self.assertEqual(replay.node.engine.received,{})
 
+    ## @brief Verify that checkpoints are throttled and do not dispatch compute or motion.
     def test_checkpoints_are_throttled_and_do_not_dispatch_compute_or_motion(self):
         replay=Replay();timing=NS(mark=lambda name:None,health_samples=[])
         replay.node.compute_result_subscription=object()
@@ -188,6 +236,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(len(replay.samples),1)
         self.assertEqual(replay.node.engine.effects,[])
 
+    ## @brief Verify that expired graph is not renewed if refresh fails.
     def test_expired_graph_is_not_renewed_if_refresh_fails(self):
         replay=Replay();replay.advance(2.)
         replay.node.prioritized_graph_refresh=(.1,lambda:None)
@@ -195,6 +244,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertFalse(replay.samples[-1]['ready'])
         self.assertIn('publisher_graph',replay.samples[-1]['readiness_blockers'])
 
+    ## @brief Verify that changed publisher cancels the session during a checkpoint.
     def test_changed_publisher_cancels_the_session_during_a_checkpoint(self):
         replay=Replay();timing=NS(mark=lambda name:None,health_samples=[])
         replay.node.health_checkpoint(timing,'first')
@@ -204,6 +254,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(replay.samples[-1]['phase'],'CANCELLED')
         self.assertIsNone(replay.node.engine.pending)
 
+    ## @brief Verify that single operation over the lease still expires.
     def test_single_operation_over_the_lease_still_expires(self):
         # A cooperative checkpoint cannot certify an operation that blocks it.
         replay=Replay();original=STAGES[1]['tf']

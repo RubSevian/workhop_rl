@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file stage4d_real_grasp_planner.py
+# @brief Simulation adapter for the unchanged real RARS grasp IK and 100 Hz motion math.
 """Simulation adapter for the unchanged real RARS grasp IK and 100 Hz motion math."""
 from __future__ import annotations
 
@@ -16,25 +18,45 @@ from stage4d_manual_grasp_geometry import floor_clearance, grasp_orientations
 from utils.transforms import mat4_to_pose6d
 
 
+## @brief Kinematics only; deliberately has no SDK, serial port or motor methods.
 class OfflineArm:
     """Kinematics only; deliberately has no SDK, serial port or motor methods."""
+    ## @brief Load the selected URDF model and measured joints without opening a motor transport.
+    # @param urdf Robot-description path supplying the existing kinematic frame chain.
+    # @param joints Joint-coordinate angles in radians in the configured arm order.
     def __init__(self, urdf, joints):
         self.model = pin.buildModelFromUrdf(str(urdf))
         self.groups = {"arm": SimpleNamespace(num_joints=6)}
         self.joints = np.asarray(joints, dtype=np.float64).reshape(6)
 
+    ## @brief Load the configured kinematic description for FK/IK without enabling motors.
+    # @return The computed or retained `self.model` value.
     def load_kinematic_model(self):
         return self.model
 
+    ## @brief Return the adapter state in the schema expected by existing planning mathematics.
+    # @param request_feedback Whether the compatibility interface requests feedback; offline adapters
+    #   retain their measured/configured state.
+    # @return Tuple of `self.joints.copy()`, `None`, `None`.
     def get_state(self, request_feedback=False):
         del request_feedback
         return self.joints.copy(), None, None
 
+    ## @brief Evaluate forward kinematics for the supplied joint-coordinate angles.
+    # @param joints Joint-coordinate angles in radians in the configured arm order.
+    # @return The computed or retained `compute_fk(self.model, pad_q_for_model(self.model, joints, 6),
+    #   frame_name='End_link')[2]` value.
     def forward(self, joints):
         return compute_fk(self.model, pad_q_for_model(self.model, joints, 6),
                           frame_name="End_link")[2]
 
 
+## @brief Describe the first violating sample without changing limits or samples.
+# @param samples Recorded measured/commanded samples retained for offline statistics or geometry checks.
+# @param lower Lower joint-coordinate bounds in radians.
+# @param upper Upper joint-coordinate bounds in radians.
+# @return First joint-limit violation mapping with sample/joint indices and radian values/bounds, or None
+#   when no limit is violated.
 def _joint_limit_diagnostic(samples, lower, upper):
     """Describe the first violating sample without changing limits or samples."""
     values = np.asarray(samples, dtype=float)
@@ -50,6 +72,27 @@ def _joint_limit_diagnostic(samples, lower, upper):
             "violation_rad": float(violations[sample_index, joint_index])}
 
 
+## @brief Position-only manual reach test. GraspNet, not a viewer click, selects grasp poses.
+# @param center_arm Selected target centre expressed in arm-base coordinates in metres.
+# @param measured Original measured joint configuration or pose used as the admission reference.
+# @param world_arm Arm-base transform in the world/map frame.
+# @param geometry Validated robot/gripper geometry adapter.
+# @param grasp_width_m Requested inner jaw opening in metres.
+# @param urdf Robot-description path supplying the existing kinematic frame chain.
+# @param config Configuration values consumed by this component; no new authority is implied by loading
+#   them. Reads `robot`, `grasp_pipeline`.
+# @param floor_z_m Floor plane height in metres.
+# @param floor_margin_m Required clearance above the modelled floor in metres.
+# @param diagnostics Mutable diagnostic collection receiving rejection or kinematic evidence.
+# @return Tuple of `stages`, `{'orientation': 'unconstrained', 'target_tcp': target_tcp, 'ready_joints':
+#   ready.joints, 'position_error_m': error, 'durations_s': durations, 'sample_count': len(samples),
+#   'command_rate_hz': rate, 'max_velocity_rad_s': peak_velocity.tolist(), 'velocity_limits_rad_s':
+#   velocity_limits.tolist(), 'floor_clearance': clearance, 'candidate_rejections': rejects}`.
+# @throws ValueError when `REAL_COMMAND_RATE_NOT_100HZ`.
+# @throws RuntimeError when `REAL_READY_IK_FAILED`.
+# @throws RuntimeError when `MANUAL_TARGET_OUTSIDE_GEOMETRIC_REACH`.
+# @throws RuntimeError when the explicit error branch is reached.
+# @throws RuntimeError when `JOINT_LIMIT_REJECTED`.
 def plan_manual_ik(center_arm, measured, world_arm, geometry, grasp_width_m,
                    urdf, config, floor_z_m, floor_margin_m, diagnostics=None):
     """Position-only manual reach test. GraspNet, not a viewer click, selects grasp poses."""
@@ -89,6 +132,9 @@ def plan_manual_ik(center_arm, measured, world_arm, geometry, grasp_width_m,
         raise RuntimeError("MANUAL_TARGET_OUTSIDE_GEOMETRIC_REACH")
     frame = arm.model.frames[arm.model.getFrameId("End_link")].name
 
+    ## @brief Measure the FK end-position residual against the selected manual arm-frame target.
+    # @param joints Joint-coordinate angles in radians in the configured arm order.
+    # @return The computed or retained `position - target` value.
     def residual(joints):
         position, _, _ = compute_fk(arm.model, pad_q_for_model(arm.model, joints, 6),
                                     frame_name=frame)
@@ -149,6 +195,29 @@ def plan_manual_ik(center_arm, measured, world_arm, geometry, grasp_width_m,
     raise RuntimeError("NO_SAFE_MANUAL_IK_TRAJECTORY: " + str(rejects))
 
 
+## @brief Return the executable real-driver samples or exact rejection reasons.
+# @param center_arm Selected target centre expressed in arm-base coordinates in metres.
+# @param measured Original measured joint configuration or pose used as the admission reference.
+# @param world_arm Arm-base transform in the world/map frame.
+# @param geometry Validated robot/gripper geometry adapter.
+# @param grasp_width_m Requested inner jaw opening in metres.
+# @param urdf Robot-description path supplying the existing kinematic frame chain.
+# @param config Configuration values consumed by this component; no new authority is implied by loading
+#   them. Reads `grasp_pipeline`, `robot`.
+# @param floor_z_m Floor plane height in metres.
+# @param floor_margin_m Required clearance above the modelled floor in metres.
+# @param diagnostics Mutable diagnostic collection receiving rejection or kinematic evidence.
+# @return Tuple of `stages`, `{'orientation': name, 'cost': score, 'target_tcp': grasp_tcp, 'ready_joints':
+#   ready.joints, 'approach_waypoints': len(approach), 'retreat_waypoints': len(retreat_path),
+#   'max_waypoint_step_rad': max((float(np.max(np.abs(q2 - q1))) for q1, q2 in zip([pre_q, *approach[:-1]],
+#   approach))), 'durations_s': durations, 'sample_count': len(all_samples), 'command_rate_hz': 1.0 / dt,
+#   'max_velocity_rad_s': peak_velocity.tolist(), 'velocity_limits_rad_s': velocity_limits.tolist(),
+#   'floor_clearance': clearance, 'candidate_rejections': rejects}`.
+# @throws ValueError when `REAL_COMMAND_RATE_NOT_100HZ`.
+# @throws RuntimeError when `REAL_READY_IK_FAILED`.
+# @throws RuntimeError when `REAL_PREGRASP_IK_FAILED`.
+# @throws RuntimeError when `REAL_APPROACH_WAYPOINT_REJECTED`.
+# @throws RuntimeError when `REAL_RETREAT_WAYPOINT_REJECTED`.
 def plan_real_grasp(center_arm, measured, world_arm, geometry, grasp_width_m,
                     urdf, config, floor_z_m, floor_margin_m, diagnostics=None):
     """Return the executable real-driver samples or exact rejection reasons."""

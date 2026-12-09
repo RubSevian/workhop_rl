@@ -1,3 +1,7 @@
+/**
+ * @file go2_motion_mode.cpp
+ * @brief Go2 motion mode component implementation and executable support.
+ */
 #include "go2_motion_mode.hpp"
 
 #include <chrono>
@@ -21,6 +25,11 @@ constexpr char kSportModeService[] = "sport_mode";
 constexpr int32_t kServiceRunning = 0;
 constexpr int32_t kServiceStopped = 1;
 
+/**
+ * @brief Query RobotState services and classify the actual sport_mode service status.
+ * @param client Client exposing `ServiceList`.
+ * @return The `Result` result computed from the accepted input values.
+ */
 Result QuerySportModeWithClient(unitree::robot::go2::RobotStateClient& client) {
   std::vector<unitree::robot::go2::ServiceState> services;
   const int32_t ret = client.ServiceList(services);
@@ -46,6 +55,13 @@ Result QuerySportModeWithClient(unitree::robot::go2::RobotStateClient& client) {
   return {false, false, "sport_mode is absent from the RobotState service list"};
 }
 
+/**
+ * @brief Own DDS factory/client lifetime around one bounded RobotState operation and report SDK
+ *   exceptions.
+ * @param[in] network_interface Network interface text used by this operation.
+ * @param[in] operation Callable invoked by this operation for operation.
+ * @return The `Result` result computed from the accepted input values.
+ */
 template <typename Operation>
 Result WithRobotStateClient(const std::string& network_interface, Operation operation) {
   if (network_interface.empty()) {
@@ -74,12 +90,22 @@ Result WithRobotStateClient(const std::string& network_interface, Operation oper
 
 }  // namespace
 
+/**
+ * @brief Query the stock controller through the isolated SDK helper.
+ * @param[in] network_interface Network interface text used by this operation.
+ * @return The `Result` result computed from the accepted input values.
+ */
 Result QuerySportMode(const std::string& network_interface) {
   return WithRobotStateClient(network_interface, [](auto& client) {
     return QuerySportModeWithClient(client);
   });
 }
 
+/**
+ * @brief Request release of stock-controller ownership through the SDK helper.
+ * @param[in] network_interface Network interface text used by this operation.
+ * @return The `Result` result computed from the accepted input values.
+ */
 Result ReleaseSportMode(const std::string& network_interface) {
   return WithRobotStateClient(network_interface, [](auto& client) {
     Result before = QuerySportModeWithClient(client);
@@ -112,6 +138,11 @@ Result ReleaseSportMode(const std::string& network_interface) {
   });
 }
 
+/**
+ * @brief Request stock-controller activation through the SDK helper.
+ * @param[in] network_interface Network interface text used by this operation.
+ * @return The `Result` result computed from the accepted input values.
+ */
 Result EnableSportMode(const std::string& network_interface) {
   // ServiceSwitch(name,1,status) is documented by the vendored SDK's
   // example/go2/go2_robot_state_client.cpp. RPC success is not confirmation.
@@ -130,6 +161,13 @@ Result EnableSportMode(const std::string& network_interface) {
   });
 }
 
+/**
+ * @brief Serve bounded mode requests in the persistent isolated SDK process.
+ * @param[in] network_interface Network interface text used by this operation.
+ * @param[in] config_path Config path text used by this operation.
+ * @return The `int` result computed from the accepted input values.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ */
 int RunSession(const std::string& network_interface,const std::string& config_path) {
   if(network_interface.empty()||config_path.empty()) return 2;
   double rpc_timeout_s;int confirm_period_ms,confirm_attempts;

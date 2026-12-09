@@ -1,7 +1,15 @@
+/**
+ * @file system_readiness_test.cpp
+ * @brief System readiness test assertion fixtures and regression contracts.
+ */
 #include "system_readiness.hpp"
 #include <cassert>
 #include <algorithm>
 using namespace sim2real;
+/**
+ * @brief Run the assertions and fixtures for system readiness contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){
  SystemReadiness r;auto remote=ResolveOperationCapabilities(OperationProfile::REMOTE_RL);
  assert(r.TakeoverBlockers(remote).size()==2);r.arm_control_ready=true;

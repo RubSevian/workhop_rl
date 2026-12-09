@@ -1,3 +1,5 @@
+## @file scene_selection_parity_test.py
+# @brief Compare optimized selection with frozen behavior, including rejection details.
 """Compare optimized selection with frozen behavior, including rejection details."""
 import sys,random,copy,unittest
 from pathlib import Path
@@ -7,10 +9,21 @@ from scene_snapshot_reference import ReferenceSceneBuffer
 from collections import deque
 CFG={'limits':{'sensor_age_s':.5,'arm_age_s':.5,'legs_age_s':.5},'frames':{'max_state_skew_s':.05},'execution':{'camera_max_age_s':2.}}
 M=[[float(i==j) for j in range(4)] for i in range(4)]
+## @brief Supply the synthetic outcome behavior used by this regression fixture; delegates to
+#   `s.snapshot(now, capture).data`.
+# @param s S object/mapping supplying `snapshot`, `selection`.
+# @param now Current host-monotonic time in seconds, unless the surrounding simulation callback supplies
+#   its own clock.
+# @param capture Capture supplied to `s.snapshot` by this helper.
+# @return Tuple of `'ok'`, `s.snapshot(now, capture).data()`, `s.selection`. Tuple of `'error'`, `str(e)`,
+#   `s.selection`.
 def outcome(s,now,capture):
  try:return ('ok',s.snapshot(now,capture).data(),s.selection)
  except ValueError as e:return ('error',str(e),s.selection)
+## @brief Check scene selection parity contracts, including histories and epochs, joint history is traversed
+#   once.
 class Tests(unittest.TestCase):
+ ## @brief Verify that histories and epochs.
  def test_histories_and_epochs(self):
   rng=random.Random(371)
   for trial in range(500):
@@ -23,9 +36,14 @@ class Tests(unittest.TestCase):
    old=ReferenceSceneBuffer(copy.deepcopy(CFG));old.bodies=copy.deepcopy(s.bodies);old.arms=copy.deepcopy(s.arms);old.legs=copy.deepcopy(s.legs)
    capture=rng.choice([None,now,rng.randrange(900,2100)*1000000])
    self.assertEqual(outcome(s,now,capture),outcome(old,now,capture),trial)
+ ## @brief Verify that joint history is traversed once.
  def test_joint_history_is_traversed_once(self):
+  ## @brief Count reversed history traversal without changing selected joint samples.
   class Counted(deque):
    reads=0
+   ## @brief Supply the synthetic reversed behavior used by this regression fixture; delegates to
+   #   `super().__reversed__`.
+   # @return Iterator yielding entries in reverse order while incrementing reads once per consumed entry.
    def __reversed__(self):
     for x in super().__reversed__():self.reads+=1;yield x
   cfg=copy.deepcopy(CFG);cfg['frames']['max_state_skew_s']=0.

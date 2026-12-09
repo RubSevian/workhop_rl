@@ -1,3 +1,5 @@
+## @file architecture_mission_contract_test.py
+# @brief v4 mission/recovery/reverse contracts; synthetic inputs, zero physical IO.
 """v4 mission/recovery/reverse contracts; synthetic inputs, zero physical IO."""
 import copy
 import json
@@ -13,7 +15,11 @@ from mission.operator_events import OperatorEvents
 from mission.scene import WorldObjectAnchor
 
 
+## @brief Check architecture mission contract contracts, including completed motion cannot renew expired
+#   phase, compute result cannot renew expired phase or mission, result deadline boundary disabled and
+#   unrelated identity.
 class ArchitectureMissionTests(unittest.TestCase):
+    ## @brief Verify that completed motion cannot renew expired phase.
     def test_completed_motion_cannot_renew_expired_phase(self):
         f=Fixture();f.start()
         for _ in range(1000):
@@ -32,6 +38,7 @@ class ArchitectureMissionTests(unittest.TestCase):
         self.assertIsNone(f.m.pending)
         self.assertEqual([kind for kind,_ in effects],['cancel'])
 
+    ## @brief Verify that compute result cannot renew expired phase or mission.
     def test_compute_result_cannot_renew_expired_phase_or_mission(self):
         for state,operation in (('ARM_SEARCH','detect'),('PLAN_GRASP','grasp_plan'),('PREGRASP','pregrasp')):
             for deadline in ('phase','mission','both'):
@@ -48,6 +55,7 @@ class ArchitectureMissionTests(unittest.TestCase):
                     self.assertIsNone(f.m.pending)
                     self.assertEqual([kind for kind,_ in f.m.drain()],['cancel'])
 
+    ## @brief Verify that result deadline boundary disabled and unrelated identity.
     def test_result_deadline_boundary_disabled_and_unrelated_identity(self):
         for limit,elapsed,unrelated in ((1.,1.,False),(None,100.,False),(1.,2.,True)):
             with self.subTest(limit=limit,elapsed=elapsed,unrelated=unrelated):
@@ -62,6 +70,7 @@ class ArchitectureMissionTests(unittest.TestCase):
                 self.assertEqual(f.m.state,'PLAN_GRASP' if unrelated else 'PREGRASP')
                 self.assertFalse(any(kind=='cancel' for kind,_ in f.m.drain()))
 
+    ## @brief Verify that periodic status excludes trajectory without mutating execution.
     def test_periodic_status_excludes_trajectory_without_mutating_execution(self):
         f=Fixture()
         for kind in ('compute','motion'):
@@ -81,6 +90,7 @@ class ArchitectureMissionTests(unittest.TestCase):
         f.m.pending=None
         self.assertIsNone(f.m.status(f.now)['pending'])
 
+    ## @brief Verify that r3 status has separate half second ttl.
     def test_r3_status_has_separate_half_second_ttl(self):
         from mission.health_contract import source_ttl
         f=Fixture();f.feed()
@@ -94,6 +104,7 @@ class ArchitectureMissionTests(unittest.TestCase):
         cfg=copy.deepcopy(f.m.cfg);cfg['execution'].pop('r3_status_ttl_s')
         self.assertEqual(source_ttl(cfg,'r3'),.25)
 
+    ## @brief Verify that perception status missing in wait goal is recoverable.
     def test_perception_status_missing_in_wait_goal_is_recoverable(self):
         from mission.health_contract import source_ttl
         f=Fixture();f.tick();f.feed();f.m.received['perception']=f.now-source_ttl(f.m.cfg,'perception')-.001
@@ -104,6 +115,7 @@ class ArchitectureMissionTests(unittest.TestCase):
         self.assertFalse(any(k=='cancel' for k,_ in f.m.drain()))
         f.now+=100;f.tick(False);self.assertEqual(f.m.state,'WAIT_GOAL')
 
+    ## @brief Verify that nav status lost during navigation revokes goal not leg authority.
     def test_nav_status_lost_during_navigation_revokes_goal_not_leg_authority(self):
         f=Fixture();f.tick();f.nav['goal']=dict(revision=1,stamp_ns=int((f.now+.01)*1e9),state='ACTIVE')
         f.tick(False);self.assertEqual(f.m.state,'NAVIGATING')
@@ -116,11 +128,13 @@ class ArchitectureMissionTests(unittest.TestCase):
         f.nav['goal']=dict(revision=2,stamp_ns=int((f.now+.01)*1e9),state='REQUESTED')
         f.tick(False);self.assertEqual(f.m.state,'NAVIGATING')
 
+    ## @brief Verify that vision unavailable does not cancel navigation.
     def test_vision_unavailable_does_not_cancel_navigation(self):
         f=Fixture();f.tick();f.nav['goal']=dict(revision=1,stamp_ns=int((f.now+.01)*1e9),state='ACTIVE')
         f.tick(False);f.feed();f.m.received['perception']=f.now-2.
         f.m.step(f.now,int(f.now*1e9));self.assertEqual(f.m.state,'NAVIGATING')
 
+    ## @brief Verify that fixed wait ignores small sway but tilt still blocks.
     def test_fixed_wait_ignores_small_sway_but_tilt_still_blocks(self):
         f=Fixture();f.start();f.tick(False);since=f.m.stable_since
         f.base['pose'][0]=.03;f.now=since+3.-.02;f.tick(False)
@@ -129,9 +143,17 @@ class ArchitectureMissionTests(unittest.TestCase):
         f=Fixture();f.start();f.base['tilt_rad']=f.m.cfg['settle']['max_tilt_rad']+.01;f.tick(False)
         self.assertEqual(f.m.state,'BLOCKED');self.assertEqual(f.m.reason,'BASE_TILT_UNSAFE')
 
+    ## @brief Verify that planning rejection gets two attempts with confirmed scan home.
     def test_planning_rejection_gets_two_attempts_with_confirmed_scan_home(self):
         for reason in ('IK_FAIL','NO_CANDIDATES','CANDIDATE_GEOMETRY_REJECTED','NO_COLLISION_FREE_CANDIDATE: arm/leg'):
+            ## @brief Force bounded compute rejection in the mission fixture to exercise confirmed-scan HOME
+            #   retry handling.
             class Rejected(Fixture):
+                ## @brief Supply the synthetic compute behavior used by this regression fixture; delegates
+                #   to `super().compute`.
+                # @param data Status/measurement mapping accepted by the surrounding adapter. Reads
+                #   `operation`.
+                # @return The computed or retained `result` value.
                 def compute(self,data):
                     result=super().compute(data)
                     if data['operation']=='grasp_plan':result.update(ok=False,reason=reason)
@@ -146,8 +168,14 @@ class ArchitectureMissionTests(unittest.TestCase):
             for _ in range(10):f.tick()
             self.assertEqual(f.m.state,'GRASP_UNREACHABLE');self.assertIsNone(f.m.pending)
 
+    ## @brief Verify that unknown grasp does not start reverse or retreat.
     def test_unknown_grasp_does_not_start_reverse_or_retreat(self):
+        ## @brief Inject unknown grasp feedback to verify that reverse and retreat are never dispatched.
         class Unknown(Fixture):
+            ## @brief Supply the synthetic effect behavior used by this regression fixture; delegates to
+            #   `super().effect`.
+            # @param kind Trajectory/effect category selecting the existing validation or rendering path.
+            # @param data Status/measurement mapping accepted by the surrounding adapter. Reads `kind`.
             def effect(self,kind,data):
                 super().effect(kind,data)
                 if kind=='trajectory' and data['kind']=='close':self.owner.pop('grasp_assessment',None)
@@ -155,8 +183,15 @@ class ArchitectureMissionTests(unittest.TestCase):
         self.assertEqual(f.m.reason,'GRASP_ASSESSMENT_UNKNOWN:NO_VALID_ASSESSMENT')
         self.assertFalse(any(k=='compute' and d['operation'] in ('retreat','reverse_search') for k,d in f.effects))
 
+    ## @brief Verify that rejected ik without confirmed scan does not issue unchecked home.
     def test_rejected_ik_without_confirmed_scan_does_not_issue_unchecked_home(self):
+        ## @brief Reject IK before scan confirmation to verify no unchecked HOME command is emitted.
         class Unconfirmed(Fixture):
+            ## @brief Supply the synthetic compute behavior used by this regression fixture; delegates to
+            #   `super().compute`.
+            # @param data Status/measurement mapping accepted by the surrounding adapter. Reads
+            #   `operation`.
+            # @return The computed or retained `result` value.
             def compute(self,data):
                 result=super().compute(data)
                 if data['operation']=='grasp_plan':
@@ -166,6 +201,9 @@ class ArchitectureMissionTests(unittest.TestCase):
         f=Unconfirmed();self.assertEqual(f.run(),'BLOCKED')
         self.assertFalse(any(k=='compute' and d['operation']=='home' for k,d in f.effects))
 
+    ## @brief Supply the synthetic reverse fixture behavior used by this regression fixture; delegates to
+    #   `Fixture`.
+    # @return Tuple of `segment`, `current`.
     def reverse_fixture(self):
         f=Fixture();f.feed();scene=copy.deepcopy(f.m.inputs['scene'])
         points=np.zeros((3,7));points[:,0]=[0.,.001,.002]
@@ -174,6 +212,7 @@ class ArchitectureMissionTests(unittest.TestCase):
         current=dict(q7=points[-1].tolist(),scene_snapshot=copy.deepcopy(scene))
         return segment,current
 
+    ## @brief Verify that reverse is exact and does not rewrite original approval.
     def test_reverse_is_exact_and_does_not_rewrite_original_approval(self):
         segment,current=self.reverse_fixture();original=copy.deepcopy(segment)
         result=reverse_segment(segment,current,CFG,known_empty=True)
@@ -182,6 +221,7 @@ class ArchitectureMissionTests(unittest.TestCase):
         self.assertEqual(segment,original)
         self.assertEqual(result['approval_scene_snapshot'],original['scene_snapshot'])
 
+    ## @brief Verify that reverse rejects unknown hold epoch and start.
     def test_reverse_rejects_unknown_hold_epoch_and_start(self):
         segment,current=self.reverse_fixture()
         with self.assertRaisesRegex(ValueError,'HOLD_UNKNOWN'):reverse_segment(segment,current,CFG,known_empty=False)
@@ -194,6 +234,7 @@ class ArchitectureMissionTests(unittest.TestCase):
             else:modified['q7'][0]+=CFG['execution']['start_tolerance_rad']+.001
             with self.assertRaisesRegex(ValueError,reason):reverse_segment(segment,modified,CFG,known_empty=True)
 
+    ## @brief Verify that reverse keeps approval when live legs change.
     def test_reverse_keeps_approval_when_live_legs_change(self):
         segment,current=self.reverse_fixture()
         current['scene_snapshot']['legs']=list(current['scene_snapshot']['legs'])
@@ -203,12 +244,14 @@ class ArchitectureMissionTests(unittest.TestCase):
         self.assertEqual(result['approval_scene_snapshot'],segment['scene_snapshot'])
         self.assertNotEqual(result['scene_snapshot']['legs'],segment['scene_snapshot']['legs'])
 
+    ## @brief Verify that preflight full mode does not require hardware torque cap.
     def test_preflight_full_mode_does_not_require_hardware_torque_cap(self):
         cfg=copy.deepcopy(CFG);cfg['test_mode']='ready_observe';self.assertNotIn('full_grasp_motor_torque_cap_unqualified',blockers(cfg))
         cfg['test_mode']='full'
         self.assertNotIn('full_grasp_motor_torque_cap_unqualified',blockers(cfg))
         self.assertFalse(cfg['grasp_verification']['motor_torque_cap_validated'])
 
+    ## @brief Verify that monitor deduplicates age changes but keeps first cause.
     def test_monitor_deduplicates_age_changes_but_keeps_first_cause(self):
         m=OperatorEvents();status={'state':'ACTIVE','phase':'RL_ZERO','observed_ns':100}
         self.assertIsNotNone(m.observe('r3',status,100,1000))
@@ -220,6 +263,7 @@ class ArchitectureMissionTests(unittest.TestCase):
         self.assertIsNotNone(m.observe('r3',{'decode_error':'bad YAML'},500,5000))
         self.assertIsNone(m.observe('r3',{'decode_error':'bad YAML'},600,6000))
 
+    ## @brief Verify that operator levels recover once and preserve diagnostic evidence.
     def test_operator_levels_recover_once_and_preserve_diagnostic_evidence(self):
         from mission.operator_events import render_event
         m=OperatorEvents()
@@ -239,6 +283,7 @@ class ArchitectureMissionTests(unittest.TestCase):
         self.assertEqual(fault['level'],'FAULT');self.assertIn('arm_feedback_age',render_event(fault))
         with self.assertRaisesRegex(ValueError,'STATUS_MAPPING_REQUIRED'):m.observe('nav',[],6,6)
 
+    ## @brief Verify that object anchor is separate from grasp and epoch bound.
     def test_object_anchor_is_separate_from_grasp_and_epoch_bound(self):
         f=Fixture();f.feed()
         from mission.scene import BodyPose

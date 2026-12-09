@@ -1,3 +1,5 @@
+## @file ros_node_test.py
+# @brief Suppress implicit warnings only; preserve explicit event handlers and QoS.
 """Suppress implicit warnings only; preserve explicit event handlers and QoS."""
 from pathlib import Path
 import sys
@@ -8,6 +10,8 @@ from mission.ros_node import MissionNode
 from rclpy.event_handler import SubscriptionEventCallbacks
 
 
+## @brief Verify that message parameters are unchanged and explicit events are preserved.
+# @details Uses existing ROS endpoints `/fixture`.
 def test_message_parameters_are_unchanged_and_explicit_events_are_preserved():
     node=MissionNode.__new__(MissionNode)
     kind,callback,qos=object(),object(),object()

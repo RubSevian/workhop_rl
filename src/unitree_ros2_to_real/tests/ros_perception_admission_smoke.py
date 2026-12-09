@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file ros_perception_admission_smoke.py
+# @brief Real DDS admission, physical=false, no models, SDK, controllers or motion.
 """Real DDS admission, physical=false, no models, SDK, controllers or motion."""
 import json
 import argparse
@@ -14,6 +16,8 @@ sys.path[:0]=[str(ROOT/'scripts'),str(Path(__file__).resolve().parents[1]/'scrip
 from replay_support import require_isolated
 
 
+## @brief Parse the command-line options and run the explicitly invoked component entry point.
+# @details Uses existing ROS endpoints `/rars01/mission/compute_receipt`, `/rars01/mission/compute`.
 def main():
     require_isolated()
     parser=argparse.ArgumentParser(description=__doc__)
@@ -39,6 +43,12 @@ def main():
         probe.create_subscription(String,'/rars01/mission/compute_receipt',lambda m:receipts.append(json.loads(m.data)),10)
         publishers={topic:probe.create_publisher(SceneLegBatch if topic=='/go2/scene/leg_samples' else
             LowState if topic=='/lowstate' else String,topic,10) for topic in node.publisher_cache.topics}
+        ## @brief Supply the synthetic spin until behavior used by this regression fixture; delegates to
+        #   `time.monotonic`.
+        # @param predicate Selector deciding which named geometry bounds contribute to the diagnostic
+        #   extent.
+        # @param seconds Synthetic seconds used to exercise this fixture specified acceptance/rejection
+        #   branch.
         def spin_until(predicate,seconds=3.):
             end=time.monotonic()+seconds
             while time.monotonic()<end and not predicate():executor.spin_once(timeout_sec=.01)

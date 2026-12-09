@@ -1,3 +1,7 @@
+/**
+ * @file grasp_assessment_test.cpp
+ * @brief Grasp assessment test assertion fixtures and regression contracts.
+ */
 // Pure synthetic source frames. No ROS/serial/device operations.
 #include "grasp_assessment.hpp"
 #include <cassert>
@@ -5,14 +9,51 @@
 #include <iostream>
 #include <limits>
 using namespace sim2real;
+/**
+ * @brief Construct a synthetic steady-clock instant at the supplied elapsed seconds for offline
+ *   evidence checks.
+ * @param[in] s S value in the representation given by `double s`.
+ * @return The `ArmTime` result computed from the accepted input values.
+ */
 ArmTime t(double s){return ArmTime{}+std::chrono::nanoseconds(std::llround(s*1e9));}
+/**
+ * @brief Construct the grasp-assessment fixture with assessment explicitly enabled.
+ * @return Current `c` value.
+ */
 GraspAssessmentConfig cfg(){GraspAssessmentConfig c;c.enabled=true;return c;}
+/**
+ * @brief Build a sequenced measured-gripper fixture with the requested torque, position and source
+ *   time.
+ * @param[in] seconds Seconds value in the representation given by `double seconds`.
+ * @param[in] torque Torque values in N m in the declared joint/motor coordinates.
+ * @param[in] q Joint or motor position values in radians, in the order and coordinates declared by
+ *   the interface.
+ * @param[in] frame Frame value in the representation given by `uint64_t frame`.
+ * @return Current `s` value.
+ */
 AutoHomeStatus sample(double seconds,float torque=1.6F,float q=.7F,uint64_t frame=1){
  AutoHomeStatus s;s.state=AutoHomeState::HOLD_HOME;s.feedback_ready=s.motors_enabled=true;s.feedback_stamp=t(seconds);
  s.communication.connected=s.communication.enabled=s.communication.feedback_received=true;s.feedback_sequence=frame;
  s.joints.valid[6]=true;s.joints.motor_id[6]=7;s.joints.error[6]=1;s.joints.position[6]=q;s.joints.torque[6]=torque;return s;
 }
+/**
+ * @brief Feed distinct sequenced gripper measurements at 10 ms intervals into the assessment
+ *   fixture.
+ * @param a A exposing `Observe`.
+ * @param[in] start Start value in the representation given by `double start`.
+ * @param[in] count Count value in the representation given by `int count`.
+ * @param[in] torque Torque values in N m in the declared joint/motor coordinates.
+ * @param[in] q Joint or motor position values in radians, in the order and coordinates declared by
+ *   the interface.
+ */
 void feed(GraspAssessment& a,double start,int count,float torque=1.6F,float q=.7F){for(int i=0;i<=count;++i)a.Observe(t(start+i*.01),sample(start+i*.01,torque,q,1+uint64_t(std::llround((start+i*.01)*1000))),true,false,.1);}
+/**
+ * @brief Run the assertions and fixtures for grasp assessment contracts.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc,char** argv){
  if(argc>1&&std::string(argv[1])=="--closed-zero-grid"){
   auto c=cfg();c.negative_tolerance=.025;std::cout<<std::setprecision(17);

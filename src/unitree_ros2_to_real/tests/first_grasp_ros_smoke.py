@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file first_grasp_ros_smoke.py
+# @brief Integration fixture ONLY: fake ROS sensors/planner/arm, no SDK/camera.
 """Integration fixture ONLY: fake ROS sensors/planner/arm, no SDK/camera.
 
 Explicitly uses synthetic readiness in memory; it never qualifies real hardware.
@@ -29,7 +31,12 @@ from mission.scene import FrameChain
 from grasp_mission import Coordinator
 from mission.core import Mission,TERMINAL
 
+## @brief Provide synthetic owner/perception ROS endpoints for the explicitly invoked mission smoke test.
 class Fake(Node):
+    ## @brief Build isolated Fake test state for `fixture`, `status`, `seen`, `owner_cancels`, `nav_ticks`.
+    # @details Uses existing ROS endpoints `/lowstate`, `/state_estimation`, `/rars01/mission/computed`,
+    #   `/go2/mission/status`, `/rars01/mission/compute`, `/rars01/mission/trajectory`,
+    #   `/rars01/mission/cancel_manipulation`, `/rars01/control/return_home`.
     def __init__(self):
         super().__init__('synthetic_grasp_fixture')
         self.fixture=Fixture();self.status={};self.seen=[];self.owner_cancels=0
@@ -52,18 +59,41 @@ class Fake(Node):
         self.create_service(Trigger,'/rars01/mission/cancel_manipulation',self.cancel)
         self.create_service(Trigger,'/rars01/control/return_home',self.home)
         self.create_timer(.02,self.tick)
+    ## @brief Retain an ordered measured input for subsequent validation or diagnostics.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `data`.
     def observe(self,msg):
         self.status=json.loads(msg.data)
         if not self.seen or self.seen[-1]!=self.status['state']:self.seen.append(self.status['state'])
+    ## @brief Supply the synthetic compute behavior used by this regression fixture; delegates to
+    #   `json.loads`.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `data`.
     def compute(self,msg):
         data=json.loads(msg.data);self.fixture.now=time.monotonic()
         if data['operation']=='scan_pose':
             assert self.fixture.r3['phase']=='RL_ZERO'
             assert self.zero_since is not None and time.monotonic()-self.zero_since>=5.
         self.computed.publish(String(data=json.dumps(self.fixture.compute(data))))
+    ## @brief Supply the synthetic trajectory behavior used by this regression fixture; delegates to
+    #   `self.fixture.effect`.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `data`.
     def trajectory(self,msg):self.fixture.effect('trajectory',json.loads(msg.data))
+    ## @brief Record cancel state in `res.success`.
+    # @param req Callback/service argument supplied by the existing interface; ignored when the body does
+    #   not inspect it.
+    # @param res Service response populated with recording/result acceptance.
+    # @return The computed or retained `res` value.
     def cancel(self,req,res):self.owner_cancels+=1;res.success=True;return res
+    ## @brief Record home state in `res.success`.
+    # @param req Callback/service argument supplied by the existing interface; ignored when the body does
+    #   not inspect it.
+    # @param res Service response populated with recording/result acceptance.
+    # @return The computed or retained `res` value.
     def home(self,req,res):res.success=True;return res
+    ## @brief Supply the synthetic tick behavior used by this regression fixture; delegates to
+    #   `self.status.get`.
     def tick(self):
         f=self.fixture
         if self.status.get('state')=='WAIT_GOAL' and f.nav['goal']['revision']==0:
@@ -88,6 +118,7 @@ class Fake(Node):
         transform.transform.rotation.w=1.;self.tf.sendTransform(transform)
         self.odometry.publish(odom)
 
+## @brief Parse the command-line options and run the explicitly invoked component entry point.
 def main():
     rclpy.init(args=['--ros-args','-p','workspace:='+str(ROOT),'-p','mission_config_path:='+str(ROOT/'repos/rars01_graspnet/config/jetson_orin_nano.yaml')])
     executor=SingleThreadedExecutor();fake=Fake();executor.add_node(fake)

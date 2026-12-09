@@ -1,3 +1,5 @@
+## @file runtime_probe_guards_test.py
+# @brief Reject every physical configuration before model/SDK/output construction.
 """Reject every physical configuration before model/SDK/output construction."""
 import os
 from pathlib import Path

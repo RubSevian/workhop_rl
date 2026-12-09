@@ -1,3 +1,5 @@
+## @file terminal_status.py
+# @brief Small Russian operator messages; original reason codes remain visible.
 """Small Russian operator messages; original reason codes remain visible."""
 import re
 
@@ -33,6 +35,17 @@ OPERATIONS={'retry_home_open':'открытие гриппера в HOME пер�
     'scan_step':'поворот поиска','scan_return':'возврат после поиска'}
 
 
+## @brief Translate retained reason codes into operator-readable Russian diagnostics.
+# @param reason Retained diagnostic/rejection reason code.
+# @return The terminal/diagnostic value `'У кандидатов не подтверждена поверхность нужного предмета между
+#   губками'` for the reached branch. The terminal/diagnostic value `'Для привязки захвата нужна маска
+#   сегментации; рамка недостаточна'` for the reached branch. The terminal/diagnostic value `'Остановка
+#   распознавания; подготовка расчёта возврата руки'` for the reached branch. The computed or retained
+#   `'Превышено время ожидания GraspNet: ' + reason` value. The computed or retained `descriptions[reason]`
+#   value. The computed or retained `'Обнаружена коллизия: ' + match[1] + ' ↔ ' + match[2]` value. The
+#   computed or retained `'Устарели измерения сцены: ' + reason.split(':', 1)[1]` value. The
+#   terminal/diagnostic value `'Истёк срок восстановления наблюдения'` for the reached branch. The computed
+#   or retained `reason` value.
 def reason_text(reason):
     if reason=='NO_TARGET_BOUND_GRASPS':return 'У кандидатов не подтверждена поверхность нужного предмета между губками'
     if reason=='TARGET_BINDING_SEGMENTATION_REQUIRED':return 'Для привязки захвата нужна маска сегментации; рамка недостаточна'
@@ -72,14 +85,25 @@ def reason_text(reason):
     return reason
 
 
+## @brief Format diagnostic elapsed time without changing control timing.
+# @param value Measured/configured value checked or projected by this helper.
+# @return The selected success/available result or the explicit fallback from the conditional branch.
 def seconds(value):
     return f'{value:.1f} с' if isinstance(value,(int,float)) else 'время неизвестно'
 
 
+## @brief Build one indented terminal message block.
+# @param title Operator-readable title for the terminal output block.
+# @param fields Additional positional values forwarded to the existing callable or retained by this
+#   fixture.
+# @return Ordered list of `'\n' + title + '\n' + '\n'.join(('  ' + field for field in fields)) + '\n'`.
 def block(title,*fields):
     return ['\n'+title+'\n'+'\n'.join('  '+field for field in fields)+'\n']
 
 
+## @brief Render current scene readiness separately from terminal mission results.
+# @param reason Retained diagnostic/rejection reason code.
+# @return The computed or retained `block('[ДАННЫЕ]', *fields)[0]` value.
 def scene_status_line(reason):
     fields=['Статус: '+reason_text(reason)]
     if reason.startswith('SCENE_SNAPSHOT_STALE:'):
@@ -89,6 +113,10 @@ def scene_status_line(reason):
     return block('[ДАННЫЕ]',*fields)[0]
 
 
+## @brief Render bounded journal events while preserving the original state and reason codes.
+# @param row One retained diagnostic/journal record to render.
+# @return The result produced by `block` after the preceding validation/projection steps. The computed or
+#   retained `lines` value. Ordered list of zero entries.
 def terminal_lines(row):
     event=row.get('event')
     if event=='mission_state':

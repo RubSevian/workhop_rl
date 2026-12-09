@@ -1,3 +1,7 @@
+/**
+ * @file observation_buffer.cpp
+ * @brief Observation buffer component implementation and executable support.
+ */
 /*
  * Copyright (c) 2024-2025 Ziqi Fan
  * SPDX-License-Identifier: Apache-2.0
@@ -5,8 +9,22 @@
 
 #include "observation_buffer.hpp"
 
+/**
+ * @brief Construct ObservationBuffer from the supplied dependencies and initial configuration.
+ */
 ObservationBuffer::ObservationBuffer() {}
 
+/**
+ * @brief Construct ObservationBuffer from the supplied dependencies and initial configuration.
+ * @param[in] num_envs Num envs value in the representation given by `int num_envs`.
+ * @param[in] obs_dims Obs dims elements in the ordering required by the declared container type.
+ * @param[in] history_length History length value in the representation given by `int
+ *   history_length`.
+ * @param[in] priority Unused by this implementation; retained by the declared interface.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 ObservationBuffer::ObservationBuffer(int num_envs,
                                      const std::vector<int>& obs_dims,
                                      int history_length,
@@ -29,6 +47,12 @@ ObservationBuffer::ObservationBuffer(int num_envs,
     obs_buf = torch::zeros({num_envs, num_obs_total}, torch::dtype(torch::kFloat32));
 }
 
+/**
+ * @brief Clear retained episode or history state before accepting new evidence.
+ * @param[in] reset_idxs Reset idxs elements in the ordering required by the declared container
+ *   type.
+ * @param[in] new_obs New obs exposing `repeat`.
+ */
 void ObservationBuffer::reset(std::vector<int> reset_idxs, torch::Tensor new_obs)
 {
     std::vector<torch::indexing::TensorIndex> indices;
@@ -39,6 +63,10 @@ void ObservationBuffer::reset(std::vector<int> reset_idxs, torch::Tensor new_obs
     obs_buf.index_put_(indices, new_obs.repeat({1, history_length}));
 }
 
+/**
+ * @brief Append an observation frame to the bounded policy history.
+ * @param[in] new_obs New obs value in the representation given by `torch::Tensor new_obs`.
+ */
 void ObservationBuffer::insert(torch::Tensor new_obs)
 {
     // Shift observations back.

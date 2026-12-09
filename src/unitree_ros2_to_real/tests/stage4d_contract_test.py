@@ -1,10 +1,15 @@
+## @file stage4d_contract_test.py
+# @brief Offline regression helpers and assertions for stage4d contract.
 import pathlib
 import unittest
 ROOT = pathlib.Path(__file__).parents[1]
 WORKHOP = ROOT.parents[1]
 AUTONOMY = WORKHOP.parent / 'autonomy_nav_go2'
 
+## @brief Check stage4d contract contracts, including original sensor chain and far remaps, mujoco raw
+#   sensor contract, original point lio config.
 class Stage4DOriginalStackContract(unittest.TestCase):
+    ## @brief Verify that original sensor chain and far remaps.
     def test_original_sensor_chain_and_far_remaps(self):
         launch = (ROOT/'launch/stage4d_full_navigation.launch.py').read_text()
         for token in ('transform_everything', 'utlidar_sim.yaml', '/registered_scan', '/state_estimation',
@@ -13,6 +18,7 @@ class Stage4DOriginalStackContract(unittest.TestCase):
             self.assertIn(token, launch)
         self.assertNotIn('pointlio_state_adapter.py', launch)
         self.assertNotIn('stage4d_graph_bootstrap.py', launch)
+    ## @brief Verify that mujoco raw sensor contract.
     def test_mujoco_raw_sensor_contract(self):
         source = (WORKHOP/'src/unitree_mujoco/simulate/src/main.cc').read_text()
         for token in ('/utlidar/cloud', '/utlidar/imu', 'mj_multiRay', 'environment_mask[0] = 1',
@@ -23,11 +29,13 @@ class Stage4DOriginalStackContract(unittest.TestCase):
             self.assertIn(token, source)
         self.assertNotIn('exit(0);', source)
         self.assertNotIn('pthread_exit(NULL)', source)
+    ## @brief Verify that original point lio config.
     def test_original_point_lio_config(self):
         config = (AUTONOMY/'src/slam/point_lio_unilidar/config/utlidar_sim.yaml').read_text()
         for token in ('/utlidar/transformed_cloud', '/utlidar/transformed_raw_imu',
                       'lidar_type: 5', 'scan_line: 18', 'timestamp_unit: 0', 'path_en: false'):
             self.assertIn(token, config)
+    ## @brief Verify that stage4d includes original local planner launch.
     def test_stage4d_includes_original_local_planner_launch(self):
         stage4d = (ROOT/'launch/stage4d_full_navigation.launch.py').read_text()
         original = (AUTONOMY/'src/base_autonomy/local_planner/launch/local_planner.launch').read_text()
@@ -44,6 +52,7 @@ class Stage4DOriginalStackContract(unittest.TestCase):
         self.assertIn('<arg name="publishSensorToVehicleTf" default="true"/>', original)
         self.assertIn('<arg name="publishSensorToCameraTf" default="true"/>', original)
 
+    ## @brief Verify that far parameters match the launch node name.
     def test_far_parameters_match_the_launch_node_name(self):
         launch = (ROOT/'launch/stage4d_full_navigation.launch.py').read_text()
         config = (AUTONOMY/'src/route_planner/far_planner/config/sim_pointlio.yaml').read_text()
@@ -51,6 +60,7 @@ class Stage4DOriginalStackContract(unittest.TestCase):
         self.assertTrue(config.startswith('far_planner:\n  ros__parameters:'))
         self.assertIn('stage4d_terrain_diagnostics.py', launch)
 
+    ## @brief Verify that click to navigate contract.
     def test_click_to_navigate_contract(self):
         config = (WORKHOP/'src/unitree_mujoco/simulate/config_go2_rars01_stage4d.yaml').read_text()
         self.assertIn('enable_interactive_goal_click: 1', config)
@@ -92,6 +102,7 @@ class Stage4DOriginalStackContract(unittest.TestCase):
         self.assertIn("'/cmd_vel'", stop_script)
         self.assertNotIn("'/goal_point'", stop_script)
 
+    ## @brief Verify that scene and rviz.
     def test_scene_and_rviz(self):
         scene = (WORKHOP/'src/unitree_mujoco/unitree_robots/go2_rars01/scene_stage4d.xml').read_text()
         self.assertIn('name="stage4d_obstacle_single_01"', scene)

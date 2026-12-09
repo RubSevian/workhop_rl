@@ -1,3 +1,5 @@
+## @file architecture_planning_contract_test.py
+# @brief Attempt snapshot and approved path reuse; fake geometry, no hardware IO.
 """Attempt snapshot and approved path reuse; fake geometry, no hardware IO."""
 import copy
 from pathlib import Path
@@ -13,12 +15,17 @@ from mission.planning import Planning
 from mission.scene import BodyPose, WorldGraspAnchor
 
 
+## @brief Check architecture planning contract contracts, including intentional camera close keeps geometry
+#   ready, object motion uses existing duration and motor velocity limits, only search joint one is capped
+#   other motion uses motor limits.
 class PlanningContracts(unittest.TestCase):
+    ## @brief Verify that intentional camera close keeps geometry ready.
     def test_intentional_camera_close_keeps_geometry_ready(self):
         p=Planning.__new__(Planning);p.camera_mode='active';p.last_detection=object()
         p.startup_checks={'geometry':True,'camera':True,'yolo':True,'graspnet':True}
         p.worker=NS(is_alive=lambda:True);p.yolo_worker=NS(is_alive=lambda:True)
         observations=[]
+        ## @brief Release the resources owned by this component and stop its background work.
         def close():
             observations.append(p.readiness())
             self.assertIsNone(p.camera)
@@ -26,11 +33,15 @@ class PlanningContracts(unittest.TestCase):
         p.pause_camera()
         self.assertEqual(observations,[dict(ready=True,reason='READY')])
         self.assertEqual(p.camera_mode,'standby')
+        ## @brief Supply the synthetic fail behavior used by this regression fixture; delegates to
+        #   `RuntimeError`.
+        # @throws RuntimeError when `close failed`.
         def fail():raise RuntimeError('close failed')
         p.camera=NS(close=fail)
         with self.assertRaisesRegex(RuntimeError,'close failed'):p.pause_camera()
         self.assertFalse(p.readiness()['ready'])
 
+    ## @brief Verify that object motion uses existing duration and motor velocity limits.
     def test_object_motion_uses_existing_duration_and_motor_velocity_limits(self):
         p,_=self.setup_planner()
         p._command_joint_bounds=np.array([[-3.,3.]]*6)
@@ -51,6 +62,7 @@ class PlanningContracts(unittest.TestCase):
         self.assertGreater((len(limited)-1)/100.,3.5)
         self.assertLessEqual((np.abs(np.diff(limited[:,:6],axis=0))*100.).max(),.04+1e-6)
 
+    ## @brief Verify that only search joint one is capped other motion uses motor limits.
     def test_only_search_joint_one_is_capped_other_motion_uses_motor_limits(self):
         p,_=self.setup_planner()
         p._command_joint_bounds=np.array([[-3.,3.]]*6)
@@ -65,6 +77,7 @@ class PlanningContracts(unittest.TestCase):
         p.grasp['robot']['rars01']['position_velocity_limits_rad_s']=[.05]*7
         self.assertLessEqual(peak(p.samples(start,[target],3.,scan_pose=True)),.05+1e-6)
 
+    ## @brief Verify that position moves have configurable three point five second floor.
     def test_position_moves_have_configurable_three_point_five_second_floor(self):
         p,_=self.setup_planner();p.grasp['robot']['ready_pose']={'duration':1.}
         for options in ({},{'search':True},{'scan_pose':True},{'object_motion':True}):
@@ -75,6 +88,7 @@ class PlanningContracts(unittest.TestCase):
         points=p.samples(np.zeros(7),[np.array([.01,0,0,0,0,0])],.1)
         self.assertAlmostEqual((len(points)-1)/100.,6.)
 
+    ## @brief Verify that home from scan preserves hold and skips geometry.
     def test_home_from_scan_preserves_hold_and_skips_geometry(self):
         p,sample=self.setup_planner();p.grasp['robot']['ready_pose']={'duration':3.};p.compute_metrics={}
         sample['q7']=[.1,.2,0,0,0,0,.4];sample['q']=sample['q7'][:6]
@@ -93,6 +107,7 @@ class PlanningContracts(unittest.TestCase):
         request['grasp_plan']['scan_q'][0]+=.1
         with self.assertRaisesRegex(ValueError,'SCAN_RETURN_UNCONFIRMED'):p.execute(request,lambda *a:sample)
 
+    ## @brief Verify that closed zero does not rewrite positive command or feedback.
     def test_closed_zero_does_not_rewrite_positive_command_or_feedback(self):
         from mission.gripper_measurement import gripper_start_error
         p,_=self.setup_planner();p._command_joint_bounds=np.array([[-3.,3.]]*6)
@@ -106,13 +121,22 @@ class PlanningContracts(unittest.TestCase):
         self.assertGreater(gripper_start_error(.025001,0.,.025),.025)
         self.assertGreater(gripper_start_error(-.025001,0.,.025),.025)
 
+    ## @brief Verify that stage profiler preserves timeout and records inclusive work.
     def test_stage_profiler_preserves_timeout_and_records_inclusive_work(self):
         from mission.collision import timed_collision_stage, CollisionComputeTimeout
+        ## @brief Nest timed operations and inject a timeout for inclusive stage-profiler regression
+        #   coverage.
         class Probe:
             _profiling=True
+            ## @brief Build isolated Probe test state for `last_stats`.
             def __init__(self):self.last_stats={}
+            ## @brief Compute outer using `self.inner` and the supplied data.
+            # @return The result produced by `self.inner` after the preceding validation/projection steps.
             @timed_collision_stage
             def outer(self):return self.inner()
+            ## @brief Supply the synthetic inner behavior used by this regression fixture; delegates to
+            #   `CollisionComputeTimeout`.
+            # @throws CollisionComputeTimeout when `test timeout`.
             @timed_collision_stage
             def inner(self):raise CollisionComputeTimeout('test timeout')
         p=Probe()
@@ -123,6 +147,7 @@ class PlanningContracts(unittest.TestCase):
         self.assertGreaterEqual(p.last_stats['outer']['wall_s'],p.last_stats['inner']['wall_s'])
         self.assertIsNone(p.last_stats['active_stage'])
 
+    ## @brief Verify that cancel is distinct from timeout.
     def test_cancel_is_distinct_from_timeout(self):
         from mission.collision import Collision, CollisionCancelled, CollisionComputeTimeout
         c=Collision.__new__(Collision);c._check_deadline_ns=0;c.work_deadline_ns=0
@@ -131,6 +156,9 @@ class PlanningContracts(unittest.TestCase):
         c.cancel_reason=''
         with self.assertRaises(CollisionComputeTimeout):c.check_deadline()
 
+    ## @brief Supply the synthetic setup planner behavior used by this regression fixture; delegates to
+    #   `Fixture`.
+    # @return Tuple of `p`, `sample`.
     def setup_planner(self):
         f=Fixture();f.feed();scene=copy.deepcopy(f.m.inputs['scene'])
         body=BodyPose(**scene['body'])
@@ -149,6 +177,7 @@ class PlanningContracts(unittest.TestCase):
                        check=lambda *a,**k:(_ for _ in ()).throw(AssertionError('geometry rerun')))
         return p,sample
 
+    ## @brief Verify that scan pose keeps acquisition reference and live admission.
     def test_scan_pose_keeps_acquisition_reference_and_live_admission(self):
         from mission.scene import validate_scene_data
         p,sample=self.setup_planner();p.compute_metrics={};p.resume_camera=lambda:None
@@ -157,13 +186,29 @@ class PlanningContracts(unittest.TestCase):
         p.grasp['robot']['rars01']['max_grasp_width_m']=.1
         p.geometry=NS(motor_angle_for_width=lambda width:0.)
         p.angles=[0.];p.samples=lambda start,*a,**k:np.vstack([start,start])
+        ## @brief Compute solve using `NS` and the supplied data.
+        # @param a Additional positional values forwarded to the existing callable or retained by this
+        #   fixture.
+        # @param k Additional named values forwarded unchanged or attached to the diagnostic record.
+        # @return The result produced by `NS` after the preceding validation/projection steps.
         def solve(*a,**k):
             clock[0]+=2_000_000_000
             return NS(success=True,joints=np.zeros(6))
         p.ik=NS(solve=solve)
+        ## @brief Validate the supplied evidence against this component stated invariants.
+        # @param scene Coherent measured body, arm and leg geometry with original source stamps.
+        # @param payload Whether the trajectory collision model includes the held-object payload.
+        # @param reference_ns Original reference timestamp in nanoseconds; None selects the operation
+        #   default.
         def validate(scene,payload,reference_ns=None):
             validate_scene_data(scene['scene_snapshot'],p.cfg,
                 clock[0] if reference_ns is None else reference_ns,'nav','arm')
+        ## @brief Check the supplied measured/configured evidence against the local predicate.
+        # @param points Ordered trajectory or geometry samples used by the stated checker.
+        # @param scene Coherent measured body, arm and leg geometry with original source stamps.
+        # @param payload Whether the trajectory collision model includes the held-object payload.
+        # @param options Additional named values forwarded unchanged or attached to the diagnostic record.
+        # @return Boolean predicate result for the acceptance/matching conditions stated above.
         def check(points,scene,payload,**options):
             validate(scene,payload,**options);return True
         p.collision=NS(validated_scene=validate,check=lambda *a,**k: self.fail('preset ran collision'))
@@ -192,11 +237,22 @@ class PlanningContracts(unittest.TestCase):
                 p.execute(request,lambda *a:copy.deepcopy(sample))
         self.assertEqual(result['trajectory']['approval_collision_context']['legs'],sample['legs'])
 
+    ## @brief Verify that refine only joint one without collision or ik.
     def test_refine_only_joint_one_without_collision_or_ik(self):
         p,sample=self.setup_planner();p.compute_metrics={}
         p.scan_joints=np.asarray(sample['q7'][:6]).copy();p.angles=[-2.5,2.5]
         p.grasp['robot']['ready_pose']={'duration':3.}
         p.last_detection=(None,None,None,None,np.array([.2,0.,1.]))
+        ## @brief Supply the synthetic chain behavior used by this regression fixture; delegates to
+        #   `np.eye`.
+        # @param capture Synthetic capture used to exercise this fixture specified acceptance/rejection
+        #   branch.
+        # @param feedback Synthetic feedback used to exercise this fixture specified acceptance/rejection
+        #   branch.
+        # @param q Measured or candidate joint-angle vector in radians.
+        # @param args Additional positional values forwarded to the existing callable or retained by this
+        #   fixture.
+        # @return Tuple of `pose`, `np.eye(4)`.
         def chain(capture,feedback,q,*args):
             pose=np.eye(4);a=q[0]-sample['q7'][0]
             pose[:3,:3]=[[np.cos(a),0,np.sin(a)],[0,1,0],[-np.sin(a),0,np.cos(a)]]
@@ -216,6 +272,7 @@ class PlanningContracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'REFINE_SCAN_POSE_CHANGED'):
             p.execute(request,lambda *a:copy.deepcopy(sample))
 
+    ## @brief Verify that search sweep moves only first joint without collision.
     def test_search_sweep_moves_only_first_joint_without_collision(self):
         p,sample=self.setup_planner();p.compute_metrics={}
         p.scan_joints=np.ones(6);p.angles=[0.,.4]
@@ -230,6 +287,7 @@ class PlanningContracts(unittest.TestCase):
             np.testing.assert_array_equal(points[0,1:],points[-1,1:])
             self.assertEqual(points[-1,0],.4 if op=='scan_step' else 0.)
 
+    ## @brief Verify that cached path survives leg motion without ik or collision.
     def test_cached_path_survives_leg_motion_without_ik_or_collision(self):
         p,sample=self.setup_planner();old=p.collision_scene(sample)
         points=np.zeros((2,7));points[-1,0]=.01
@@ -254,6 +312,7 @@ class PlanningContracts(unittest.TestCase):
         changed['owner_session_id']='new-owner'
         with self.assertRaisesRegex(ValueError,'SESSION_CHANGED'):p.execute(request,lambda *a:changed)
 
+    ## @brief Verify that open jaw collision reference preserves command and original result.
     def test_open_jaw_collision_reference_preserves_command_and_original_result(self):
         p,sample=self.setup_planner();checked=[]
         p.collision.check=lambda points,*a,**k:checked.append(np.asarray(points).copy()) or True
@@ -266,6 +325,7 @@ class PlanningContracts(unittest.TestCase):
         self.assertFalse(result['physical_geometry_qualified'])
         reference['opening_width_m']=0.;self.assertEqual(result['collision_gripper_reference']['opening_width_m'],.1)
 
+    ## @brief Verify that retreat reuses arm path after close without rechecking q7 or legs.
     def test_retreat_reuses_arm_path_after_close_without_rechecking_q7_or_legs(self):
         p,sample=self.setup_planner();points=np.zeros((2,7));points[:,6]=.9;points[-1,0]=.01
         trajectory=dict(points=points.tolist(),collision_context=p.collision_scene(sample),collision_checked=True,
@@ -292,6 +352,7 @@ class PlanningContracts(unittest.TestCase):
         with patch('mission.planning.time.monotonic_ns',return_value=sample['body'].mono_ns):
             with self.assertRaisesRegex(ValueError,'START_CHANGED'):p.execute(request,lambda *a:sample)
 
+    ## @brief Verify that physical retreat requires clearance evidence even if torque qualified.
     def test_physical_retreat_requires_clearance_evidence_even_if_torque_qualified(self):
         from mission.config import blockers,physical_retreat_qualified
         p,_=self.setup_planner();cfg=p.cfg;cfg['test_mode']='full';cfg['execution']['automatic_retreat']=False;cfg['operator_trial']=False
@@ -304,6 +365,7 @@ class PlanningContracts(unittest.TestCase):
         cfg['collision']['retreat_physical_clearance_evidence']='synthetic qualification fixture; NOT hardware evidence'
         self.assertTrue(physical_retreat_qualified(cfg['collision']))
 
+    ## @brief Verify that frozen geometry reference cannot renew live admission.
     def test_frozen_geometry_reference_cannot_renew_live_admission(self):
         from mission.collision import Collision
         p,sample=self.setup_planner();scene=p.collision_scene(sample);original=copy.deepcopy(scene)
@@ -314,12 +376,18 @@ class PlanningContracts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'STALE'):collision.validated_scene(scene,False)
         self.assertEqual(scene,original)
 
+    ## @brief Verify that candidates share one snapshot and next attempt acquires another.
     def test_candidates_share_one_snapshot_and_next_attempt_acquires_another(self):
         p,sample=self.setup_planner();p.resume_camera=lambda:None;p.compute_metrics={}
         p.eye=NS(chain=lambda *a:(np.eye(4),np.eye(4)));p.geometry=NS(motor_angle_for_width=lambda width:.9);p.ik=object()
         at=copy.deepcopy(sample);at.update(capture_mono_ns=sample['body'].mono_ns,
                     capture_ros_ns=sample['body'].ros_ns,odom_arm=np.eye(4),arm_camera=np.eye(4))
         p.detect=lambda *a:(None,None,NS(conf=.9,bbox_xyxy=[0,0,1,1],mask=np.ones((1,1),bool),mask_source='segmentation',class_name='synthetic'),at,np.array([.1,.2,.3]))
+        ## @brief Compute infer using `dict` and the supplied data.
+        # @param a Additional positional values forwarded to the existing callable or retained by this
+        #   fixture.
+        # @param k Additional named values forwarded unchanged or attached to the diagnostic record.
+        # @return New dictionary with `grasps`, `elapsed_s` fields.
         def infer(*a,**k):
             self.assertEqual(p.observation_verified['id'],12)
             self.assertEqual(p.observation_verified['session_id'],'test')
@@ -336,10 +404,23 @@ class PlanningContracts(unittest.TestCase):
                 min_jaw_z_m=0.,position_compensation_base_m=dict(x=0,y=0,z=0),ik_candidate_limit=2,cartesian_ik={},candidate_selection={})}
         p.samples=lambda start,targets,*a,**k:np.vstack([start,*[np.r_[q,start[6]] for q in targets]])
         passes=[];reads=[];acquisitions=[]
+        ## @brief Supply the synthetic context behavior used by this regression fixture; delegates to
+        #   `copy.deepcopy`.
+        # @param a Additional positional values forwarded to the existing callable or retained by this
+        #   fixture.
+        # @return The computed or retained `value` value.
         def context(*a):
             value=copy.deepcopy(sample);value['legs'][0]+=.001*len(reads)
             value['scene_snapshot']['legs']=tuple(value['legs']);reads.append(value)
             return value
+        ## @brief Compute checked using `dict` and the supplied data.
+        # @param points Ordered trajectory or geometry samples used by the stated checker.
+        # @param scene Coherent measured body, arm and leg geometry with original source stamps.
+        # @param payload Whether the trajectory collision model includes the held-object payload.
+        # @param kind Trajectory/effect category selecting the existing validation or rendering path.
+        # @param options Additional named values forwarded unchanged or attached to the diagnostic record.
+        # @return New dictionary with `points`, `collision_points`, `scene_snapshot`, `collision_context`,
+        #   `collision_checked`, `payload_checked`, `kind` fields.
         def checked(points,scene,payload,kind='move',**options):
             passes.append((copy.deepcopy(scene),options['reference_ns'],copy.deepcopy(options.get('gripper_reference'))))
             return dict(points=np.asarray(points).tolist(),collision_points=np.asarray(points).tolist(),scene_snapshot=copy.deepcopy(scene['scene_snapshot']),
@@ -350,13 +431,25 @@ class PlanningContracts(unittest.TestCase):
                        approach_joint_waypoints=[np.zeros(6)],retreat_joint_waypoints=[np.zeros(6)],
                        pregrasp6d=[0.]*6,grasp6d=[0.]*6,retreat6d=[0.]*6,cost=i) for i in [1.,2.]]
         selection=ModuleType('rars01_graspnet.real_grasp_selection')
+        ## @brief Supply the synthetic select behavior used by this regression fixture; delegates to
+        #   `self.assertTrue`.
+        # @param a Additional positional values forwarded to the existing callable or retained by this
+        #   fixture.
+        # @param kw Additional named values forwarded unchanged or attached to the diagnostic record.
+        # @return The computed or retained `candidates[0]` value.
         def select(*a,**kw):
             for candidate in candidates:self.assertTrue(kw['path_validator'](candidate))
             return candidates[0]
         selection._select_executable_grasp=select
         api=ModuleType('graspnetAPI')
+        ## @brief Retain a deterministic candidate order and expose the minimal synthetic GraspGroup
+        #   interface.
         class Group:
+            ## @brief Build isolated Group test state for `grasp_group_array`.
+            # @param value Measured/configured value checked or projected by this helper.
             def __init__(self,value):self.grasp_group_array=np.asarray(value)
+            ## @brief Preserve the prearranged synthetic grasp order; this fake deliberately performs no
+            #   sorting.
             def sort_by_score(self):pass
         api.GraspGroup=Group
         utils=ModuleType('utils.grasp_geometry');utils.nms_grasp_group=lambda group:group
@@ -389,12 +482,20 @@ class PlanningContracts(unittest.TestCase):
         self.assertNotEqual(first['grasp_plan']['planning_scene_snapshot']['legs'],second['grasp_plan']['planning_scene_snapshot']['legs'])
 
 
+    ## @brief Supply the synthetic fallback scenario behavior used by this regression fixture; delegates to
+    #   `self.setup_planner`.
+    # @param mode Configured camera/adapter processing mode.
     def _fallback_scenario(self, mode):
         p,sample=self.setup_planner();p.resume_camera=lambda:None;p.compute_metrics={}
         p.eye=NS(chain=lambda *a:(np.eye(4),np.eye(4)));p.geometry=NS(motor_angle_for_width=lambda width:.9);p.ik=object()
         at=copy.deepcopy(sample);at.update(capture_mono_ns=sample['body'].mono_ns,
                     capture_ros_ns=sample['body'].ros_ns,odom_arm=np.eye(4),arm_camera=np.eye(4))
         p.detect=lambda *a:(None,None,NS(conf=.9,bbox_xyxy=[0,0,1,1],mask=np.ones((1,1),bool),mask_source='segmentation',class_name='synthetic'),at,np.array([.1,.2,.3]))
+        ## @brief Compute infer using `dict` and the supplied data.
+        # @param a Additional positional values forwarded to the existing callable or retained by this
+        #   fixture.
+        # @param k Additional named values forwarded unchanged or attached to the diagnostic record.
+        # @return New dictionary with `grasps`, `elapsed_s` fields.
         def infer(*a,**k):
             self.assertEqual(p.observation_verified['id'],12)
             self.assertEqual(p.observation_verified['session_id'],'test')
@@ -414,16 +515,40 @@ class PlanningContracts(unittest.TestCase):
         p._command_joint_bounds=np.array([[-1.,1.]]*6)
         p.samples=lambda start,targets,*a,**k:np.vstack([start,*[np.r_[q,start[6]] for q in targets]])
         passes=[];reads=[];acquisitions=[]
+        ## @brief Supply the synthetic context behavior used by this regression fixture; delegates to
+        #   `copy.deepcopy`.
+        # @param a Additional positional values forwarded to the existing callable or retained by this
+        #   fixture.
+        # @return The computed or retained `value` value.
         def context(*a):
             value=copy.deepcopy(sample);value['legs'][0]+=.001*len(reads)
             value['scene_snapshot']['legs']=tuple(value['legs']);reads.append(value)
             return value
+        ## @brief Compute checked using `dict` and the supplied data.
+        # @param points Ordered trajectory or geometry samples used by the stated checker.
+        # @param scene Coherent measured body, arm and leg geometry with original source stamps.
+        # @param payload Whether the trajectory collision model includes the held-object payload.
+        # @param kind Trajectory/effect category selecting the existing validation or rendering path.
+        # @param options Additional named values forwarded unchanged or attached to the diagnostic record.
+        # @return New dictionary with `points`, `collision_points`, `scene_snapshot`, `collision_context`,
+        #   `collision_checked`, `payload_checked`, `kind` fields.
         def checked(points,scene,payload,kind='move',**options):
             passes.append((copy.deepcopy(scene),options['reference_ns'],copy.deepcopy(options.get('gripper_reference'))))
             return dict(points=np.asarray(points).tolist(),collision_points=np.asarray(points).tolist(),scene_snapshot=copy.deepcopy(scene['scene_snapshot']),
                         collision_context=p.collision_scene(scene),collision_checked=True,payload_checked=False,kind=kind)
         events=[]
         original_checked=checked
+        ## @brief Compute selective checked using `original_checked` and the supplied data.
+        # @param points Ordered trajectory or geometry samples used by the stated checker.
+        # @param scene Coherent measured body, arm and leg geometry with original source stamps.
+        # @param payload Whether the trajectory collision model includes the held-object payload.
+        # @param kind Trajectory/effect category selecting the existing validation or rendering path.
+        # @param options Additional named values forwarded unchanged or attached to the diagnostic record.
+        # @return The result produced by `original_checked` after the preceding validation/projection
+        #   steps.
+        # @throws CandidatePathRejected when `COLLISION:test_wall`.
+        # @throws ValueError when `SCENE_STALE`.
+        # @throws CandidatePathRejected when `COLLISION:body`.
         def selective_checked(points,scene,payload,kind='move',**options):
             if mode in ('real_rrt','impossible_return','return_rrt'):
                 from mission.planning import CandidatePathRejected
@@ -451,6 +576,13 @@ class PlanningContracts(unittest.TestCase):
                 c.retreat_joints=c.pregrasp_joints.copy()
                 c.approach_joint_waypoints=[c.grasp_joints];c.retreat_joint_waypoints=[c.retreat_joints]
         selection=ModuleType('rars01_graspnet.real_grasp_selection')
+        ## @brief Supply the synthetic select behavior used by this regression fixture; delegates to
+        #   `enumerate`.
+        # @param a Additional positional values forwarded to the existing callable or retained by this
+        #   fixture.
+        # @param kw Additional named values forwarded unchanged or attached to the diagnostic record.
+        # @return The computed or retained `candidate` value. None on a bare/no-result return or if
+        #   execution falls through.
         def select(*a,**kw):
             for i,candidate in enumerate(candidates):
                 events.append('direct'+str(i))
@@ -458,12 +590,34 @@ class PlanningContracts(unittest.TestCase):
             return None
         selection._select_executable_grasp=select
         api=ModuleType('graspnetAPI')
+        ## @brief Retain prearranged synthetic grasp candidates for direct and fallback planning scenarios.
         class Group:
+            ## @brief Build isolated Group test state for `grasp_group_array`.
+            # @param value Measured/configured value checked or projected by this helper.
             def __init__(self,value):self.grasp_group_array=np.asarray(value)
+            ## @brief Preserve the prearranged fallback candidates; this synthetic GraspGroup hook
+            #   intentionally does nothing.
             def sort_by_score(self):pass
         api.GraspGroup=Group
         utils=ModuleType('utils.grasp_geometry');utils.nms_grasp_group=lambda group:group
         request=dict(id=12,session_id='test',operation='grasp_plan',owner={},owner_session_id='arm',navigation_session_id='nav',goal_revision=1)
+        ## @brief Supply the synthetic fallback behavior used by this regression fixture; delegates to
+        #   `self.assertEqual`.
+        # @param planner Synthetic planner used to exercise this fixture specified acceptance/rejection
+        #   branch.
+        # @param start Start configuration or original observation time used by the surrounding
+        #   calculation.
+        # @param current Current measured joint configuration or retained observation.
+        # @param reference Synthetic reference used to exercise this fixture specified acceptance/rejection
+        #   branch.
+        # @param blocked Whether cancellation records a blocked result rather than an operator
+        #   cancellation.
+        # @param validate Candidate/result validator retaining the original admission checks.
+        # @param config Synthetic configuration mapping selecting the fixture scenario.
+        # @param records Diagnostic attempt records updated by the bounded search/generation.
+        # @param gripper_reference Measured/approved gripper state against which the checked path is
+        #   admitted.
+        # @return The computed or retained `candidate` value.
         def fallback(planner,start,current,reference,blocked,validate,config,records,gripper_reference):
             self.assertEqual(events,['direct0','direct1'])
             self.assertEqual(blocked,[(c,'pregrasp') for c in candidates])
@@ -504,15 +658,19 @@ class PlanningContracts(unittest.TestCase):
                 np.testing.assert_array_equal(retreat['points'][-1][:6],result['grasp_plan']['scan_q'])
                 self.assertEqual(passes[-1][2]['model'],'open_gripper_approximation')
 
+    ## @brief Verify that full generation uses real rrt and checks round trip.
     def test_full_generation_uses_real_rrt_and_checks_round_trip(self):
         self._fallback_scenario('real_rrt')
 
+    ## @brief Verify that full generation can search return after direct outbound.
     def test_full_generation_can_search_return_after_direct_outbound(self):
         self._fallback_scenario('return_rrt')
 
+    ## @brief Verify that full generation never admits impossible loaded return.
     def test_full_generation_never_admits_impossible_loaded_return(self):
         self._fallback_scenario('impossible_return')
 
+    ## @brief Verify that payload collision is retryable but missing contact model is not.
     def test_payload_collision_is_retryable_but_missing_contact_model_is_not(self):
         from mission.planning import CandidatePathRejected
         p,sample=self.setup_planner()
@@ -522,12 +680,15 @@ class PlanningContracts(unittest.TestCase):
             expected=ValueError if reason=='PAYLOAD_CONTACT_MODEL_MISSING' else CandidatePathRejected
             with self.assertRaises(expected):p.checked(np.zeros((2,7)),sample,True)
 
+    ## @brief Verify that rrt waits until all direct candidates rejected.
     def test_rrt_waits_until_all_direct_candidates_rejected(self):
         self._fallback_scenario('fallback')
 
+    ## @brief Verify that rrt skipped when later direct candidate passes.
     def test_rrt_skipped_when_later_direct_candidate_passes(self):
         self._fallback_scenario('direct_success')
 
+    ## @brief Verify that rrt does not recover stale scene.
     def test_rrt_does_not_recover_stale_scene(self):
         self._fallback_scenario('stale')
 

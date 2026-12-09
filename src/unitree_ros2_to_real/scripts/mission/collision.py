@@ -1,3 +1,5 @@
+## @file collision.py
+# @brief Coal triangle-BVH checker; diagnostics and execution admission stay separate.
 """Coal triangle-BVH checker; diagnostics and execution admission stay separate.
 
 Explicit YAML pair rules affect mutual self-collision only. Allowed zero
@@ -13,10 +15,25 @@ from .config import ignored_self_collision_pairs, allowed_zero_contact_pairs, en
 
 from .gripper_measurement import closed_zero
 
+## @brief Symmetric measured closed-zero band; never changes a motor command.
+# @param geometry Validated robot/gripper geometry adapter.
+# @param angle Measured or candidate angle in radians.
+# @param tolerance Numerical/measurement allowance in the units of the compared quantity.
+# @return The result produced by `geometry.opening_width` after the preceding validation/projection steps.
 def measured_gripper_width(geometry,angle,tolerance):
     """Symmetric measured closed-zero band; never changes a motor command."""
     return geometry.opening_width(closed_zero(angle,tolerance))
 
+## @brief Accept small arm measurement overshoot, preserving measured FK geometry.
+# @param name Source, topic, operation or field identifier selecting the retained state entry.
+# @param value Measured/configured value checked or projected by this helper.
+# @param lower Lower joint-coordinate bounds in radians.
+# @param upper Upper joint-coordinate bounds in radians.
+# @param arm_tolerance Existing joint-coordinate measurement allowance in radians; commanded limits are
+#   unchanged.
+# @return The computed or retained `value` value.
+# @throws ValueError when `INVALID_ARM_MEASUREMENT_TOLERANCE`.
+# @throws ValueError when the explicit error branch is reached.
 def validate_geometry_joint(name,value,lower,upper,arm_tolerance):
     """Accept small arm measurement overshoot, preserving measured FK geometry.
 
@@ -30,9 +47,17 @@ def validate_geometry_joint(name,value,lower,upper,arm_tolerance):
     return value
 
 
+## @brief Inclusive stage timings; nested totals must not be added together.
+# @param method Existing collision-check method wrapped only for inclusive diagnostic timing.
+# @return The computed or retained `measured` value.
 def timed_collision_stage(method):
     """Inclusive stage timings; nested totals must not be added together."""
     from functools import wraps
+    ## @brief Measure the wrapped collision stage while preserving its result and propagated failures.
+    # @param args Additional positional values forwarded to the existing callable or retained by this
+    #   fixture.
+    # @param kwargs Additional named values forwarded unchanged or attached to the diagnostic record.
+    # @return The result produced by `method` after the preceding validation/projection steps.
     @wraps(method)
     def measured(self,*args,**kwargs):
         stats=getattr(self,'last_stats',None)
@@ -55,14 +80,19 @@ def timed_collision_stage(method):
     return measured
 
 
+## @brief Explicit operation cancellation, distinct from exhausted compute budget.
 class CollisionCancelled(RuntimeError):
     """Explicit operation cancellation, distinct from exhausted compute budget."""
 
 
+## @brief Abort the whole planning request; not an infeasible grasp candidate.
 class CollisionComputeTimeout(RuntimeError):
     """Abort the whole planning request; not an infeasible grasp candidate."""
 
+## @brief Describe URDF link ancestry for selecting the configured self-collision categories.
 class Topology:
+    ## @brief Read parent-child link edges from the supplied robot description.
+    # @param path Input/output file or resource path explicitly selected by the caller.
     def __init__(self, path):
         root=ET.parse(path).getroot()
         self.edges={}
@@ -70,6 +100,11 @@ class Topology:
             a,b=j.find('parent').get('link'),j.find('child').get('link')
             item=dict(name=j.get('name'),type=j.get('type'))
             self.edges.setdefault(a,[]).append((b,item));self.edges.setdefault(b,[]).append((a,item))
+    ## @brief Find the retained ancestry path connecting the selected robot links.
+    # @param a Starting URDF link name.
+    # @param b Destination URDF link name; disconnected frames are rejected.
+    # @return Connecting URDF joint records in traversal order; raises ValueError for disconnected links.
+    # @throws ValueError when `DISCONNECTED_COLLISION_FRAMES`.
     def chain(self,a,b):
         queue=[(a,[])];seen=set()
         for node,path in queue:
@@ -77,17 +112,27 @@ class Topology:
             seen.add(node)
             queue.extend((child,path+[joint]) for child,joint in self.edges.get(node,[]) if child not in seen)
         raise ValueError('DISCONNECTED_COLLISION_FRAMES')
+    ## @brief Classify the two links by their URDF ancestry relationship.
+    # @param a First URDF link name.
+    # @param b Second URDF link name classified by their connecting joint chain.
+    # @return same_body, rigid_assembly, moving_adjacent or moving_chain according to the connecting
+    #   joints.
     def relation(self,a,b):
         if a==b:return 'same_body'
         path=self.chain(a,b)
         if all(j['type']=='fixed' for j in path):return 'rigid_assembly'
         return 'moving_adjacent' if len(path)==1 else 'moving_chain'
 
+## @brief Check measured robot/arm/payload geometry with the configured triangle-BVH collision rules.
 class Collision:
+    ## @brief Read or replace the configured self-collision link pairs used by the checker.
+    # @return The computed or retained `self._pairs` value.
     @property
     def pairs(self):
         return self._pairs
 
+    ## @brief Read or replace the configured self-collision link pairs used by the checker.
+    # @param values Observed numeric/status values used by this diagnostic or geometry calculation.
     @pairs.setter
     def pairs(self, values):
         # Replacing a diagnostic subset rebuilds the cache; in-place mutation
@@ -96,6 +141,15 @@ class Collision:
         self._pairs_array=np.asarray(self._pairs,dtype=int).reshape(-1,2)
         self._pairs_array.setflags(write=False)
 
+    ## @brief Load robot collision shapes, link categories and existing geometric clearance rules.
+    # @param cfg Validated mission configuration containing the limits and operation settings used here.
+    #   Reads `paths`, `collision`.
+    # @param geometry Validated robot/gripper geometry adapter.
+    # @throws ValueError when the explicit error branch is reached.
+    # @throws ValueError when `COLLISION_GEOMETRY_MISSING`.
+    # @throws ValueError when `CONFLICTING_SELF_COLLISION_PAIR_RULES`.
+    # @throws ValueError when `COLLISION_MARGIN_INVALID`.
+    # @throws ValueError when `COLLISION_COMPUTE_SETTINGS_INVALID`.
     def __init__(self,cfg,geometry):
         import pinocchio as pin
         import coal
@@ -180,6 +234,14 @@ class Collision:
         if any(j['type']!='fixed' for j in self.topology.chain('base','arm_mount_link')):raise ValueError('MOVING_BODY_MOUNT')
         self.body_mount=rigid(self.data.oMf[self.model.getFrameId('arm_mount_link')].homogeneous.copy())
 
+    ## @brief Validate shape transforms and query the native collision/distance interface.
+    # @param a First native Coal/FCL collision geometry; shape dimensions are metres.
+    # @param ta Validated rigid placement of the first collision shape.
+    # @param b Second native Coal/FCL collision geometry; shape dimensions are metres.
+    # @param tb Validated rigid placement of the second collision shape.
+    # @return Pair (minimum separation in metres, native intersection flag); nonfinite separation is
+    #   rejected.
+    # @throws ValueError when `NONFINITE_COLLISION_DISTANCE`.
     @timed_collision_stage
     def query(self,a,ta,b,tb):
         ta,tb=rigid(ta),rigid(tb)
@@ -190,10 +252,21 @@ class Collision:
         if not np.isfinite(d):raise ValueError('NONFINITE_COLLISION_DISTANCE')
         return d,bool(count or cr.isCollision())
 
+    ## @brief Run the native geometry collision query on already constructed shape placements.
+    # @param ga Native collision geometry object for the first shape.
+    # @param x Native Coal/FCL world transform of the first geometry.
+    # @param gb Native collision geometry object for the second shape.
+    # @param y Native Coal/FCL world transform of the second geometry.
+    # @param out Caller-owned collision result populated by the native bound query.
+    # @return Native collision count/status; the supplied result object also receives contact/bound data.
     @timed_collision_stage
     def native_bound_query(self,ga,x,gb,y,out):
         return self.fcl.collide(ga,x,gb,y,self._bound_request,out)
 
+    ## @brief Cache immutable local shape bounds for repeated placement calculations.
+    # @param shape Mesh or collision shape whose immutable geometry is inspected.
+    # @return The computed or retained `self._corners_cache[key][1]` value.
+    # @throws ValueError when `COLLISION_AABB_INVALID`.
     def local_corners(self,shape):
         key=int(shape.id())
         if key not in self._corners_cache:
@@ -205,11 +278,19 @@ class Collision:
             self._corners_cache[key]=(shape,corners)
         return self._corners_cache[key][1]
 
+    ## @brief Check whether one bounding interval encloses the other as a containment precondition.
+    # @param a First axis-aligned bounds as (minimum XYZ, maximum XYZ) in metres.
+    # @param b Second axis-aligned bounds in the same frame and metre units.
+    # @return True if either axis-aligned box fully contains the other; this does not prove a collision.
     @staticmethod
     def nested_bounds(a,b):
         (a0,a1),(b0,b1)=a,b
         return bool((np.all(a0<=b0) and np.all(b1<=a1)) or (np.all(b0<=a0) and np.all(a1<=b1)))
 
+    ## @brief Check external cancellation and both original monotonic deadlines before continuing geometry
+    #   work.
+    # @throws CollisionCancelled when the explicit error branch is reached.
+    # @throws CollisionComputeTimeout when `COLLISION_COMPUTE_TIMEOUT`.
     def check_deadline(self):
         callback=getattr(self,'cancel_check',None)
         if callback is not None:callback()
@@ -220,6 +301,11 @@ class Collision:
                 or (self.work_deadline_ns is not None and now>=self.work_deadline_ns)):
             raise CollisionComputeTimeout('COLLISION_COMPUTE_TIMEOUT')
 
+    ## @brief Same SE(3) validation as rigid(), batched across the full robot.
+    # @param poses Validated rigid placements for the current robot/shape geometry.
+    # @return The computed or retained `t` value.
+    # @throws ValueError when `INVALID_TRANSFORM`.
+    # @throws ValueError when `INVALID_ROTATION`.
     def rigid_placements(self,poses):
         """Same SE(3) validation as rigid(), batched across the full robot."""
         t=np.asarray(poses,dtype=float)
@@ -232,6 +318,9 @@ class Collision:
             raise ValueError('INVALID_ROTATION')
         return t
 
+    ## @brief Reuse immutable closed-mesh topology for containment tests.
+    # @param shape Mesh or collision shape whose immutable geometry is inspected.
+    # @return The computed or retained `self._solid_cache[key][1]` value.
     @timed_collision_stage
     def mesh_solid(self,shape):
         key=int(shape.id())
@@ -240,6 +329,15 @@ class Collision:
             self._solid_cache[key]=(shape,MeshSolid(shape))
         return self._solid_cache[key][1]
 
+    ## @brief Compatibility name: now detects actual closed-mesh containment.
+    # @param a First native geometry, possibly a closed triangle mesh.
+    # @param ta Validated rigid placement of the first collision shape.
+    # @param b Second native geometry tested for closed-mesh containment after surface intersections are
+    #   excluded.
+    # @param tb Validated rigid placement of the second collision shape.
+    # @param validated Whether the supplied placements already passed the rigid-transform checks.
+    # @return Boolean predicate result for the acceptance/matching conditions stated above.
+    # @throws ValueError when `SOLID_PRIMITIVE_UNSUPPORTED`.
     @timed_collision_stage
     def containment_ambiguous(self,a,ta,b,tb,validated=False):
         """Compatibility name: now detects actual closed-mesh containment.
@@ -268,6 +366,9 @@ class Collision:
                 if solid.contains(point):return True
         return False
 
+    ## @brief Cache immutable mesh metadata, never a pose-dependent collision result.
+    # @param shape Mesh or collision shape whose immutable geometry is inspected.
+    # @return The computed or retained `cache[key]` value.
     def containment_geometry(self,shape):
         """Cache immutable mesh metadata, never a pose-dependent collision result."""
         cache=getattr(self,'_containment_geometry',None)
@@ -281,8 +382,20 @@ class Collision:
             cache[key]=(solid,lo,hi)
         return cache[key]
 
+    ## @brief Return the native minimum separation between two rigidly placed collision shapes.
+    # @param a First native collision shape.
+    # @param ta Validated rigid placement of the first collision shape.
+    # @param b Second native collision shape.
+    # @param tb Validated rigid placement of the second collision shape.
+    # @return Finite native minimum separation in metres; intersection information is available from
+    #   query().
     def distance(self,a,ta,b,tb):return self.query(a,ta,b,tb)[0]
 
+    ## @brief Resolve robot collision-shape transforms from measured arm and leg joint values.
+    # @param state Measured or synthetic component state supplied to the stated validation/projection path.
+    # @param legs Twelve measured leg-joint angles in radians.
+    # @return The computed or retained `poses` value.
+    # @throws ValueError when `INVALID_JOINT_STATE`.
     @timed_collision_stage
     def placements(self,state,legs):
         state,legs=np.asarray(state,dtype=float),np.asarray(legs,dtype=float)
@@ -298,12 +411,22 @@ class Collision:
         self._placements_ref=poses;self._placements_q=q.copy()
         return poses
 
+    ## @brief Classify a shape pair using its configured link/obstacle/payload relationship.
+    # @param a First collision link name.
+    # @param b Second collision link name, classified by topology and arm/leg membership.
+    # @return Topology category or nonadjacent_arm_self, arm_leg or arm_go2_body collision class.
     def category(self,a,b):
         relation=self.topology.relation(a,b)
         if relation in ('same_body','rigid_assembly','moving_adjacent'):return relation
         if a in self.arm_links and b in self.arm_links:return 'nonadjacent_arm_self'
         return 'arm_leg' if any(x.startswith(('FR_','FL_','RR_','RL_')) for x in (a,b)) else 'arm_go2_body'
 
+    ## @brief Geometry ONLY, never a motion certificate; includes excluded pairs.
+    # @param state Measured or synthetic component state supplied to the stated validation/projection path.
+    # @param legs Twelve measured leg-joint angles in radians.
+    # @param threshold Geometric distance threshold in metres.
+    # @param map_body Current measured body transform in the map frame.
+    # @return The result produced by `sorted` after the preceding validation/projection steps.
     def diagnose(self,state,legs,threshold=.01,map_body=None):
         """Geometry ONLY, never a motion certificate; includes excluded pairs."""
         poses=self.placements(state,legs);rows=[]
@@ -318,6 +441,11 @@ class Collision:
                     clearance_policy='excluded_by_config' if frozenset((a,b)) in self.ignored_pairs else 'allowed_zero_contact' if frozenset((a,b)) in self.zero_contact_pairs else 'assembly' if relation in ('same_body','rigid_assembly') else 'penetration_only' if relation=='moving_adjacent' else 'configured_margin',margin_m=self.margin))
         return sorted(rows,key=lambda r:r['distance_m'])
 
+    ## @brief Check configured self-collision pairs and return the first rejected measured placement.
+    # @param poses Validated rigid placements for the current robot/shape geometry.
+    # @param sample Measured scene/owner sample used for geometry admission.
+    # @return First self-collision failure mapping with category, reason and separation evidence, or None
+    #   after all selected pairs are clear.
     @timed_collision_stage
     def self_failure(self,poses,sample=0):
         self.check_deadline()
@@ -362,6 +490,10 @@ class Collision:
                 if clearance>self.margin+self.broadphase_padding+movement+rounding:
                     self.last_stats['clearance_pair_reused']=self.last_stats.get('clearance_pair_reused',0)+1
                     continue
+            ## @brief Cache a checked pair placement and retain a clearance witness only beyond the
+            #   configured padded margin.
+            # @param clearance Optional measured minimum pair separation in metres; only finite
+            #   padded-margin witnesses are retained.
             def remember_clear(clearance=None):
                 if cache_key is not None:self._clear_cache[(i,j)]=cache_key
                 if (motion_cache is not None and clearance is not None
@@ -414,11 +546,28 @@ class Collision:
             remember_clear(d if not hit and not contained else None)
         return None
 
+    ## @brief Build a structured collision/admission rejection with pair, distance and sample provenance.
+    # @param reason Retained diagnostic/rejection reason code.
+    # @param sample Measured scene/owner sample used for geometry admission.
+    # @param pair Two link/shape identities identifying the rejected collision pair.
+    # @param distance Measured geometric distance in metres.
+    # @param category Configured link/obstacle/payload relationship used in the rejection diagnostic.
+    # @param collision Collision configuration section used to resolve the requested checks.
+    # @return Boolean predicate result for the acceptance/matching conditions stated above.
     def failure(self,reason,sample=-1,pair=None,distance=None,category=None,collision=False):
         self.last_reason=reason
         self.last_failure=dict(reason=reason,sample_index=sample,pair=pair,distance_m=distance,category=category,surface_collision=collision)
         return False
 
+    ## @brief Validate measured scene identity and construct the applicable robot/payload placements.
+    # @param scene Coherent measured body, arm and leg geometry with original source stamps.
+    # @param payload Whether the trajectory collision model includes the held-object payload.
+    # @param reference_ns Original reference timestamp in nanoseconds; None selects the operation default.
+    # @return The result produced by `rigid` after the preceding validation/projection steps.
+    # @throws ValueError when `COLLISION_STATE_SNAPSHOT_REQUIRED`.
+    # @throws ValueError when the explicit error branch is reached.
+    # @throws ValueError when `SURVEYED_MAP_ENVIRONMENT_MISSING`.
+    # @throws ValueError when `COLLISION_SCENE_REVISION_MISMATCH`.
     @timed_collision_stage
     def validated_scene(self,scene,payload,*,reference_ns=None):
         if not isinstance(scene,dict):raise ValueError('COLLISION_STATE_SNAPSHOT_REQUIRED')
@@ -437,6 +586,18 @@ class Collision:
             if not scene.get('scene_revision') or scene['scene_revision']!=self.cfg['collision'].get('scene_revision'):raise ValueError('COLLISION_SCENE_REVISION_MISMATCH')
         return rigid(scene['map_body'])
 
+    ## @brief Check every supplied trajectory sample against the existing coherent-scene collision contract.
+    # @param points Ordered trajectory or geometry samples used by the stated checker.
+    # @param scene Coherent measured body, arm and leg geometry with original source stamps.
+    # @param payload Whether the trajectory collision model includes the held-object payload.
+    # @param reference_ns Original reference timestamp in nanoseconds; None selects the operation default.
+    # @return The terminal/diagnostic value `False` for the reached branch. The result produced by
+    #   `self.failure` after the preceding validation/projection steps. The terminal/diagnostic value `True`
+    #   for the reached branch.
+    # @throws ValueError when `INVALID_COLLISION_PATH`.
+    # @throws ValueError when `PAYLOAD_GEOMETRY_MISSING`.
+    # @throws ValueError when `COLLISION_VELOCITY_LIMITS_MISSING`.
+    # @throws ValueError when `COLLISION_PATH_VELOCITY_LIMIT`.
     def check(self,points,scene,payload=False,*,reference_ns=None):
         payload=bool(payload and self.payload_enabled)
         self.last_failure={}

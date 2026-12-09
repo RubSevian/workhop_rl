@@ -1,3 +1,7 @@
+/**
+ * @file go2_r3_commissioning.cpp
+ * @brief Go2 r3 commissioning component implementation and executable support.
+ */
 #include "r3_commissioning.hpp"
 #include "real_controller_core.hpp"
 #include "policy_tensor_io.hpp"
@@ -51,20 +55,64 @@ constexpr bool live_shadow=true;
 #else
 constexpr bool live_shadow=false;
 #endif
+/**
+ * @brief Reject a live probe unless its network-isolation contract is satisfied.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 void RequireProbeNetwork() {
  if constexpr(!live_shadow) { RequireIsolatedReplay(); return; }
  const auto domain=std::getenv("ROS_DOMAIN_ID"),dds=std::getenv("CYCLONEDDS_URI");
  if(!domain||std::string(domain)!="0"||!dds||std::string(dds).find("name=\"enP8p1s0\"")==std::string::npos)
   throw std::runtime_error("Live shadow requires real domain0/enP8p1s0");
 }
+/**
+ * @brief Read or convert the clock value used by this timing interface.
+ * @return The result of
+ *   `clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t)==0?int64_t(t.tv_sec)*1000000000+t.tv_nsec:-1`.
+ */
 int64_t ThreadCpuNs(){timespec t{};return clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t)==0?int64_t(t.tv_sec)*1000000000+t.tv_nsec:-1;}
+/**
+ * @brief Read or convert the clock value used by this timing interface.
+ * @param[in] ns Ns value in the representation given by `int64_t ns`.
+ * @return The result of `SafetyTime(std::chrono::nanoseconds(ns))`.
+ */
 SafetyTime TimeNs(int64_t ns){return SafetyTime(std::chrono::nanoseconds(ns));}
+/**
+ * @brief Compute signed elapsed seconds between two instants in the safety clock domain.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @param[in] stamp Stamp value in the representation given by `SafetyTime stamp`.
+ * @return The result of `std::chrono::duration<double>(now-stamp).count()`.
+ */
 double Age(SafetyTime now,SafetyTime stamp){return std::chrono::duration<double>(now-stamp).count();}
+/**
+ * @brief Load exactly six finite arm values from YAML, rejecting invalid length or nonfinite
+ *   entries.
+ * @param[in] n N exposing `as`.
+ * @return Current `a` value.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 std::array<float,6> Six(const YAML::Node& n){auto v=n.as<std::vector<float>>();if(v.size()!=6)throw std::runtime_error("Exactly six arm values required");std::array<float,6> a;std::copy(v.begin(),v.end(),a.begin());for(float x:a)if(!std::isfinite(x))throw std::runtime_error("Invalid arm values");return a;}
+/**
+ * @brief Format twelve motor values as a YAML flow sequence for diagnostics.
+ * @param[in] values Values elements in the ordering required by the declared container type.
+ * @return The result of `e.c_str()`.
+ */
 std::string FloatList(const std::array<float,12>& values){YAML::Emitter e;e<<YAML::Flow<<std::vector<float>(values.begin(),values.end());return e.c_str();}
 }
+/**
+ * @brief ROS adapter owning control callback groups, policy scheduling and the guarded native
+ *   supervisor.
+ */
 class R3Node final:public rclcpp::Node {
  public:
+ /**
+  * @brief Construct R3Node from the supplied dependencies and initial configuration.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  */
  R3Node():Node("go2_r3_commissioning") {
   at::set_num_threads(1);at::set_num_interop_threads(1);
   rcl_interfaces::msg::ParameterDescriptor immutable;immutable.read_only=true;
@@ -334,6 +382,9 @@ class R3Node final:public rclcpp::Node {
   RCLCPP_INFO(get_logger(),"R3 read_only=%d; startup disarmed; remote sequence requires fresh chord and all prerequisites",read_only_);
   RCLCPP_INFO(get_logger(),"config=%s fixed_kp=%s fixed_kd=%s rl_kp=%s rl_kd=%s",config.c_str(),FloatList(profile.kp).c_str(),FloatList(profile.kd).c_str(),FloatList(profile.rl_kp).c_str(),FloatList(profile.rl_kd).c_str());
  }
+ /**
+  * @brief Release the resources owned by this R3Node instance.
+  */
  ~R3Node() override {
   try{FlushTransitions();}catch(const std::exception& e){RCLCPP_ERROR(get_logger(),"Final transition log failed: %s",e.what());}
   if(!receiver_trace_path_.empty()) {
@@ -348,12 +399,41 @@ class R3Node final:public rclcpp::Node {
    if(!f)RCLCPP_ERROR(get_logger(),"Failed to export IO diagnostics");
   }
  }
+ /**
+  * @brief Expose the callback group owned by the control I/O executor.
+  * @return Current `io_group_` value.
+  */
  auto IoGroup()const{return io_group_;}
+ /**
+  * @brief Expose the callback group that accepts low-state measurements.
+  * @return Current `lowstate_group_` value.
+  */
  auto LowStateGroup()const{return lowstate_group_;}
+ /**
+  * @brief Expose the callback group used for policy scheduling.
+  * @return Current `policy_group_` value.
+  */
  auto PolicyGroup()const{return policy_group_;}
+ /**
+  * @brief Read shared probe executor from the current stored state.
+  * @return Current `probe_shared_executor_` value.
+  */
  bool SharedProbeExecutor()const{return probe_shared_executor_;}
+ /**
+  * @brief Read direct policy from the current stored state.
+  * @return Current `direct_policy_` value.
+  */
  bool DirectPolicy()const{return direct_policy_;}
+ /**
+  * @brief Read policy period ns from the current stored state.
+  * @return Current `policy_period_ns_` value.
+  */
  int64_t PolicyPeriodNs()const{return policy_period_ns_;}
+ /**
+  * @brief Execute a due policy cycle and report its progress to the real-time guardian.
+  * @param[in] expected Expected value in the representation given by `int64_t expected`.
+  * @param[in] actual Actual value in the representation given by `int64_t actual`.
+  */
  void PolicyCycle(int64_t expected,int64_t actual) {
   ControlScope callback(control_latency_.get(),2,__LINE__,expected,actual);
   if(policy_rt_)policy_rt_->Begin();
@@ -363,6 +443,15 @@ class R3Node final:public rclcpp::Node {
  private:
  // The IO callback handles the remote even while Torch is computing.
  // mutex_ serializes cancellation with PolicyResult and packet publication.
+ /**
+  * @brief The IO callback handles the remote even while Torch is computing.
+  *
+  * @details The IO callback handles the remote even while Torch is computing. mutex_ serializes
+  *   cancellation with PolicyResult and packet publication.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  * @return True when the documented check or admission condition holds; false otherwise.
+  */
  bool HandleRemote(SafetyTime now) {
   if constexpr(live_shadow) { Refresh(now); return false; }
   ConsumeLowState(now);
@@ -385,13 +474,28 @@ class R3Node final:public rclcpp::Node {
   if(event!=R3RemoteEvent::NONE)last_event_=event;
   return event==R3RemoteEvent::CONTROLLED_ABORT||event==R3RemoteEvent::EMERGENCY;
  }
+ /**
+  * @brief Require coordinator readiness and an age-admitted navigation command.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  * @return The result of `inputs_.navigation_ready&&navigation_gate_->FreshCommand(now)`.
+  */
  bool NavigationFresh(SafetyTime now) const {return inputs_.navigation_ready&&navigation_gate_->FreshCommand(now);}
+ /**
+  * @brief Compute absolute per-motor errors from the configured stand pose.
+  * @return Current `errors` value.
+  */
  std::array<float,12> StandErrors() const {
   std::array<float,12> errors{};
   for(int i=0;i<12;++i)errors[i]=std::abs(inputs_.measured_q[i]-supervisor_->profile().stand[i]);
   return errors;
  }
  // Called under mutex_; log changes, never every 2ms output tick.
+ /**
+  * @brief Called under mutex_; log changes, never every 2ms output tick.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  */
  void TraceState(SafetyTime now) {
   const auto state=supervisor_->phase();const auto& fault=supervisor_->last_fault();
   if(traced_state_&&*traced_state_==state&&traced_fault_==fault&&traced_latched_==supervisor_->fault_latched())return;
@@ -428,6 +532,13 @@ class R3Node final:public rclcpp::Node {
   event.data.Add("blockers",supervisor_->Blockers(now));
   transitions_.Push(std::move(event));
  }
+ /**
+  * @brief Replace the configured output.
+  * @param[in] enable Whether enable is selected for this operation.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  * @return The `R3Reply` result computed from the accepted input values.
+  */
  R3Reply SetOutput(bool enable,SafetyTime now) {
   if(enable&&!memory_lock_.allows_control())return {false,"MEMORY_LOCK_NOT_READY: output disabled"};
   if(enable&&policy_rt_&&!policy_rt_->Ready())return {false,"policy RT registration pending"};
@@ -442,6 +553,12 @@ class R3Node final:public rclcpp::Node {
   else if(!sdk_release_pending_)lease_.reset();
   return result;
  }
+ /**
+  * @brief Consume completed asynchronous Sport queries while preserving genuine evidence timestamps
+  *   and failure counts.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  */
  void SdkTick(SafetyTime now) {
   if(auto completed=sdk_worker_->Take()) {
    const auto result=std::move(*completed);const bool released_request=sdk_release_pending_;sdk_release_pending_=false;
@@ -460,6 +577,12 @@ class R3Node final:public rclcpp::Node {
   }
   if(!network_interface_.empty()&&sdk_query_schedule_->Due(now,sdk_worker_->busy()))StartSdk(false,now);
  }
+ /**
+  * @brief Start sdk.
+  * @param[in] release Whether release is selected for this operation.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  */
  void StartSdk(bool release,SafetyTime now) {
   if(sdk_worker_->busy()||network_interface_.empty()||(release&&read_only_))return;
   if(release&&supervisor_->output_enabled())return; // release belongs only to initial handover
@@ -468,6 +591,11 @@ class R3Node final:public rclcpp::Node {
    sdk_release_pending_=release;sdk_started_=now;
   }
  }
+ /**
+  * @brief Advance admitted takeover and discovery settling outside the actuator-output callback.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  */
  void SequenceTick(SafetyTime now) {
   if(!supervisor_->remote_sequence_active()||output_)lowcmd_wait_->Reset();
   if(read_only_||!automatic_sequence_||sdk_release_pending_||!memory_lock_.allows_control()||(policy_rt_&&!policy_rt_->Ready()))return;
@@ -504,6 +632,12 @@ class R3Node final:public rclcpp::Node {
   if(!result.success){lowcmd_wait_->Reset();sequence_message_=result.message;supervisor_->Fault("remote_sequence_failed: "+result.message,now);}
   if(!supervisor_->remote_sequence_active())lowcmd_wait_->Reset();
  }
+ /**
+  * @brief Register a commissioning Trigger service that gives an observed operator stop priority
+  *   over its request.
+  * @param[in] name Name text used by this operation.
+  * @param[in] request Request carrying the caller input and the identity needed for admission.
+  */
  void Trigger(const std::string& name,std::function<R3Reply(SafetyTime)> request) {
   services_.push_back(create_service<std_srvs::srv::Trigger>("/go2/commissioning/"+name,[this,request,name](std_srvs::srv::Trigger::Request::SharedPtr, std_srvs::srv::Trigger::Response::SharedPtr res){
    ControlLock lock(mutex_,control_latency_.get(),__LINE__);auto now=SafetyClock::now();
@@ -517,6 +651,14 @@ class R3Node final:public rclcpp::Node {
  // DDS discovery and startup SDK orchestration belong to the existing
  // service worker, never to the periodic inference worker. Preserve the
  // original policy-period polling and graph lease; a stalled poll expires.
+ /**
+  * @brief DDS discovery and startup SDK orchestration belong to the existing service worker, never
+  *   to the periodic inference worker.
+  *
+  * @details DDS discovery and startup SDK orchestration belong to the existing service worker,
+  *   never to the periodic inference worker. Preserve the original policy-period polling and graph
+  *   lease; a stalled poll expires.
+  */
  void PollInfrastructure() {
   const auto started=SafetyClock::now();
   if(last_infrastructure_poll_!=SafetyTime{} &&
@@ -539,6 +681,10 @@ class R3Node final:public rclcpp::Node {
   infrastructure_poll_s_=Age(now,started);
   SdkTick(now);HandleRemote(now);SequenceTick(now);
  }
+ /**
+  * @brief Consume supervisor orchestration requests and progress arm/navigation service work
+  *   outside the output callback.
+  */
  void PortTick() {
   PollInfrastructure();
   if constexpr(compute_probe)return; // No arm/NAV service requests from a shadow executor.
@@ -589,6 +735,16 @@ class R3Node final:public rclcpp::Node {
   CancelPort(nav_cancel_pending_,nav_cancel_status_,nav_cancel_client_,generation,true);
   CancelPort(manipulation_cancel_pending_,manipulation_cancel_status_,manipulation_cancel_client_,generation,false);
  }
+ /**
+  * @brief Dispatch a pending task-cancel service request and admit its result only for the current
+  *   orchestration generation.
+  * @param[in,out] pending Whether pending is selected for this operation.
+  * @param[in,out] status Status text used by this operation.
+  * @param[in] client Client exposing `service_is_ready`, `async_send_request`.
+  * @param[in] generation Operation generation used to reject work started before the current
+  *   authority decision.
+  * @param[in] navigation Whether navigation is selected for this operation.
+  */
  void CancelPort(bool& pending,std::string& status,rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr client,uint64_t generation,bool navigation) {
   if(!pending)return;
   if(!client->service_is_ready()){status="unavailable; velocity/mission gate closed";return;}
@@ -601,9 +757,23 @@ class R3Node final:public rclcpp::Node {
  }
  // Called only with mutex_ held. Bounded work; no producer lock, no freshening
  // of buffered observations. Intermediate errors/releases survive a later frame.
+ /**
+  * @brief Called only with mutex_ held.
+  *
+  * @details Called only with mutex_ held. Bounded work; no producer lock, no freshening of buffered
+  *   observations. Intermediate errors/releases survive a later frame.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  */
  void ConsumeLowState(SafetyTime now) {
   lowstate_control_->Apply(*lowstate_channel_,lowstate_,inputs_,*supervisor_,now);
  }
+ /**
+  * @brief Refresh the control-side input snapshot before evaluating the next output decision.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  * @param[in] consume_lowstate Whether consume lowstate is selected for this operation.
+  */
  void Refresh(SafetyTime now,bool consume_lowstate=true) {
   // HandleRemote already read the latest state and polled: do not admit another frame
   // between that stop decision and the IO packet derived from these inputs.
@@ -616,7 +786,16 @@ class R3Node final:public rclcpp::Node {
   inputs_.own_output_healthy=output_&&lease_&&lease_->acquired()&&cached_publisher_count_==1&&Age(now,graph_stamp_)>=0&&Age(now,graph_stamp_)<=supervisor_->profile().graph_timeout_s;
   supervisor_->Observe(inputs_,now);supervisor_->ConfirmStockObserved(now);
  }
+ /**
+  * @brief Revoke the owned leg publisher through its bounded output-stop path.
+  */
  void StopPublisher(){supervisor_->Dispatch(SystemEvent::DISABLE_OUTPUT,SafetyClock::now());output_.reset();if(!sdk_release_pending_)lease_.reset();if(!output_&&!lease_)supervisor_->Dispatch(SystemEvent::OUTPUT_STOPPED,SafetyClock::now());}
+ /**
+  * @brief Accumulate command-send timing and append a rate-limited motion-trace snapshot.
+  * @param[in] packet Packet exposing `motor_cmd`.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  */
  void TraceMotionIo(const unitree_go::msg::LowCmd& packet,SafetyTime now) {
   const double interval=last_trace_io_==SafetyTime{}?0:Age(now,last_trace_io_);last_trace_io_=now;
   if(interval>0){trace_io_min_=std::min(trace_io_min_,interval);trace_io_max_=std::max(trace_io_max_,interval);}
@@ -635,6 +814,9 @@ class R3Node final:public rclcpp::Node {
   motion_trace_->Submit(sample);last_trace_row_=now;trace_io_min_=std::numeric_limits<double>::infinity();trace_io_max_=0;
  }
  public:
+ /**
+  * @brief Initialize inference state before enabling the policy worker.
+  */
  void InitializePolicyWorker() {
   const auto& settings=InitializePolicyThread();
   thread_local bool prepared=false;
@@ -667,6 +849,14 @@ class R3Node final:public rclcpp::Node {
   if(!logged){RCLCPP_INFO(get_logger(),"Policy worker effective OpenMP max=%d interop=%d (thread initialized)",settings.openmp_max,settings.interop);logged=true;}
  }
  private:
+ /**
+  * @brief Run one policy evaluation for the accepted current observation.
+  * @param[in] expected Expected value in the representation given by `int64_t expected`.
+  * @param[in] actual Actual value in the representation given by `int64_t actual`.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  */
  void PolicyTick(int64_t expected,int64_t actual) {
   // Fallback covers the diagnostic shared executor, whose workers are owned
   // by rclcpp. Normal execution initializes once before policy_executor.spin.
@@ -802,6 +992,12 @@ class R3Node final:public rclcpp::Node {
   }
   ControlLock lock(mutex_,control_latency_.get(),__LINE__);TraceState(SafetyClock::now());
  }
+ /**
+  * @brief Capture the current supervisor diagnostics for publication outside the control decision.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  * @return Current `snapshot` value.
+  */
  ControlDiagnostics CaptureStatus(SafetyTime now) {
   const auto stand_errors=StandErrors();const auto worst_stand=std::max_element(stand_errors.begin(),stand_errors.end());
   const auto remote_bounds=supervisor_->profile().RemoteBounds();
@@ -981,6 +1177,9 @@ class R3Node final:public rclcpp::Node {
   }
   return snapshot;
  }
+ /**
+  * @brief Drain bounded transition diagnostics outside the control lock and report overflow.
+  */
  void FlushTransitions() {
   auto emit=[this](const TransitionEvent& event){
    const auto text=event.data.Serialize();
@@ -1001,6 +1200,9 @@ class R3Node final:public rclcpp::Node {
   }
   if(overflow)emit(*overflow);
  }
+ /**
+  * @brief Publish the current status snapshot without refreshing underlying sensor receipt times.
+  */
  void StatusTick() {
   try {
    FlushTransitions();
@@ -1036,6 +1238,9 @@ class R3Node final:public rclcpp::Node {
  bool probe_reset_=true,probe_shared_executor_=false;std::string probe_error_;
  bool direct_policy_=true;int64_t policy_period_ns_=0;
  int worker_self_test_frames_=0,worker_self_test_done_=0;
+ /**
+  * @brief Receive trace state and value representation used by this component.
+  */
  struct ReceiveTrace {uint32_t sequence;int64_t callback,receive,real,clock_end,dds_source,dds_receive,cpu,end,wait;};
  std::string receiver_trace_path_,io_trace_path_;
  std::vector<ReceiveTrace> receiver_trace_;std::vector<int64_t> io_trace_;
@@ -1070,6 +1275,13 @@ class R3Node final:public rclcpp::Node {
  rclcpp::TimerBase::SharedPtr port_timer_;rclcpp::CallbackGroup::SharedPtr port_group_;
  rclcpp::TimerBase::SharedPtr io_timer_,policy_timer_,status_timer_;rclcpp::CallbackGroup::SharedPtr io_group_,policy_group_,status_group_,state_group_,lowstate_group_;
 };
+/**
+ * @brief Initialize this executable and run the R3Node component with its configured interfaces.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc,char** argv){try{InitializePolicyProcess(argv);}catch(const std::exception& e){std::cerr<<"Startup failed closed: "<<e.what()<<'\n';return 1;}rclcpp::init(argc,argv);try{auto node=std::make_shared<R3Node>();
  std::function<void(int64_t,int64_t)> tick;
  if(node->DirectPolicy())tick=[&](int64_t expected,int64_t actual){node->PolicyCycle(expected,actual);};

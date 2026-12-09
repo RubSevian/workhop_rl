@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file stage4d_readiness.py
+# @brief Stage4D gate: validate original-stack data and topic ownership before a goal.
 """Stage4D gate: validate original-stack data and topic ownership before a goal."""
 import json
 import time
@@ -11,6 +13,7 @@ from nav_msgs.msg import Odometry, Path
 from std_msgs.msg import Bool, Float32, String
 from geometry_msgs.msg import PointStamped, TwistStamped
 
+## @brief Gate Stage4D goals on observed source freshness, planner evidence and unique topic ownership.
 class Readiness(Node):
     TOPICS = {
         '/utlidar/cloud': PointCloud2, '/utlidar/transformed_cloud': PointCloud2,
@@ -23,6 +26,11 @@ class Readiness(Node):
         '/registered_scan': PointCloud2, '/terrain_map': PointCloud2, '/terrain_map_ext': PointCloud2,
         '/navigation_active': Bool, '/way_point': PointStamped, '/path': Path, '/cmd_vel': TwistStamped,
     }
+    ## @brief Subscribe to original-stack data and initialize independent topic/ownership readiness
+    #   evidence.
+    # @details Uses existing ROS endpoints `/stage4d/navigation_ready`, `/stage4d/post_goal_ready`,
+    #   `/stage4d/readiness_diagnostics`, `/clock`, `/mujoco/lidar_diagnostics`, `/runtime`,
+    #   `/pointlio_ready`, `/stage4d/rl_ready`, `/navigation_active`, `/way_point`, `/path`, `/cmd_vel`.
     def __init__(self):
         super().__init__('stage4d_readiness')
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -43,26 +51,55 @@ class Readiness(Node):
         self.create_subscription(Path, '/path', self.path_cb, 10)
         self.create_subscription(TwistStamped, '/cmd_vel', self.cmd_cb, 10)
         self.timer = self.create_timer(0.25, self.tick)
+    ## @brief Retain the actual simulation-clock receipt used by readiness checks.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `clock`.
     def clock(self, msg):
         value = msg.clock.sec + msg.clock.nanosec * 1e-9
         if self.clock_value is not None and value > self.clock_value: self.clock_advanced = True
         self.clock_value = value; self.seen['/clock'] = time.monotonic()
+    ## @brief Decode LiDAR diagnostics and retain the original published preflight facts.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `data`.
     def lidar_diag(self, msg):
         try:
             d = json.loads(msg.data); self.nonempty['/utlidar/cloud'] = d.get('valid_hits', 0) > 0
             self.seen['/utlidar/cloud'] = time.monotonic()
         except (TypeError, ValueError): self.nonempty['/utlidar/cloud'] = False
+    ## @brief Project the retained value object into its transport/diagnostic mapping.
+    # @param topic ROS topic whose source ownership or data is being inspected.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `width`, `height`.
     def data(self, topic, msg):
         self.seen[topic] = time.monotonic()
         if hasattr(msg, 'width'): self.nonempty[topic] = msg.width * msg.height > 0
+    ## @brief Retain the measured Point-LIO readiness observation.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `data`.
     def pointlio(self, msg): self.pointlio_ok = bool(msg.data)
+    ## @brief Retain the published navigation readiness observation.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `data`.
     def navigation(self, msg): self.nav_active = bool(msg.data)
+    ## @brief Remember that at least one planner waypoint has been observed.
+    # @param _ Callback/service argument supplied by the existing interface; ignored when the body does not
+    #   inspect it.
     def waypoint_cb(self, _): self.waypoint = True
+    ## @brief Retain the latest path pose count for the simulation readiness report.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `poses`.
     def path_cb(self, msg): self.path_len = len(msg.poses)
+    ## @brief Track whether a nonzero planar command has appeared and timestamp command-stream receipt.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `twist`.
     def cmd_cb(self, msg):
         self.nonzero_command = self.nonzero_command or any(abs(v) > 1e-4 for v in (msg.twist.linear.x, msg.twist.linear.y, msg.twist.angular.z))
         self.seen['/cmd_vel'] = time.monotonic()
+    ## @brief Check the retained source age against the caller freshness limit.
+    # @param topic ROS topic whose source ownership or data is being inspected.
+    # @return Boolean result of the stated validation predicate.
     def fresh(self, topic): return time.monotonic() - self.seen.get(topic, 0.0) < 1.5
+    ## @brief Combine fresh original-stack observations and topic ownership into a readiness diagnostic.
     def tick(self):
         data_topics = tuple(self.TOPICS)
         raw_imu = self.fresh('/utlidar/transformed_raw_imu')
@@ -90,6 +127,7 @@ class Readiness(Node):
             'clock_advancing': self.clock_advanced, 'owners': owner_count, 'path_poses': self.path_len,
             'navigation_active': self.nav_active, 'nonzero_cmd_seen': self.nonzero_command,
             'missing_or_stale': missing, 'owner_conflicts': owner_conflicts, 'blockers': blockers}, sort_keys=True)))
+## @brief Run the simulation data/ownership readiness gate and expose its current blockers.
 def main():
     rclpy.init(); n = Readiness()
     try: rclpy.spin(n)

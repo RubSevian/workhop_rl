@@ -1,9 +1,12 @@
+## @file policy_infrastructure_test.py
+# @brief Compile actual infrastructure polling body with deterministic ROS fakes.
 """Compile actual infrastructure polling body with deterministic ROS fakes."""
 from pathlib import Path
 import subprocess
 import tempfile
 
 
+## @brief Verify that discovery does not hold control lock or renew old graph.
 def test_discovery_does_not_hold_control_lock_or_renew_old_graph():
     source=(Path(__file__).parents[1]/'src/go2_r3_commissioning.cpp').read_text()
     poll=source.split(' void PollInfrastructure() {',1)[1].split('\n void PortTick()',1)[0]

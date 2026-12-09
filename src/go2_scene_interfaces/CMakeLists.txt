@@ -1,3 +1,5 @@
+## @file CMakeLists.txt
+# @brief Define build, install and optional regression targets for go2_scene_interfaces.
 cmake_minimum_required(VERSION 3.16)
 project(go2_scene_interfaces)
 find_package(ament_cmake REQUIRED)

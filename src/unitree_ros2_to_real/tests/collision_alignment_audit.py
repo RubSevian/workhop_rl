@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file collision_alignment_audit.py
+# @brief Reproduce diagnostic evidence Markdown only. Never loads SDK/ROS/camera.
 """Reproduce diagnostic evidence Markdown only. Never loads SDK/ROS/camera."""
 import hashlib
 import json
@@ -8,7 +10,11 @@ import time
 import numpy as np
 from collision_alignment_test import ROOT,CFG,GEOMETRY,LEGS,HOME,READY,Collision
 
+## @brief Compute the selected file SHA-256 for reproducible identity comparison.
+# @param path Input/output file or resource path explicitly selected by the caller.
+# @return Resolved filesystem path; this result alone performs no hardware action.
 def sha(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+## @brief Parse the command-line options and run the explicitly invoked component entry point.
 def main():
  c=Collision(CFG,GEOMETRY);world=np.eye(4);world[2,3]=.42
  output=['# Collision alignment evidence — offline synthetic geometry',

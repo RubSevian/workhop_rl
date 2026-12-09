@@ -1,3 +1,5 @@
+## @file CMakeLists.txt
+# @brief Define build, install and optional regression targets for unitree_rl_controller.
 cmake_minimum_required(VERSION 3.5)
 project(unitree_rl_controller)
 

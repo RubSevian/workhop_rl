@@ -1,3 +1,5 @@
+## @file go2_rars01_first_grasp.launch.py
+# @brief One launch; default is inspection only (no owners, sensors or motor commands).
 """One launch; default is inspection only (no owners, sensors or motor commands)."""
 import os
 from pathlib import Path
@@ -15,6 +17,17 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory, get_package_prefix
 
+## @brief Resolve deployment settings and release the selected physical/inspection launch only through
+#   verified preload completion.
+# @param context Measured planning context or launch context consumed by this adapter.
+# @return Ordered list of `*cpu_status`, `*monitors`, `*collectors`, `coordinator`, `perception`. Ordered
+#   list of `*cpu_status`, `*monitors`, `RegisterEventHandler(OnProcessIO(target_action=perception,
+#   on_stdout=on_preload_output))`, `perception`.
+# @throws ValueError when `explicit true/false required`.
+# @throws ValueError when `invalid test_mode`.
+# @throws ValueError when `operator_trial must be true/false`.
+# @throws RuntimeError when the explicit error branch is reached.
+# @throws ValueError when `architecture_monitor must be true/false`.
 def _launch(context):
     get=lambda key:LaunchConfiguration(key).perform(context)
     workspace = Path(get('workspace')).expanduser().resolve()
@@ -115,12 +128,19 @@ def _launch(context):
     startup_spec=importlib.util.spec_from_file_location('mission_startup',Path(get_package_prefix('unitree_legged_real'))/'lib/unitree_legged_real/mission/startup.py')
     startup=importlib.util.module_from_spec(startup_spec);startup_spec.loader.exec_module(startup)
     release=startup.StartupRelease()
+    ## @brief Consume preload stdout and release dependent launch actions only after the verified completion
+    #   marker.
+    # @param event Observed event or retained journal-event identifier.
+    # @return Ordered list of `LogInfo(msg='Preload checks passed; starting NAV and controllers. Camera
+    #   standby.')`, `*actions`. Ordered list of zero entries.
     def on_preload_output(event):
         if release.feed(event.text):
             return [LogInfo(msg='Preload checks passed; starting NAV and controllers. Camera standby.'),*actions]
         return []
     return [*cpu_status,*monitors,RegisterEventHandler(OnProcessIO(target_action=perception,on_stdout=on_preload_output)),perception]
 
+## @brief Build the configured ROS launch description without executing it in this function.
+# @return The result produced by `LaunchDescription` after the preceding validation/projection steps.
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('workspace',default_value=os.environ.get('SIM2REAL_WORKSPACE',str(Path.home()/'go2_diploma/sim2real'))),

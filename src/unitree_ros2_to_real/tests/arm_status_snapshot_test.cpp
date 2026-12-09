@@ -1,12 +1,26 @@
+/**
+ * @file arm_status_snapshot_test.cpp
+ * @brief Arm status snapshot test assertion fixtures and regression contracts.
+ */
 #include "arm_status_snapshot.hpp"
 #include <cassert>
 #include <iostream>
 using namespace sim2real;
+/**
+ * @brief Format explicitly synthetic replay arm evidence using the supplied original nanosecond
+ *   timestamp.
+ * @param[in] stamp Stamp value in the representation given by `int64_t stamp`.
+ * @return The formatted or selected text value defined by this operation.
+ */
 static std::string arm_json(int64_t stamp) {
  const auto s=std::to_string(stamp);
  return "{\"synthetic_replay\":true,\"observed_ns\":"+s+",\"frame_received_ns\":"+s+",\"accepted_ns\":"+s+
  ",\"common_feedback_age_s\":0,\"feedback_ready\":true,\"measured_q\":[0,0,0,0,0,0],\"measured_dq\":[0,0,0,0,0,0],\"motor_ids\":[1,2,3,4,5,6],\"valid\":[true,true,true,true,true,true],\"static_hold\":true,\"arm_emergency_validated\":false,\"arm_home_ready\":true,\"motor_id\":[1,2,3,4,5,6,7],\"motor_status\":[1,1,1,1,1,1,1],\"valid7\":[true,true,true,true,true,true,true],\"q\":[0,0,0,0,0,0,0],\"dq\":[0,0,0,0,0,0,0],\"home_target\":[0,0,0,0,0,0,0],\"connected\":true,\"enabled_local\":true,\"watchdog_tripped\":false,\"stm32_watchdog_tripped\":false,\"owner_state\":\"HOLD_HOME\",\"target_valid\":true,\"accepted_target\":[0,0,0,0,0,0]}";
 }
+/**
+ * @brief Run the assertions and fixtures for arm status snapshot contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){
  const auto now=SafetyTime(std::chrono::seconds(2));
  const auto valid=YAML::Load(arm_json(1000000000));

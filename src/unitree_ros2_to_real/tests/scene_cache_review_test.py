@@ -1,3 +1,5 @@
+## @file scene_cache_review_test.py
+# @brief Camera/live separation and bounded ownership recovery; no robot or ROS init.
 """Camera/live separation and bounded ownership recovery; no robot or ROS init."""
 import copy
 import math
@@ -22,10 +24,14 @@ ROOT,CFG=fixtures.ROOT,fixtures.CFG
 T=10_000_000_000
 
 
+## @brief Compute body using `BodyPose` and the supplied data.
+# @param stamp Original source timestamp retained by the surrounding adapter.
+# @return The result produced by `BodyPose` after the preceding validation/projection steps.
 def body(stamp):
     return BodyPose(stamp,stamp,'nav','tf',np.eye(4).tolist(),np.eye(4).tolist())
 
 
+## @brief Verify that camera 150ms does not widen live or motion admission.
 def test_camera_150ms_does_not_widen_live_or_motion_admission():
     cfg=copy.deepcopy(CFG)
     assert cfg['frames']['max_state_skew_s']==.05
@@ -46,6 +52,7 @@ def test_camera_150ms_does_not_widen_live_or_motion_admission():
     with pytest.raises(ValueError,match='SKEW'):live.snapshot(T)
 
 
+## @brief Verify that camera joint tolerance does not widen clock pair admission.
 def test_camera_joint_tolerance_does_not_widen_clock_pair_admission():
     import camera_timing_test as timing_fixture
     from unittest.mock import patch
@@ -55,6 +62,10 @@ def test_camera_joint_tolerance_does_not_widen_clock_pair_admission():
         with pytest.raises(ValueError,match='RGBD_CLOCK_SAMPLE_UNCERTAIN'):p._capture_frame()
 
 
+## @brief Verify that configuration rejects widened or invalid admission.
+# @param key Retained field or transform-sample identity selecting the requested evidence.
+# @param bad Synthetic bad used to exercise this fixture specified acceptance/rejection branch.
+# @param tmp_path Synthetic tmp path used to exercise this fixture specified acceptance/rejection branch.
 @pytest.mark.parametrize('key,bad',[
     ('max_state_skew_s',.050001),('camera_joint_skew_s',.150001),
     ('camera_body_window_s',.200001),('camera_body_translation_m',.015001),
@@ -68,6 +79,7 @@ def test_configuration_rejects_widened_or_invalid_admission(key,bad,tmp_path):
     with pytest.raises(ValueError,match=key):load(path,ROOT)
 
 
+## @brief Verify that known second publisher does not turn into retryable expiry.
 def test_known_second_publisher_does_not_turn_into_retryable_expiry():
     cache=EndpointCache(('odom',),.5)
     cache.refresh(lambda _:[NS(endpoint_gid=b'one'),NS(endpoint_gid=b'two')],lambda:T)
@@ -77,6 +89,7 @@ def test_known_second_publisher_does_not_turn_into_retryable_expiry():
     assert not cache.reason(T+600_000_000)
 
 
+## @brief Verify that perception detects odom gid change without new odometry.
 def test_perception_detects_odom_gid_change_without_new_odometry():
     from grasp_perception import Perception
     node=Perception.__new__(Perception)
@@ -88,7 +101,15 @@ def test_perception_detects_odom_gid_change_without_new_odometry():
     assert not node.body_source.provider.fault
     node.get_publishers_info_by_topic=lambda _:[NS(endpoint_gid=b'two')]
     refresh=node.publisher_cache.refresh
+    ## @brief Compute observe publication using `refresh` and the supplied data.
+    # @param query Existing endpoint-query callable; refresh timing is recorded after the actual query.
+    # @param before_publish Optional bounded supervision checkpoint before installing the refreshed graph
+    #   snapshot.
+    # @return The result produced by `refresh` after the preceding validation/projection steps.
     def observe_publication(query,*,before_publish):
+        ## @brief Check the supplied measured/configured evidence against the local predicate.
+        # @param started Original host-monotonic operation start time in seconds.
+        # @param values Observed numeric/status values used by this diagnostic or geometry calculation.
         def check(started,values):
             before_publish(started,values)
             assert node.publisher_cache.observation[1]['/state_estimation'][0].endpoint_gid==b'one'
@@ -99,6 +120,7 @@ def test_perception_detects_odom_gid_change_without_new_odometry():
     assert node.body_source.provider.fault=='BODY_TF_EPOCH_CHANGED'
 
 
+## @brief Verify that latched owner fault is not hidden by cache expiry.
 def test_latched_owner_fault_is_not_hidden_by_cache_expiry():
     from grasp_perception import Perception
     node=NS(backend=None,lock=threading.Lock(),
@@ -108,6 +130,7 @@ def test_latched_owner_fault_is_not_hidden_by_cache_expiry():
         Perception.sample_context(node,None,None)
 
 
+## @brief Verify that stale cache rejected request retries only at rest with new identity.
 def test_stale_cache_rejected_request_retries_only_at_rest_with_new_identity():
     f,request=fixtures.Integration().observation_fixture()
     request['observed_ns']=int(f.now*1e9);f.m.compute_dispatched(request,f.now)
@@ -125,6 +148,7 @@ def test_stale_cache_rejected_request_retries_only_at_rest_with_new_identity():
     assert all(kind!='trajectory' for kind,_ in effects) and f.commands==commands
 
 
+## @brief Verify that stale cache wait expires without renewing deadline.
 def test_stale_cache_wait_expires_without_renewing_deadline():
     f,_=fixtures.Integration().observation_fixture()
     f.perception.update(ready=False,reason='PUBLISHER_CHECK_STALE')
@@ -135,6 +159,9 @@ def test_stale_cache_wait_expires_without_renewing_deadline():
     assert f.m.reason=='OBSERVATION_RECOVERY_TIMEOUT:PUBLISHER_CHECK_STALE'
 
 
+## @brief Verify that cache wait never resumes motion or ignores known bad owner.
+# @param reason Retained diagnostic/rejection reason code.
+# @param moving Synthetic moving used to exercise this fixture specified acceptance/rejection branch.
 @pytest.mark.parametrize('reason,moving',[
     ('PUBLISHER_CHECK_STALE',True),('PUBLISHER_NOT_UNIQUE:odom:2',False),
     ('BODY_TF_EPOCH_CHANGED',False)])

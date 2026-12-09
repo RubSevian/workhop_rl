@@ -1,3 +1,5 @@
+## @file core.py
+# @brief Pure mission FSM. Effects are serviced outside R3 and outside inference.
 """Pure mission FSM. Effects are serviced outside R3 and outside inference.
 
 All times here are host MONOTONIC. ROS capture time stays in stamped TF data.
@@ -17,6 +19,9 @@ OBSERVATIONS = {'detect', 'observe_grasp', 'grasp_plan'}
 PRESET_COMPUTES = {'retry_home_open', 'scan_pose', 'scan_step', 'scan_return', 'refine', 'home'}
 OBSERVATION_WAIT_PHASES = {'BASE_SETTLE','ARM_SCAN_POSE','ARM_SEARCH','VIEW_REFINEMENT','PLAN_GRASP','RETURN_HOME'}
 
+## @brief Recognize observation failures that permit a bounded stationary retry.
+# @param reason Retained diagnostic/rejection reason code.
+# @return Boolean result of the stated validation predicate.
 def retryable_observation(reason):
     return transient_scene_error(reason) or reason in ('RGBD_STALE_OR_REPEATED', 'RGBD_SCENE_UNMATCHABLE', 'RGBD_TF_FEEDBACK_STALE')
 
@@ -25,7 +30,12 @@ TERMINAL = {'MISSION_COMPLETED_UNVERIFIED','GRASP_PRESUMED_SUCCESS','TARGET_NOT_
 ARM_PHASES = {'BASE_SETTLE','ARM_SCAN_POSE','ARM_SEARCH','VIEW_REFINEMENT','PLAN_GRASP',
               'PREGRASP','GRASP','WAIT_RETREAT_APPROVAL','RETREAT','RETURN_HOME','RETURN_SEARCH'}
 
+## @brief Advance a pure mission state machine whose effects are executed by external adapters.
 class Mission:
+    ## @brief Initialize request identities, source leases, scene anchors and the one-shot return tracker.
+    # @param cfg Validated mission configuration containing the limits and operation settings used here.
+    #   Reads `test_mode`.
+    # @param session Identity of this component execution session.
     def __init__(self, cfg, session):
         self.cfg, self.session = cfg, session
         self.ready_observe=cfg['test_mode']=='ready_observe'
@@ -73,6 +83,12 @@ class Mission:
         self.base_motion_window = dict(scan_started_ns=None, home_completed_ns=None)
         self.return_navigation = ReturnNavigation()
 
+    ## @brief Admit ordered producer samples while retaining their original measurement/receipt timestamps.
+    # @param name Source, topic, operation or field identifier selecting the retained state entry.
+    # @param data Status/measurement mapping accepted by the surrounding adapter. Reads `get`.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @return Boolean predicate result for the acceptance/matching conditions stated above.
     def observe(self, name, data, now):
         # Duplicate/out-of-order or future producer samples never refresh leases.
         stamp = data.get('observed_ns')
@@ -102,10 +118,21 @@ class Mission:
         self.received[name] = stamp/1e9
         return True
 
+    ## @brief Evaluate an accepted source sample against its configured host-monotonic TTL.
+    # @param name Source, topic, operation or field identifier selecting the retained state entry.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @return Boolean result of the stated validation predicate.
     def fresh(self, name, now):
         ttl=source_ttl(self.cfg,name)
         return name in self.received and 0 <= now-self.received[name] <= ttl
 
+    ## @brief Recover goal admission while requiring a new operator goal after localization loss.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @param ros_now_ns Current ROS clock time in nanoseconds.
+    # @param active Whether the calling adapter currently has compatible active controller authority.
+    # @return The result produced by `self.drain` after the preceding validation/projection steps.
     def wait_goal_step(self, now, ros_now_ns, active):
         """Recoverable task admission; this never grants leg or arm authority."""
         for name in ('r3','owner'):
@@ -162,11 +189,21 @@ class Mission:
             self.transition('NAVIGATING',now)
         return self.drain()
 
+    ## @brief Validate the current measured scene against session, clock and source-age contracts.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @return The result produced by `str` after the preceding validation/projection steps. The
+    #   terminal/diagnostic value `''` for the reached branch.
     def scene_error(self,now):
         try:validate_scene_data(self.inputs['scene'],self.cfg,int(now*1e9),self.nav_session,self.owner_session)
         except (ValueError,KeyError,TypeError) as error:return str(error)
         return ''
 
+    ## @brief Record a mission-state transition and its original host-monotonic entry time.
+    # @param state Measured or synthetic component state supplied to the stated validation/projection path.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @param reason Retained diagnostic/rejection reason code.
     def transition(self, state, now, reason=''):
         if state == 'ARM_SCAN_POSE' and self.attempt_scan_started_ns is None:
             self.attempt_scan_started_ns=int(now*1e9)
@@ -175,12 +212,22 @@ class Mission:
         self.state, self.entered, self.reason = state, now, reason
         self.events.append(dict(state=state, time=now, reason=reason, revision=self.revision))
 
+    ## @brief Revoke pending work and queue cancellation without allowing late results to advance the
+    #   mission.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @param reason Retained diagnostic/rejection reason code.
+    # @param blocked Whether cancellation records a blocked result rather than an operator cancellation.
     def cancel(self, now, reason, blocked=False):
         self.pending = None  # late CUDA/trajectory results cannot advance this FSM
         self.grasp_plan=None
         self.effects.append(('cancel', {'reason': reason}))
         self.transition('BLOCKED' if blocked else 'CANCELLED', now, reason)
 
+    ## @brief Check that a queued compute or trajectory effect still belongs to the pending operation.
+    # @param kind Trajectory/effect category selecting the existing validation or rendering path.
+    # @param data Status/measurement mapping accepted by the surrounding adapter. Reads `get`.
+    # @return Boolean result of the stated validation predicate.
     def effect_current(self, kind, data):
         """Only the still-pending computation/motion may leave the coordinator."""
         p=self.pending
@@ -189,6 +236,11 @@ class Mission:
                 and data.get('id')==p.get('id')
                 and data.get('operation')==p.get('operation'))
 
+    ## @brief Construct the next identified compute request from the current admitted owner and scene.
+    # @param operation Named compute or motion operation within the current mission phase.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @throws ValueError when `READY_OBSERVE_MOTION_FORBIDDEN`.
     def request(self, operation, now):
         if self.ready_observe and operation not in ('scan_pose','observe_grasp','home'):
             raise ValueError('READY_OBSERVE_MOTION_FORBIDDEN')
@@ -202,12 +254,21 @@ class Mission:
             full_attempt=self.full_attempt,grasp_attempt=self.grasp_attempt,reverse_segment=copy_trajectory(self.attempt_segments[-1]) if operation in ('reverse_search','retry_open') and self.attempt_segments else None,
             scan_index=self.scan_index,view_retreat=self.view_retreat_attempted if operation=='refine' else False)))
 
+    ## @brief Record dispatch only for the matching current compute request.
+    # @param request Identified compute/service request for the current operation.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
     def compute_dispatched(self, request, now):
         from .compute_admission import acceptance_timeout
         if self.pending and self.pending['kind']=='compute' and self.pending['id']==request['id']:
             self.pending.update(sent_ns=request['observed_ns'],
                 acceptance_deadline=now+acceptance_timeout(self.cfg),accepted=False)
 
+    ## @brief Apply a matched planning acceptance or rejection to the pending request.
+    # @param ack Compute acceptance/rejection receipt matched against the pending request identity.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @return Boolean predicate result for the acceptance/matching conditions stated above.
     def compute_receipt(self, ack, now):
         from .compute_admission import matches
         if not matches(ack,self.pending,self.session,self.nav_session,self.owner_session,self.revision):return False
@@ -232,6 +293,10 @@ class Mission:
             self.cancel(now,'COMPUTE_REJECTED:'+str(ack.get('reason','UNKNOWN')),True)
         return True
 
+    ## @brief Route a failed grasp attempt toward checked recovery or a terminal blocked state.
+    # @param reason Retained diagnostic/rejection reason code.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
     def failed_grasp_attempt(self, reason, now):
         self.last_grasp_error=reason
         if self.inputs['owner'].get('gripper_command_active') and not empty_at_closed_stop(self.inputs['owner']):
@@ -246,6 +311,11 @@ class Mission:
             self.transition('PLAN_GRASP',now,reason);self.request('grasp_plan',now)
         else:self.cancel(now,'Q_SEARCH_RETURN_PATH_MISSING',True)
 
+    ## @brief Begin or retain one bounded observation-recovery episode.
+    # @param reason Retained diagnostic/rejection reason code.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @param operation Named compute or motion operation within the current mission phase.
     def defer_observation(self, reason, now, operation=None):
         if self.recovery_since is None:self.recovery_since=now
         self.recovery_reason=reason
@@ -255,9 +325,16 @@ class Mission:
             self.retry_at=now+self.cfg['execution']['observation_retry_delay_s']
             self.observation_retries+=1
 
+    ## @brief Clear observation-recovery bookkeeping after verified recovery or cancellation.
     def clear_recovery(self):
         self.recovery_since=None;self.recovery_reason='';self.retry_operation=None;self.recovery_retry_active=False
 
+    ## @brief Check a retry observation milestone against the exact pending request and original deadline.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @return The terminal/diagnostic value `False` for the reached branch. The computed or retained
+    #   `isinstance(stamp, int) and (not isinstance(stamp, bool)) and (int(max(p['at'], self.recovery_since)
+    #   * 1000000000.0) <= stamp <= int(now * 1000000000.0)) and (now < deadline)` value.
     def verified_retry_observation(self, now):
         """Accept only the current retry's milestone before its recovery deadline.
 
@@ -282,6 +359,10 @@ class Mission:
                 and int(max(p['at'],self.recovery_since)*1e9)<=stamp<=int(now*1e9)
                 and now<deadline)
 
+    ## @brief Wait for admissible measured observations only at a stopped mission phase.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @return Boolean predicate result for the acceptance/matching conditions stated above.
     def wait_for_observation(self, now):
         """Wait only at rest, never renew a scene lease or resume a trajectory."""
         if self.state in ('WAIT_GOAL','NAVIGATING'):return False
@@ -329,6 +410,11 @@ class Mission:
             self.clear_recovery()
         return False
 
+    ## @brief Evaluate planning-service readiness without renewing sensor geometry or source leases.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @return The terminal/diagnostic value `False` for the reached branch. Boolean predicate result for
+    #   the supplied evidence.
     def perception_service_ready(self, now):
         # Coordinator health means it can supervise a bounded stationary retry;
         # perception's own ready flag and all measurement stamps stay unchanged.
@@ -339,6 +425,9 @@ class Mission:
             and now-self.recovery_since<self.cfg['execution']['observation_recovery_timeout_s']
             and transient_scene_error(data.get('reason',''))))
 
+    ## @brief Require a measured completed scan pose before using the preset HOME return policy.
+    # @return Mapping with the confirmed scan_q joint vector, or None if scan geometry is missing, invalid
+    #   or outside the measured start tolerance.
     def scan_home_plan(self):
         """Only a measured, completed scan pose permits the preset HOME policy."""
         q=self.inputs.get('owner',{}).get('q',[])
@@ -349,6 +438,10 @@ class Mission:
             return None
         return dict(scan_q=list(scan))
 
+    ## @brief Advance only after the current motion operation reports completion.
+    # @param operation Named compute or motion operation within the current mission phase.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
     def done_motion(self, operation, now):
         if operation in ('scan_pose','scan_step','scan_return','refine'):
             self.confirmed_scan_q=list(self.inputs['owner']['q'][:6])
@@ -442,6 +535,10 @@ class Mission:
                 self.transition('ARM_SCAN_POSE',now,'SECOND_ATTEMPT_AFTER_CONFIRMED_HOME')
             else:self.transition(self.result_after_home, now)
 
+    ## @brief Finish HOME recovery and decide whether a further complete grasp attempt is allowed.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @param reason Retained diagnostic/rejection reason code.
     def finish_retry_at_home(self, now, reason):
         self.pending = None
         self.retry_scan_pending = False
@@ -450,12 +547,21 @@ class Mission:
         # A terminal HOME hold stays under the owner's existing live authority.
         self.transition('HOME_RETRY_BLOCKED', now, reason)
 
+    ## @brief Queue HOME recovery while retaining the terminal result that must follow it.
+    # @param result Completed planning or diagnostic result to validate, project or record.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @param from_scan Whether measured completion of the saved scan pose authorizes the preset HOME
+    #   policy.
     def go_home(self, result, now,from_scan=False):
         self.home_from_scan=from_scan
         self.result_after_home = result
         self.transition('RETURN_HOME', now, result)
         self.request('home', now)
 
+    ## @brief Advance the bounded scan sequence or start its checked return path.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
     def next_search(self, now):
         self.scan_index += 1
         if self.scan_index >= self.cfg['search']['max_attempts']:
@@ -466,6 +572,10 @@ class Mission:
             if self.state!='ARM_SEARCH':self.transition('ARM_SEARCH', now, 'NEXT_OBSERVATION')
             self.request('scan_step', now)
 
+    ## @brief Perform bounded re-observation of a measured stationary search pose.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @return Boolean predicate result for the acceptance/matching conditions stated above.
     def recover_search_anchor(self, now):
         """One bounded re-observation at a measured stationary search pose.
 
@@ -553,6 +663,11 @@ class Mission:
         # Dispatch on the next step, after the usual authority/health checks.
         return True
 
+    ## @brief Match planning-result identity and admit its trajectory or observation for the current phase.
+    # @param result Completed planning or diagnostic result to validate, project or record.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @return Boolean predicate result for the acceptance/matching conditions stated above.
     def result(self, result, now):
         p = self.pending
         result_ttl=(self.cfg['execution']['detection_result_ttl_s']
@@ -737,6 +852,14 @@ class Mission:
                 goal_revision=self.revision, owner_session_id=self.owner_session)))
         return True
 
+    ## @brief Check current authority and measured inputs before advancing one mission-state step.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @param ros_now_ns Current ROS clock time in nanoseconds.
+    # @return The result produced by `self.return_navigation.step` after the preceding
+    #   validation/projection steps. The result produced by `self.drain` after the preceding
+    #   validation/projection steps. The result produced by `self.wait_goal_step` after the preceding
+    #   validation/projection steps.
     def step(self, now, ros_now_ns):
         self.last_now = now
         if self.entered==0:self.entered=now
@@ -934,10 +1057,14 @@ class Mission:
                         self.request('grasp_plan', now)
         return self.drain()
 
+    ## @brief Remove and return queued effects so the adapter executes each effect once.
+    # @return Ordered values selected from the supplied samples by the documented comprehension/filter.
     def drain(self):
         effects, self.effects = self.effects, []
         return [(kind,data) for kind,data in effects if self.state not in TERMINAL or kind=='cancel']
 
+    ## @brief Describe measured anchor/recovery state without granting motion authority.
+    # @return The computed or retained `diagnostic` value.
     def anchor_diagnostic(self):
         diagnostic=dict(self.anchor_recovery)
         try:
@@ -951,6 +1078,20 @@ class Mission:
         except (KeyError,TypeError,ValueError):pass
         return diagnostic
 
+    ## @brief Project current mission state, source rejections, operation identity and return outcome.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @return New dictionary with `automatic_retreat`, `operator_trial`,
+    #   `retreat_operator_approval_required`, `availability`, `input_rejections`, `wait_goal_stale_since`,
+    #   `stale_input_diagnostic`, `observation_recovery`, `test_mode`, `last_observation`,
+    #   `last_compute_metrics`, `grasp_verification`, `grasp_assessment`, `object_grasped`, `observed_ns`,
+    #   `session_id`, `state`, `reason`, `navigation_session_id`, `invalid_input_diagnostic`,
+    #   `state_entered_ns`, `base_motion_window`, `return_to_start`, `full_attempt`, `max_full_attempts`,
+    #   `attempt_history`, `attempt_scan_started_ns`, `goal_revision`, `goal_stamp_ns`, `elapsed_s`,
+    #   `phase_elapsed_s`, `pending`, `scan_index`, `goal_reached_monotonic`, `stable_since`,
+    #   `stable_duration_s`, `goal_reached_duration_s`, `stability_reason`, `stability_restarts`,
+    #   `anchor_recovery`, `original_scene_anchor`, `scene_anchor`, `object_anchor`, `q_search`,
+    #   `grasp_attempt`, `last_grasp_error` fields.
     def status(self, now):
         # Periodic health/status is consumed on sensor callback executors.
         # Keep the full approved trajectory in self.pending and its command;

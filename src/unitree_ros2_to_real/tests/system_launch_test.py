@@ -1,3 +1,5 @@
+## @file system_launch_test.py
+# @brief Resolve launch parameters only; never launches nodes, ROS graph or SDK.
 """Resolve launch parameters only; never launches nodes, ROS graph or SDK."""
 import importlib.util
 import os
@@ -10,6 +12,10 @@ p = Path(__file__).resolve().parents[1] / 'launch/go2_rars01_r3_commissioning.la
 spec = importlib.util.spec_from_file_location('system_launch', p)
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
+## @brief Supply the synthetic context behavior used by this regression fixture; delegates to
+#   `LaunchContext`.
+# @param profile Synthetic profile used to exercise this fixture specified acceptance/rejection branch.
+# @return The computed or retained `c` value.
 def context(profile=''):
     c = LaunchContext()
     c.launch_configurations.update(config_path=str(p.parents[1]/'config/profiles/go2_rars01_commissioning.yaml'), model_path='/offline/policy',

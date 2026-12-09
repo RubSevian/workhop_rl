@@ -1,7 +1,12 @@
+## @file camera_intent.py
+# @brief Camera lifetime follows mission phase; this grants no motion authority.
 """Camera lifetime follows mission phase; this grants no motion authority."""
 from .core import ARM_PHASES
 
 
+## @brief Derive camera-lifecycle intent from the published mission phase.
+# @param status Published native/owner status whose source age remains independently checked. Reads `get`.
+# @return Boolean result of the stated validation predicate.
 def camera_requested(status):
     state = status.get('state')
     if state == 'ARM_SCAN_POSE':

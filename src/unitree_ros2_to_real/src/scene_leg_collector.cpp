@@ -1,3 +1,7 @@
+/**
+ * @file scene_leg_collector.cpp
+ * @brief Scene leg collector component implementation and executable support.
+ */
 // Dedicated read-only observer: no actuator types, clients, SDK or motor output.
 #include <rclcpp/rclcpp.hpp>
 #include <unitree_go/msg/low_state.hpp>
@@ -12,12 +16,23 @@
 
 using Batch = go2_scene_interfaces::msg::SceneLegBatch;
 using Sample = go2_scene_interfaces::msg::SceneLegSample;
+/**
+ * @brief Read mono ns from the current stored state.
+ * @return The `uint64_t` result computed from the accepted input values.
+ */
 static uint64_t MonoNs() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+/**
+ * @brief ROS adapter retaining leg-state measurements for coherent scene construction.
+ */
 class SceneLegCollector : public rclcpp::Node {
  public:
+  /**
+   * @brief Construct SceneLegCollector from the supplied dependencies and initial configuration.
+   * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+   */
   SceneLegCollector() : Node("scene_leg_collector"), session_(std::to_string(MonoNs())) {
     const auto period = declare_parameter<int>("publish_period_ms",20);
     const auto capacity = declare_parameter<int>("pending_capacity",512);
@@ -74,6 +89,14 @@ class SceneLegCollector : public rclcpp::Node {
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr temperatures_;
   rclcpp::TimerBase::SharedPtr temperature_timer_;
 };
+/**
+ * @brief Initialize this executable and run the SceneLegCollector component with its configured
+ *   interfaces.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc,char** argv) {
   rclcpp::init(argc,argv);
   try { rclcpp::spin(std::make_shared<SceneLegCollector>()); }

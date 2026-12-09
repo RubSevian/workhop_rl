@@ -1,3 +1,5 @@
+## @file ros_scene.py
+# @brief Single ROS adapter for the common mechanical-base provider; publishes no TF.
 """Single ROS adapter for the common mechanical-base provider; publishes no TF."""
 import hashlib
 import json
@@ -15,39 +17,62 @@ from .transforms import pose_matrix, rigid
 from .subscription_batch import take_batch
 
 
+## @brief Drain dynamic TF in bounded batches on the node's single-thread executor.
 class TransformListener(BaseTransformListener):
     """Drain dynamic TF in bounded batches on the node's single-thread executor.
 
     Static TF retains the stock transient-local subscription. Every dynamic
     transform actually received is inserted in order, with its original stamp.
     """
+    ## @brief Subscribe to bounded TF batches through the existing node and transform buffer.
+    # @param buffer Existing transform buffer receiving measured TF messages.
+    # @param node ROS node or compatible offline fixture providing the interfaces used by this helper.
+    # @param depth Measured depth image retained with its capture timing.
     def __init__(self,buffer,node,depth=32):
         self.batch_limit=depth
         self.messages=0;self.callbacks=0;self.max_batch=0
         super().__init__(buffer,node,qos=QoSProfile(depth=depth))
 
+    ## @brief Drain currently queued TF messages up to the configured per-callback bound.
+    # @param data Status/measurement mapping accepted by the surrounding adapter.
     def callback(self,data):
         batch=take_batch(self.tf_sub,data,self.batch_limit)
         self.callbacks+=1;self.messages+=len(batch);self.max_batch=max(self.max_batch,len(batch))
         for message in batch:super().callback(message)
 
 
+## @brief Convert a stamped ROS transform to the validated homogeneous-matrix representation.
+# @param message Received message or diagnostic text consumed by this adapter. Reads `translation`,
+#   `rotation`.
+# @return The result produced by `pose_matrix` after the preceding validation/projection steps.
 def transform_matrix(message):
     p,q=message.translation,message.rotation
     return pose_matrix([p.x,p.y,p.z,q.x,q.y,q.z,q.w])
 
 
+## @brief Reject this revision, without invalidating another verified fresh pair.
 class PairCandidateMismatch(ValueError):
     """Reject this revision, without invalidating another verified fresh pair."""
 
 
+## @brief Retain measured body TF revisions and separate host receipt timestamps for exact pairing.
 class BodyTransformBuffer(Buffer):
+    ## @brief Create bounded transform storage and its receipt-time metadata lock.
+    # @param capacity Maximum retained number of samples or entries.
     def __init__(self,capacity):
         super().__init__()
         self.samples=deque(maxlen=capacity)
         self._received={}
         self._received_lock=threading.RLock()
 
+    ## @brief Resolve the requested body transform using the existing TF-core lookup path.
+    # @param target_frame Requested destination coordinate frame.
+    # @param source_frame Original coordinate frame of the requested transform.
+    # @param time Requested original transform measurement time.
+    # @param timeout Optional bounded lookup timeout; no source timestamps are renewed.
+    # @return The result produced by `super().lookup_transform` after the preceding validation/projection
+    #   steps. The result produced by `self.lookup_transform_core` after the preceding validation/projection
+    #   steps.
     def lookup_transform(self,target_frame,source_frame,time,timeout=None):
         # Jazzy's zero-timeout wrapper runs can_transform and then performs
         # the same lookup again regardless of that result. The native lookup
@@ -58,17 +83,29 @@ class BodyTransformBuffer(Buffer):
             return super().lookup_transform(target_frame,source_frame,time,timeout)
         return self.lookup_transform_core(target_frame,source_frame,time)
 
+    ## @brief Build the identity key from one transform measurement stamp and frame pair.
+    # @param transform Stamped rigid transform whose original measurement identity is retained.
+    # @return Tuple of `transform.header.stamp.sec * 10 ** 9 + transform.header.stamp.nanosec`,
+    #   `transform.header.frame_id`, `transform.child_frame_id`.
     @staticmethod
     def sample_key(transform):
         return (transform.header.stamp.sec*10**9+transform.header.stamp.nanosec,
                 transform.header.frame_id,transform.child_frame_id)
 
+    ## @brief Read the original host receipt time retained for the selected transform key.
+    # @param key Retained field or transform-sample identity selecting the requested evidence.
+    # @return The result produced by `self._received.get` after the preceding validation/projection steps.
     def received_at(self,key):
         with self._received_lock:return self._received.get(key)
 
+    ## @brief Count retained transform receipt records without manufacturing new measurements.
+    # @return Computed numeric value in the units of the corresponding input fields.
     def received_count(self):
         with self._received_lock:return len(self._received)
 
+    ## @brief Store one measured TF revision and its actual host receipt metadata.
+    # @param transform Stamped rigid transform whose original measurement identity is retained.
+    # @param authority Producer identifier retained for transform bookkeeping.
     def set_transform(self,transform,authority):
         super().set_transform(transform,authority)
         if transform.child_frame_id=='aft_mapped' and transform.header.frame_id in ('map','camera_init'):
@@ -81,6 +118,9 @@ class BodyTransformBuffer(Buffer):
                 self._received[self.sample_key(transform)]=transform
 
 
+## @brief Persist useful changes, with bounded logging during flapping inputs.
+# @param node ROS node or compatible offline fixture providing the interfaces used by this helper.
+# @param reason Retained diagnostic/rejection reason code.
 def report_scene(node,reason):
     """Persist useful changes, with bounded logging during flapping inputs."""
     now=time.monotonic()
@@ -103,7 +143,12 @@ def report_scene(node,reason):
             tf_pair=node.body_source.diagnostics,streams=node.scene_buffer.diagnostics(time.monotonic_ns()))))
 
 
+## @brief Pair measured odometry and TF within one authoritative navigation/localization epoch.
 class ROSBodySource:
+    ## @brief Create the bounded odometry/TF histories and configured measured-pose provider.
+    # @param node ROS node or compatible offline fixture providing the interfaces used by this helper.
+    # @param cfg Validated mission configuration containing the limits and operation settings used here.
+    #   Reads `frames`.
     def __init__(self,node,cfg):
         self.node,self.cfg=node,cfg
         self.buffer=BodyTransformBuffer(cfg['frames']['odometry_buffer_size'])
@@ -117,6 +162,9 @@ class ROSBodySource:
                               selected_stamp_ns=None,selected_age_s=None)
         self.receive_stats=dict(callbacks=0,messages=0,max_batch=0)
 
+    ## @brief Retain a bounded causal odometry batch before choosing a measured TF pair.
+    # @param subscription Existing ROS subscription handle; no new graph owner is created.
+    # @param first Already-received first sample retained at the start of this bounded batch.
     def push_batch(self,subscription,first):
         batch=take_batch(subscription,first,self.cfg['frames']['scene_receive_depth'])
         self.receive_stats['callbacks']+=1
@@ -124,6 +172,9 @@ class ROSBodySource:
         self.receive_stats['max_batch']=max(self.receive_stats['max_batch'],len(batch))
         for message in batch:self.push(message)
 
+    ## @brief Queue one original odometry message without renewing its header timestamp.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `header`.
     def push(self,msg):
         stamp=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
         if stamp<=0:self.input_fault='ODOMETRY_STAMP_INVALID';return
@@ -132,6 +183,10 @@ class ROSBodySource:
         # those revisions; arrival does not change measurement freshness.
         self.last_input_stamp=stamp;self.pending.append(msg)
 
+    ## @brief Retain intermediate verified poses, in measurement order.
+    # @param navigation_session_id Navigation/localization session owning the measured pose.
+    # @return Ordered list of zero entries. The computed or retained `result` value.
+    # @throws ValueError when the explicit error branch is reached.
     def select_many(self,navigation_session_id):
         """Retain intermediate verified poses, in measurement order.
 
@@ -179,6 +234,13 @@ class ROSBodySource:
             selected_to_latest_odom_s=None if last is None else (self.last_input_stamp-last.ros_ns)/1e9)
         return result
 
+    ## @brief Choose the newest available same-time pair, never renew its stamp.
+    # @param navigation_session_id Navigation/localization session owning the measured pose.
+    # @param oldest_first Whether to select verified pose pairs in causal oldest-first order instead of
+    #   newest-first.
+    # @return One newly admitted measured BodyPose with matching original odometry/TF identity, or None
+    #   while no eligible coherent pair is available.
+    # @throws ValueError when the explicit error branch is reached.
     def select(self,navigation_session_id,*,oldest_first=False):
         """Choose the newest available same-time pair, never renew its stamp."""
         if self.input_fault:
@@ -267,6 +329,11 @@ class ROSBodySource:
                 return body
         return None
 
+    ## @brief Read the current authoritative odometry publisher identities from the existing endpoint cache.
+    # @return The result produced by `self.node.get_publishers_info_by_topic` after the preceding
+    #   validation/projection steps. The result produced by `cache.endpoints` after the preceding
+    #   validation/projection steps.
+    # @throws ValueError when the explicit error branch is reached.
     def owner_endpoints(self):
         cache=getattr(self,'owner_cache',None)
         if cache is None:return self.node.get_publishers_info_by_topic('/state_estimation')
@@ -274,6 +341,17 @@ class ROSBodySource:
         if reason:raise ValueError(reason)
         return cache.endpoints('/state_estimation',now)
 
+    ## @brief Read the requested source through the configured adapter without inventing a new measurement
+    #   timestamp.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `header`, `child_frame_id`, `pose`.
+    # @param navigation_session_id Navigation/localization session owning the measured pose.
+    # @return The computed or retained `body` value.
+    # @throws ValueError when `ODOMETRY_STAMP_INVALID`.
+    # @throws ValueError when `ODOMETRY_FRAME_MISMATCH`.
+    # @throws ValueError when `ODOMETRY_OWNER_NOT_UNIQUE`.
+    # @throws PairCandidateMismatch when `TF_STAMP_OR_FRAME_MISMATCH`.
+    # @throws PairCandidateMismatch when `TF_ODOMETRY_REVISION_MISMATCH`.
     def read(self,msg,navigation_session_id):
         stamp=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
         if stamp<=0:raise ValueError('ODOMETRY_STAMP_INVALID')

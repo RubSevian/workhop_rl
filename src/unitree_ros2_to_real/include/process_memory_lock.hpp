@@ -1,3 +1,7 @@
+/**
+ * @file process_memory_lock.hpp
+ * @brief Process memory lock interfaces, state and value helpers.
+ */
 #pragma once
 
 #include <atomic>
@@ -12,11 +16,19 @@
 #include <sys/resource.h>
 
 namespace sim2real {
+/**
+ * @brief Memory lock evidence state and value representation used by this component.
+ */
 struct MemoryLockEvidence {
   uint64_t virtual_kib=0, resident_kib=0, locked_kib=0, swap_kib=0;
   uint64_t limit_bytes=0;
 };
 
+/**
+ * @brief Read process memory-lock evidence without treating an attempted lock as confirmation.
+ * @return Current `result` value.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 inline MemoryLockEvidence ReadMemoryLockEvidence() {
   MemoryLockEvidence result;
   std::ifstream input("/proc/self/status");
@@ -40,20 +52,54 @@ inline MemoryLockEvidence ReadMemoryLockEvidence() {
 
 // Touch the worker's own stack before entering the timed loop. The pages
 // remain mapped after return; MCL_ONFAULT alone does not populate them.
+/**
+ * @brief Touch the worker's own stack before entering the timed loop.
+ *
+ * @details Touch the worker's own stack before entering the timed loop. The pages remain mapped
+ *   after return; MCL_ONFAULT alone does not populate them.
+ */
 [[gnu::noinline]] inline void PrefaultControlStack() {
   volatile unsigned char stack[256*1024];
   for(size_t i=0;i<sizeof(stack);i+=4096)stack[i]=0;
   stack[sizeof(stack)-1]=0;
 }
 
+/**
+ * @brief Memory-lock admission evidence required before active control is permitted.
+ */
 class ProcessMemoryLock {
  public:
+  /**
+   * @brief Set whether memory-lock activation is required before control admission.
+   * @param[in] required Whether required is selected for this operation.
+   */
   void Require(bool required){required_=required;}
+  /**
+   * @brief Read required from the current stored state.
+   * @return Current `required_` value.
+   */
   bool required()const{return required_;}
+  /**
+   * @brief Read ready from the current stored state.
+   * @return The result of `ready_.load(std::memory_order_acquire)`.
+   */
   bool ready()const{return ready_.load(std::memory_order_acquire);}
+  /**
+   * @brief Read allows control from the current stored state.
+   * @return The result of `!required_||ready()`.
+   */
   bool allows_control()const{return !required_||ready();}
+  /**
+   * @brief Return verified memory-lock evidence only while its admission checks remain ready.
+   * @return The `MemoryLockEvidence` result computed from the accepted input values.
+   */
   MemoryLockEvidence evidence()const{return ready()?evidence_:MemoryLockEvidence{};}
 
+  /**
+   * @brief Lock current/future process mappings once, rejecting admission with resource-limit
+   *   diagnostics on failure.
+   * @throws std::runtime_error when its explicit validation or runtime guard fails.
+   */
   void Activate() {
     if(!required_||activated_)return;
     const auto before=ReadMemoryLockEvidence();
@@ -70,6 +116,14 @@ class ProcessMemoryLock {
 
   // Repeat after warm-up on the real worker, before its guardian registration.
   // Only startup code calls this, before ready is visible to other threads.
+  /**
+   * @brief Repeat after warm-up on the real worker, before its guardian registration.
+   *
+   * @details Repeat after warm-up on the real worker, before its guardian registration. Only
+   *   startup code calls this, before ready is visible to other threads.
+   * @throws std::runtime_error when its explicit validation or runtime guard fails.
+   * @throws std::runtime_error when its explicit validation or runtime guard fails.
+   */
   void VerifyAndPublish() {
     if(!required_)return;
     if(!activated_||ready())throw std::runtime_error("MEMORY_LOCK_STARTUP_PROTOCOL_INVALID");

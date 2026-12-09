@@ -1,3 +1,7 @@
+/**
+ * @file system_output_off_test.cpp
+ * @brief System output off test assertion fixtures and regression contracts.
+ */
 #include "system_fsm_fixture.hpp"
 #include "output_lease.hpp"
 #include <filesystem>
@@ -5,6 +9,10 @@
 #include <memory>
 #include <unistd.h>
 
+/**
+ * @brief Run the assertions and fixtures for system output off contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){auto p=system_fixture();p.lie_down_validated=false;p.controlled_stop_lie_down_trial=true;
  // Trial grants only controlled X, never claims physical validation.
  R3Supervisor f(p);assert(!f.profile().lie_down_validated&&f.profile().controlled_stop_lie_down_trial);

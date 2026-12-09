@@ -1,27 +1,70 @@
+/**
+ * @file latest_lowstate_control_test.cpp
+ * @brief Latest lowstate control test assertion fixtures and regression contracts.
+ */
 #include "latest_lowstate_control.hpp"
 #include <cassert>
 #include <limits>
 #include <cstring>
 using namespace sim2real;
+/**
+ * @brief Construct a synthetic steady-clock instant at the supplied elapsed seconds for offline
+ *   evidence checks.
+ * @param[in] s S value in the representation given by `double s`.
+ * @return The result of
+ *   `SafetyTime(std::chrono::duration_cast<SafetyClock::duration>(std::chrono::duration<double>(s)))`.
+ */
 SafetyTime at(double s){return SafetyTime(std::chrono::duration_cast<SafetyClock::duration>(std::chrono::duration<double>(s)));}
+/**
+ * @brief Build a known LowState fixture with motor values, remote buttons and one nonzero stick.
+ * @param[in] q Joint or motor position values in radians, in the order and coordinates declared by
+ *   the interface.
+ * @param[in] mask Mask value in the representation given by `uint16_t mask`.
+ * @return Current `msg` value.
+ */
 unitree_go::msg::LowState frame(float q=1,uint16_t mask=0) {
  unitree_go::msg::LowState msg;msg.imu_state.quaternion[0]=1;
  for(auto& motor:msg.motor_state){motor.q=q;motor.dq=q*2;}
  msg.wireless_remote[2]=mask&255;msg.wireless_remote[3]=mask>>8;
  float stick=.3F;std::memcpy(msg.wireless_remote.data()+4,&stick,4);return msg;
 }
+/**
+ * @brief Construct an offline output profile with bounded motion and explicitly marked mock
+ *   emergency evidence.
+ * @return Current `p` value.
+ */
 R3Profile profile(){R3Profile p;p.remote_deadband=.01;p.remote_stick_bounds=std::array<double,3>{.2,.1,.1};p.navigation_bounds=std::array<double,3>{.2,.1,.1};p.kp.fill(40);p.kd.fill(1);p.rl_kp.fill(25);p.rl_kd.fill(1);
  p.stand.fill(.2F);p.gate0_verified=p.mapping_verified=p.emergency_validated=p.remote_chords_verified=p.robot_supported=p.policy_timing_reviewed=true;
  std::array<float,12> damping;damping.fill(1.5F);p.emergency_kd=damping;p.emergency_evidence="OFFLINE_MOCK_ONLY";return p;}
+/**
+ * @brief Construct coherent fresh synthetic control evidence at the fixture initial time.
+ * @return Current `in` value.
+ */
 R3Inputs ready(){R3Inputs in;in.ready={true,true,true,true,true,true,true,true,false,true};
  in.measured_q.fill(.4F);in.arm_static_hold=in.arm_home_ready=in.arm_control_ready=in.own_output_healthy=true;
  in.sport=SportMode::RELEASED;in.sport_stamp=in.lowstate_stamp=in.remote_stamp=in.arm_stamp=in.target_stamp=at(1);return in;}
+/**
+ * @brief Fixture state and value representation used by this component.
+ */
 struct Fixture {
  LatestLowStateChannel channel{.5,{"L1","L2","X"},{"L1","L2","B"}};
  LatestLowStateControl control{.25};LowStateReader reader{.5};R3Supervisor supervisor{profile()};R3Inputs inputs{ready()};
+ /**
+  * @brief Consume the latest channel evidence into the reader and supervisor at the chosen test
+  *   time.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  */
  void apply(double now){control.Apply(channel,reader,inputs,supervisor,at(now));supervisor.Observe(inputs,at(now));}
+ /**
+  * @brief Verify arm with the assertions in this regression fixture.
+  */
  void arm(){channel.Receive(frame(),at(1));apply(1);assert(supervisor.Takeover(at(1)).success);apply(1);assert(supervisor.EnableOutput(true,at(1)).success);}
 };
+/**
+ * @brief Run the assertions and fixtures for latest lowstate control contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main() {
  // The first bad frame survives a newer good one while output is enabled.
  {Fixture f;f.arm();

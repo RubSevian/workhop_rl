@@ -1,3 +1,5 @@
+## @file subscription_batch.py
+# @brief Bounded nonblocking drain of one subscription, inside its exclusive callback.
 """Bounded nonblocking drain of one subscription, inside its exclusive callback.
 
 Use the same Jazzy take_message interface as rclpy's executor. Preserve every
@@ -6,6 +8,12 @@ No waiting for future samples, no timestamp rewriting.
 """
 
 
+## @brief Drain at most the configured number of currently queued subscription messages without waiting.
+# @param subscription Existing ROS subscription handle; no new graph owner is created.
+# @param first Already-received first sample retained at the start of this bounded batch.
+# @param limit Maximum number of currently available items to consume.
+# @return The computed or retained `messages` value.
+# @throws ValueError when `invalid subscription batch limit`.
 def take_batch(subscription, first, limit):
     if type(limit) is not int or not 1 <= limit <= 400:
         raise ValueError('invalid subscription batch limit')
@@ -20,6 +28,10 @@ def take_batch(subscription, first, limit):
     return messages
 
 
+## @brief Run the existing bounded callback on queued data before the next health decision.
+# @param subscription Existing ROS subscription handle; no new graph owner is created.
+# @param callback Existing callback to invoke with currently queued data.
+# @return Boolean predicate result for the acceptance/matching conditions stated above.
 def dispatch_pending(subscription, callback):
     """Run the existing bounded callback before a health decision, if queued.
 

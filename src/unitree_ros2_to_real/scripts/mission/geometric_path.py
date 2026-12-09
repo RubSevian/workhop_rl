@@ -1,3 +1,5 @@
+## @file geometric_path.py
+# @brief Offline candidate collision grid, independent of command timing.
 """Offline candidate collision grid, independent of command timing.
 
 Not used by execution: equal maximum step does not prove equivalence to the
@@ -7,6 +9,14 @@ before using this grid to remove production collision checks.
 import numpy as np
 
 
+## @brief Keep corners and reversals; merge only numerically collinear monotone runs.
+# @param points Ordered trajectory or geometry samples used by the stated checker.
+# @param tolerance Numerical/measurement allowance in the units of the compared quantity.
+# @param cancel_check Cancellation checkpoint invoked between geometry/search stages.
+# @return The result produced by `p.copy` after the preceding validation/projection steps. The result
+#   produced by `p[sorted(keep)].copy` after the preceding validation/projection steps.
+# @throws ValueError when `INVALID_COLLISION_PATH`.
+# @throws ValueError when `INVALID_POLYLINE_TOLERANCE`.
 def geometric_polyline(points, *, tolerance=1e-12, cancel_check=lambda: None):
     """Keep corners and reversals; merge only numerically collinear monotone runs."""
     p=np.asarray(points,dtype=float)
@@ -37,6 +47,12 @@ def geometric_polyline(points, *, tolerance=1e-12, cancel_check=lambda: None):
     return p[sorted(keep)].copy()
 
 
+## @brief Sample the retained geometric polyline at the configured maximum joint-angle increment.
+# @param points Ordered trajectory or geometry samples used by the stated checker.
+# @param max_joint_step Maximum joint-coordinate increment in radians between geometric collision samples.
+# @param cancel_check Cancellation checkpoint invoked between geometry/search stages.
+# @return Tuple of `np.asarray(output)`, `len(path)`.
+# @throws ValueError when `INVALID_COLLISION_STEP`.
 def geometric_samples(points, max_joint_step=.005, *, cancel_check=lambda: None):
     if not np.isfinite(max_joint_step) or max_joint_step<=0:
         raise ValueError('INVALID_COLLISION_STEP')

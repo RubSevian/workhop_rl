@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file r3_rt_guardian.py
+# @brief Internal ros2 launch prefix. Own child/TID only; no actuator RPCs.
 """Internal ros2 launch prefix. Own child/TID only; no actuator RPCs.
 
 The launch shell must grant RLIMIT_RTPRIO=20. No sudo, root controller,
@@ -20,6 +22,12 @@ import tempfile
 import time
 
 
+## @brief Read the child/TID process identity used to prevent PID-reuse mistakes.
+# @param pid Process ID whose identity or kernel counters are being read.
+# @param tid Optional thread ID within the identity-verified child process.
+# @return New dictionary with `pid`, `tid`, `start`, `parent`, `cpu_ns`, `policy`, `priority`, `comm`
+#   fields.
+# @throws RuntimeError when `Target TGID/UID changed`.
 def identity(pid, tid=None):
     tid = pid if tid is None else tid
     base = Path('/proc') / str(pid) / 'task' / str(tid)
@@ -33,6 +41,13 @@ def identity(pid, tid=None):
                 comm=(base / 'comm').read_text().strip())
 
 
+## @brief Require fresh repeated evidence of a safe native controller exit.
+# @param status Published native/owner status whose source age remains independently checked. Reads `get`.
+# @param age Original status observation age in seconds.
+# @param stable Number of successive fresh observations supporting the stated terminal condition.
+# @param config Configuration values consumed by this component; no new authority is implied by loading
+#   them. Reads `safe_exit_timeout_s`, `safe_exit_stable_samples`.
+# @return Boolean result of the stated validation predicate.
 def safe_exit(status, age, stable, config):
     timeout, samples = config["safe_exit_timeout_s"], config["safe_exit_stable_samples"]
     return (bool(status) and 0 <= age < timeout and stable >= samples
@@ -42,11 +57,21 @@ def safe_exit(status, age, stable, config):
             and status.get('custom_leg_output') == 'OFF')
 
 
+## @brief Compute the executable SHA-256 used in runtime identity admission.
+# @param path Input/output file or resource path explicitly selected by the caller.
+# @return The result produced by `hashlib.file_digest(stream, 'sha256').hexdigest` after the preceding
+#   validation/projection steps.
 def sha(path):
     with open(path, 'rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+## @brief Read process memory-lock counters from the selected proc filesystem.
+# @param pid Process ID whose identity or kernel counters are being read.
+# @param proc_root Proc filesystem root, injectable for offline fixtures.
+# @return The computed or retained `values` value.
+# @throws RuntimeError when `Invalid native memory units`.
+# @throws RuntimeError when `Native memory evidence missing/invalid`.
 def memory_status(pid, proc_root=Path('/proc')):
     values = {}
     for line in (proc_root / str(pid) / 'status').read_text().splitlines():
@@ -61,6 +86,16 @@ def memory_status(pid, proc_root=Path('/proc')):
     return values
 
 
+## @brief Require the configured locked-memory evidence before physical RT admission.
+# @param pid Process ID whose identity or kernel counters are being read.
+# @param ready Native runtime readiness record used for the stated admission check.
+# @param read_only Whether this execution is observational and must not require physical RT authority.
+# @param proc_root Proc filesystem root, injectable for offline fixtures.
+# @return New dictionary with `required`, `locked` fields.
+# @throws RuntimeError when `Native memory admission fields absent`.
+# @throws RuntimeError when `Physical controller memory locking is mandatory`.
+# @throws RuntimeError when `Native memory lock attestation refused`.
+# @throws RuntimeError when the explicit error branch is reached.
 def validate_memory_lock(pid, ready, read_only, proc_root=Path('/proc')):
     required = ready.get('memory_lock_required')
     if type(required) is not bool or type(read_only) is not bool:
@@ -85,6 +120,16 @@ def validate_memory_lock(pid, ready, read_only, proc_root=Path('/proc')):
     raise RuntimeError('Native memory lock coverage lost: '+json.dumps(current))
 
 
+## @brief Change only the identity-verified owned policy thread under its serialized lease.
+# @param proc Owned subprocess handle whose runtime identity is checked before scheduling changes.
+# @param ready Native runtime readiness record used for the stated admission check.
+# @param lease Serialized identity-bound scheduling lease.
+# @param executable_sha Expected child executable SHA-256 used to prevent identity substitution.
+# @param priority Requested FIFO scheduling priority for the verified owned policy thread.
+# @return The computed or retained `readback` value.
+# @throws RuntimeError when `Exact policy identity/lease validation refused`.
+# @throws RuntimeError when `Unexpected initial scheduler/lease`.
+# @throws RuntimeError when `Scheduler readback failed`.
 def change_scheduler(proc, ready, lease, executable_sha, priority):
     """Same lease serialization and identity/readback contract as tested setter."""
     fcntl.flock(lease, fcntl.LOCK_EX)
@@ -112,6 +157,11 @@ def change_scheduler(proc, ready, lease, executable_sha, priority):
         fcntl.flock(lease, fcntl.LOCK_UN)
 
 
+## @brief Load and validate guardian observation/scheduling limits from the selected configuration.
+# @param path Input/output file or resource path explicitly selected by the caller.
+# @return The computed or retained `config` value.
+# @throws RuntimeError when the explicit error branch is reached.
+# @throws RuntimeError when `Invalid guardian RT/safe-exit limits`.
 def load_guardian_config(path):
     import yaml
     with open(path) as stream:
@@ -132,6 +182,14 @@ def load_guardian_config(path):
     return config
 
 
+## @brief Launch and supervise the requested controller child, applying admitted thread scheduling only to
+#   that child.
+# @return The selected success/available result or the explicit fallback from the conditional branch.
+# @throws RuntimeError when `Input FIFO experiment removed; IO/inputs/DDS must remain OTHER0`.
+# @throws RuntimeError when `Live shadow requires real domain0/enP8p1s0 without SDK interface`.
+# @throws RuntimeError when `Compute probe requires isolated domain228/loopback`.
+# @throws RuntimeError when `Expected installed R3 executable`.
+# @throws RuntimeError when `Guardian must run as the ordinary user in OTHER0`.
 def main():
     command = sys.argv[1:]
     live_shadow = command[:1] == ['--live-compute-probe']
@@ -178,6 +236,8 @@ def main():
     out = Path(tempfile.mkdtemp(prefix='session_', dir=root))
     print('R3 RT evidence: ' + str(out), flush=True)
     events = (out / 'events.jsonl').open('w')
+    ## @brief Append one guardian diagnostic event with its actual host-monotonic observation time.
+    # @param values Additional named values forwarded unchanged or attached to the diagnostic record.
     def event(**values):
         values['mono_ns'] = time.monotonic_ns()
         events.write(json.dumps(values) + '\n');events.flush()
@@ -186,6 +246,11 @@ def main():
     node = Node('r3_rt_guardian', namespace='/diagnostics', enable_rosout=False, start_parameter_services=False)
     status = None;status_ns = 0;stable = 0;previous_sent = None;status_error = None
     status_log = (out / 'status.jsonl').open('w') if config.get('status_recording_enabled',True) else None
+    ## @brief Decode and retain one observed status or transport item.
+    # @param message Received message or diagnostic text consumed by this adapter. Reads `data`.
+    # @param info Middleware message metadata used for producer identity or source diagnostics.
+    # @throws RuntimeError when `Stale/future/invalid native status`.
+    # @throws RuntimeError when `Invalid packet counter`.
     def receive(message, info):
         nonlocal status, status_ns, stable, previous_sent, status_error
         try:
@@ -210,11 +275,16 @@ def main():
     if node.count_publishers(status_topic):
         raise RuntimeError('Existing R3 status publisher; refusing second controller')
     stop = False
+    ## @brief Record a shutdown request without issuing actuator RPCs from the signal handler.
+    # @param sig Received operating-system signal number; the handler only records shutdown intent.
+    # @param frame Camera/transport frame carrying the original acquisition metadata.
     def interrupted(sig, frame):
         nonlocal stop
         stop = True
     signal.signal(signal.SIGINT, interrupted);signal.signal(signal.SIGTERM, interrupted)
     parent = os.getpid()
+    ## @brief Apply the explicitly configured child CPU/runtime limits before executing the owned native
+    #   process.
     def child_setup():
         os.sched_setaffinity(0, affinity)
         resource.setrlimit(resource.RLIMIT_RTTIME, (config["rttime_soft_us"], config["rttime_hard_us"]))
@@ -227,6 +297,8 @@ def main():
                             start_new_session=True, preexec_fn=child_setup)
     pfd = os.pidfd_open(proc.pid)
     ready = None;lease = None;armed = False;demoted = False;failure = None;buffer = b'';terminal = None
+    ## @brief Service bounded ROS observations while supervising the owned native runtime identity.
+    # @throws RuntimeError when `Controller line capacity exceeded`.
     def pump():
         nonlocal ready, buffer
         for _ in range(5):

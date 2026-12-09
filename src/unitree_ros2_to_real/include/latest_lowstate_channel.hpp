@@ -1,3 +1,7 @@
+/**
+ * @file latest_lowstate_channel.hpp
+ * @brief Latest lowstate channel interfaces, state and value helpers.
+ */
 #pragma once
 #include "latest_snapshot.hpp"
 #include "pending_stop.hpp"
@@ -10,8 +14,14 @@ namespace sim2real {
 // Latest state plus preserving decisions; no queue of stale input frames.
 // Receive belongs exclusively to the receiver thread. Read/TakeDecision/
 // TakeRejection belong exclusively to the serialized control thread.
+/**
+ * @brief Latest low-state snapshot that separately retains rejection and operator decisions.
+ */
 class LatestLowStateChannel {
  public:
+  /**
+   * @brief Sample state and value representation used by this component.
+   */
   struct Sample {
     LowStateSnapshot state{};
     std::array<uint8_t,40> remote{};
@@ -19,10 +29,27 @@ class LatestLowStateChannel {
     SafetyTime takeover_time{};
     bool remote_valid=false, takeover_held=false, hold_active=false, request_latched=false;
   };
+  /**
+   * @brief Rejection state and value representation used by this component.
+   */
   struct Rejection { LowStateRejection reason=LowStateRejection::NONE; SafetyTime first_time{}; };
+  /**
+   * @brief Construct LatestLowStateChannel from the supplied dependencies and initial
+   *   configuration.
+   * @param[in] timeout Unused by this implementation; retained by the declared interface.
+   * @param[in] abort Unused by this implementation; retained by the declared interface.
+   * @param[in] emergency Unused by this implementation; retained by the declared interface.
+   * @param[in] hold Unused by this implementation; retained by the declared interface.
+   * @param[in] stale Unused by this implementation; retained by the declared interface.
+   */
   LatestLowStateChannel(double timeout, std::vector<std::string> abort,
                        std::vector<std::string> emergency, double hold=.75,double stale=.25)
       :reader_(timeout),remote_(std::move(abort),std::move(emergency),hold,stale),stale_s_(stale) {}
+  /**
+   * @brief Validate and retain a newly received input while preserving ordering information.
+   * @param[in] message Diagnostic text or incoming middleware message handled by this interface.
+   * @param[in] received Received exposing `time_since_epoch`.
+   */
   void Receive(const unitree_go::msg::LowState& message,SafetyTime received) {
     reader_.Receive(message,received);
     if(!reader_.snapshot().valid) {
@@ -53,11 +80,36 @@ class LatestLowStateChannel {
     sample.hold_active=status.takeover_hold_active;sample.request_latched=status.takeover_request_latched;
     latest_.Publish(sample);
   }
+  /**
+   * @brief Read latest rejection tick from the current stored state.
+   * @return The result of `latest_rejection_tick_.load(std::memory_order_acquire)`.
+   */
   std::int64_t LatestRejectionTick() const { return latest_rejection_tick_.load(std::memory_order_acquire); }
+  /**
+   * @brief Read the current accepted data through this transport or snapshot interface.
+   * @param sample Sample value in the representation given by `Sample& sample`.
+   * @return The result of `latest_.Read(sample)`.
+   */
   bool Read(Sample& sample) { return latest_.Read(sample); }
+  /**
+   * @brief Consume the retained input-rejection decision without erasing a newer sample.
+   * @param rejection Rejection value in the representation given by `Rejection& rejection`.
+   * @return The result of `rejections_.Take(rejection)`.
+   */
   bool TakeRejection(Rejection& rejection) { return rejections_.Take(rejection); }
   // The sample must be the most recently read one. A stop consumes concurrent
   // takeover intent. A request's own age expires even if held frames continue.
+  /**
+   * @brief The sample must be the most recently read one.
+   *
+   * @details The sample must be the most recently read one. A stop consumes concurrent takeover
+   *   intent. A request's own age expires even if held frames continue.
+   * @param[in] sample Sample exposing `takeover_id`, `state`, `takeover_time`, `remote_valid`,
+   *   `takeover_held`.
+   * @param[in] now Current control time; use the same monotonic clock domain as the retained
+   *   timestamps.
+   * @return The `R3RemoteEvent` result computed from the accepted input values.
+   */
   R3RemoteEvent TakeDecision(const Sample& sample,SafetyTime now) {
     const auto stop=stops_.Take();
     if(stop!=PendingStop::NONE) {

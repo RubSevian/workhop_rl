@@ -1,3 +1,7 @@
+/**
+ * @file navigation_command_adapter_test.cpp
+ * @brief Navigation command adapter test assertion fixtures and regression contracts.
+ */
 #include "navigation_command_adapter.hpp"
 
 #include <cassert>
@@ -5,6 +9,10 @@
 #include <limits>
 #include <stdexcept>
 
+/**
+ * @brief Run the assertions and fixtures for navigation command adapter contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main() {
   using Adapter = NavigationCommandAdapter;
   const auto t0 = Adapter::Clock::now();

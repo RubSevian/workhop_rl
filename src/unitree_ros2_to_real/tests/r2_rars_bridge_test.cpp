@@ -1,3 +1,7 @@
+/**
+ * @file r2_rars_bridge_test.cpp
+ * @brief R2 rars bridge test assertion fixtures and regression contracts.
+ */
 #include "rars_bridge.hpp"
 #include <cassert>
 #include <cmath>
@@ -6,11 +10,26 @@
 #include <filesystem>
 #include <unistd.h>
 using namespace sim2real;
+/**
+ * @brief Construct a synthetic steady-clock instant at the supplied elapsed seconds for offline
+ *   evidence checks.
+ * @param[in] s S value in the representation given by `double s`.
+ * @return The `SafetyTime` result computed from the accepted input values.
+ */
 SafetyTime t(double s){return SafetyTime{}+std::chrono::duration_cast<SafetyClock::duration>(std::chrono::duration<double>(s));}
+/**
+ * @brief Create distinct valid measured motor positions and velocities for arm-bridge ordering
+ *   checks.
+ * @return Current `f` value.
+ */
 RarsFrame frame(){RarsFrame f;f.communication.connected=true;f.communication.feedback_received=true;
  for(int i=0;i<7;++i){f.joints.motor_id[i]=i+1;f.joints.valid[i]=true;f.joints.position[i]=.1F*(i+1);f.joints.velocity[i]=-.2F*(i+1);}
  return f;
 }
+/**
+ * @brief Run the assertions and fixtures for r2 rars bridge contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){
  rars_arm::ArmConfiguration config;
  for(int i=0;i<7;++i){config.motors[i].zero_offset=.123F*i;config.motors[i].direction=i%2?-1:1;}

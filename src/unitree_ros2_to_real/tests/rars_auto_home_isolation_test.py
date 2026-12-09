@@ -1,3 +1,5 @@
+## @file rars_auto_home_isolation_test.py
+# @brief Source/deployment invariants; no serial, ROS runtime or SDK calls.
 """Source/deployment invariants; no serial, ROS runtime or SDK calls."""
 from pathlib import Path
 import yaml

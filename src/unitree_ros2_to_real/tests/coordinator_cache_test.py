@@ -1,3 +1,5 @@
+## @file coordinator_cache_test.py
+# @brief Endpoint identity/freshness and actual Coordinator cache, no ROS init.
 """Endpoint identity/freshness and actual Coordinator cache, no ROS init."""
 from pathlib import Path
 import sys
@@ -7,6 +9,7 @@ sys.path.insert(0,str(Path(__file__).parents[1]/'scripts'))
 from mission.publisher_cache import EndpointCache
 
 
+## @brief Verify that expiry duplicates errors and slow query remain rejections.
 def test_expiry_duplicates_errors_and_slow_query_remain_rejections():
     now=10_000_000_000;c=EndpointCache(['topic'],1.)
     assert c.reason(now)=='PUBLISHER_CHECK_MISSING'
@@ -21,6 +24,7 @@ def test_expiry_duplicates_errors_and_slow_query_remain_rejections():
     assert c.reason(now)=='PUBLISHER_NOT_UNIQUE:topic:0'
 
 
+## @brief Verify that coordinator queries graph only on refresh and tracks gid without message.
 def test_coordinator_queries_graph_only_on_refresh_and_tracks_gid_without_message():
     from grasp_mission import Coordinator
     from rclpy.node import Node
@@ -39,6 +43,7 @@ def test_coordinator_queries_graph_only_on_refresh_and_tracks_gid_without_messag
         assert node.gids['r3']==b'two'
 
 
+## @brief Verify that expired graph or duplicate blocks operator return before service or fsm.
 def test_expired_graph_or_duplicate_blocks_operator_return_before_service_or_fsm():
     from grasp_mission import Coordinator
     node=Coordinator.__new__(Coordinator);node.physical=True;node.blockers=[]

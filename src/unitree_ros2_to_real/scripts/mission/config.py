@@ -1,3 +1,5 @@
+## @file config.py
+# @brief Load and validate the mission, geometry and operation configuration before runtime admission.
 from pathlib import Path
 import math
 import xml.etree.ElementTree as ET
@@ -6,6 +8,15 @@ import yaml
 
 
 
+## @brief Require the complete target-binding schema, finite positive geometry and a valid voxel
+#   count/fraction.
+# @param options Validated feature-specific options from the selected configuration.
+# @return The computed or retained `cfg` value.
+# @throws ValueError when `target_binding must be a mapping`.
+# @throws ValueError when `target_binding requires all configured fields`.
+# @throws ValueError when `target_binding.enabled must be boolean`.
+# @throws ValueError when the explicit error branch is reached.
+# @throws ValueError when `invalid target_binding.min_target_voxels`.
 def validate_target_binding(options):
     if not isinstance(options,dict):raise ValueError('target_binding must be a mapping')
     cfg=dict(options)
@@ -24,18 +35,33 @@ def validate_target_binding(options):
 
 
 
+## @brief Validate and resolve the configuration switch for environmental collision checks.
+# @param collision Collision configuration section used to resolve the requested checks.
+# @return The computed or retained `enabled` value.
+# @throws ValueError when `collision.environment_enabled must be a boolean`.
 def environment_checks_enabled(collision):
     enabled = collision['environment_enabled']
     if type(enabled) is not bool:
         raise ValueError('collision.environment_enabled must be a boolean')
     return enabled
 
+## @brief Validate and resolve the configuration switch for held-object collision checks.
+# @param collision Collision configuration section used to resolve the requested checks.
+# @return The computed or retained `enabled` value.
+# @throws ValueError when `collision.payload_enabled must be a boolean`.
 def payload_checks_enabled(collision):
     enabled = collision['payload_enabled']
     if type(enabled) is not bool:
         raise ValueError('collision.payload_enabled must be a boolean')
     return enabled
 
+## @brief Explicit staged commissioning, never physical qualification evidence.
+# @param cfg Validated mission configuration containing the limits and operation settings used here. Reads
+#   `test_mode`, `operator_trial`.
+# @param enabled Explicit configuration/trial switch to validate before selecting the corresponding policy.
+# @return The computed or retained `cfg` value.
+# @throws ValueError when `operator_trial must be boolean`.
+# @throws ValueError when `operator_trial requires test_mode=full`.
 def apply_operator_trial(cfg, enabled):
     """Explicit staged commissioning, never physical qualification evidence."""
     if type(enabled) is not bool:raise ValueError('operator_trial must be boolean')
@@ -44,11 +70,20 @@ def apply_operator_trial(cfg, enabled):
     return cfg
 
 
+## @brief Inspect explicit retreat-qualification configuration without treating a trial flag as physical
+#   evidence.
+# @param collision Collision configuration section used to resolve the requested checks.
+# @return Boolean result of the stated validation predicate.
 def physical_retreat_qualified(collision):
     return (collision.get('retreat_physical_clearance_validated') is True
             and isinstance(collision.get('retreat_physical_clearance_evidence'),str)
             and bool(collision['retreat_physical_clearance_evidence'].strip()))
 
+## @brief Normalize configured self-collision link pairs and reject malformed entries.
+# @param collision Collision configuration section used to resolve the requested checks.
+# @param name Source, topic, operation or field identifier selecting the retained state entry.
+# @return The computed or retained `result` value.
+# @throws ValueError when the explicit error branch is reached.
 def self_collision_pairs(collision, name):
     pairs = collision.get(name, [])
     if not isinstance(pairs, list):
@@ -65,18 +100,35 @@ def self_collision_pairs(collision, name):
         result.add(key)
     return result
 
+## @brief Resolve the explicitly excluded self-collision pairs from the shared pair parser.
+# @param collision Collision configuration section used to resolve the requested checks.
+# @return The result produced by `self_collision_pairs` after the preceding validation/projection steps.
 def ignored_self_collision_pairs(collision):
     return self_collision_pairs(collision, 'ignored_self_collision_pairs')
 
+## @brief Resolve link pairs permitted only under the configured zero-contact policy.
+# @param collision Collision configuration section used to resolve the requested checks.
+# @return The result produced by `self_collision_pairs` after the preceding validation/projection steps.
 def allowed_zero_contact_pairs(collision):
     return self_collision_pairs(collision, 'allowed_zero_contact_pairs')
 
+## @brief Generate the configured bounded joint-1 search angles in their prescribed order.
+# @param search Whether this sample sequence is part of the bounded search motion.
+# @return The computed or retained `[search['joint1_start_rad'] - i * search['joint1_step_rad'] for i in
+#   range(entry)] + [search['joint1_min_rad'] + i * search['joint1_step_rad'] for i in range(count)]` value.
 def search_angles(search):
     count=round((search['joint1_max_rad']-search['joint1_min_rad'])/search['joint1_step_rad'])+1
     entry=round((search['joint1_start_rad']-search['joint1_min_rad'])/search['joint1_step_rad'])
     return ([search['joint1_start_rad']-i*search['joint1_step_rad'] for i in range(entry)]
             +[search['joint1_min_rad']+i*search['joint1_step_rad'] for i in range(count)])
 
+## @brief Reject invalid RRT enable flags, joint ranges, extension/shortcut budgets, seeds and optional
+#   timeouts.
+# @param cfg Validated mission configuration containing the limits and operation settings used here. Reads
+#   `get`.
+# @throws ValueError when `rrt_connect.enabled must be boolean`.
+# @throws ValueError when the explicit error branch is reached.
+# @throws ValueError when `invalid rrt_connect.timeout_s`.
 def validate_rrt_config(cfg):
     if not isinstance(cfg, dict) or type(cfg.get('enabled')) is not bool:
         raise ValueError('rrt_connect.enabled must be boolean')
@@ -93,6 +145,15 @@ def validate_rrt_config(cfg):
         raise ValueError('invalid rrt_connect.timeout_s')
 
 
+## @brief Load the selected YAML and validate mission, frames, planning, collision and execution settings.
+# @param path Input/output file or resource path explicitly selected by the caller.
+# @param workspace Workspace root used to resolve configured relative paths.
+# @return The computed or retained `cfg` value.
+# @throws ValueError when `invalid publisher check period/maximum age`.
+# @throws ValueError when `invalid coordinator publisher check period/maximum age`.
+# @throws ValueError when `local_height_filters_enabled must be boolean`.
+# @throws ValueError when `invalid test_mode`.
+# @throws ValueError when `invalid object_class_aliases`.
 def load(path, workspace):
     cfg = yaml.safe_load(Path(path).read_text())['go2_mission']
     if __package__:
@@ -334,6 +395,10 @@ def load(path, workspace):
         raise ValueError('invalid collision sampling/owner duration cap')
     return cfg
 
+## @brief Collect configuration conditions that block physical mission admission.
+# @param cfg Validated mission configuration containing the limits and operation settings used here. Reads
+#   `collision`, `test_mode`, `get`, `execution`, `frames`, `paths`.
+# @return The computed or retained `result` value.
 def blockers(cfg):
     environment = environment_checks_enabled(cfg['collision'])
     result = []

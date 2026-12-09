@@ -1,8 +1,16 @@
+/**
+ * @file lowstate_timing_test.cpp
+ * @brief Lowstate timing test assertion fixtures and regression contracts.
+ */
 #include "lowstate_timing.hpp"
 #include <cassert>
 #include <thread>
 using namespace sim2real;
 using namespace std::chrono_literals;
+/**
+ * @brief Run the assertions and fixtures for lowstate timing contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main() {
  LowStateTiming timing;const auto start=LowStateTiming::Time{}+1s;
  timing.Receive(start);assert(timing.ReceiveGapMaxMs()==0);

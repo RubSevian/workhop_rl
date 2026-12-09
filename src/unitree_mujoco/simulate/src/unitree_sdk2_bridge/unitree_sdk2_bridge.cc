@@ -1,3 +1,7 @@
+/**
+ * @file unitree_sdk2_bridge.cc
+ * @brief Unitree sdk2 bridge component implementation and executable support.
+ */
 #include "unitree_sdk2_bridge.h"
 #include <stdexcept>
 #include <set>
@@ -15,6 +19,16 @@ const char* kRars01Joints[8] = {
     "joint1", "joint2", "joint3", "joint4", "joint5", "joint6",
     "gripper_left_joint", "gripper_right_joint"};
 
+/**
+ * @brief Resolve a named MuJoCo sensor and require its declared dimension before returning the data
+ *   address.
+ * @param[in] model Model exposing `sensor_dim`, `sensor_adr`.
+ * @param[in] name Name exposing `c_str`.
+ * @param[in] expected_dim Expected dim value in the representation given by `int expected_dim`.
+ * @return The result of `model->sensor_adr[id]`.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 int SensorAddress(const mjModel* model, const std::string& name, int expected_dim) {
     const int id = mj_name2id(model, mjOBJ_SENSOR, name.c_str());
     if (id < 0) throw std::runtime_error("Missing MuJoCo sensor: " + name);
@@ -25,6 +39,11 @@ int SensorAddress(const mjModel* model, const std::string& name, int expected_di
 }
 }  // namespace
 
+/**
+ * @brief Construct UnitreeSdk2Bridge from the supplied dependencies and initial configuration.
+ * @param model Unused by this implementation; retained by the declared interface.
+ * @param data Unused by this implementation; retained by the declared interface.
+ */
 UnitreeSdk2Bridge::UnitreeSdk2Bridge(mjModel *model, mjData *data) : mj_model_(model), mj_data_(data)
 {
     CheckSensor();
@@ -59,11 +78,19 @@ UnitreeSdk2Bridge::UnitreeSdk2Bridge(mjModel *model, mjData *data) : mj_model_(m
     WirelessControllerPuberThreadPtr = CreateRecurrentThreadEx("wirelesscontroller", UT_CPU_ID_NONE, 2000, &UnitreeSdk2Bridge::PublishWirelessController, this);
 }
 
+/**
+ * @brief Release the resources owned by this UnitreeSdk2Bridge instance.
+ */
 UnitreeSdk2Bridge::~UnitreeSdk2Bridge()
 {
     delete js_;
 }
 
+/**
+ * @brief Apply Go-layout DDS motor feedforward/PD commands to the resolved simulation actuators.
+ * @param[in] msg Incoming middleware message or wire payload; fields are interpreted by this
+ *   callback.
+ */
 void UnitreeSdk2Bridge::LowCmdGoHandler(const void *msg)
 {
     const unitree_go::msg::dds_::LowCmd_ *cmd = (const unitree_go::msg::dds_::LowCmd_ *)msg;
@@ -87,6 +114,11 @@ void UnitreeSdk2Bridge::LowCmdGoHandler(const void *msg)
     }
 }
 
+/**
+ * @brief Apply Hg-layout DDS motor feedforward/PD commands to the resolved simulation actuators.
+ * @param[in] msg Incoming middleware message or wire payload; fields are interpreted by this
+ *   callback.
+ */
 void UnitreeSdk2Bridge::LowCmdHgHandler(const void *msg)
 {
     const unitree_hg::msg::dds_::LowCmd_ *cmd = (const unitree_hg::msg::dds_::LowCmd_ *)msg;
@@ -110,6 +142,9 @@ void UnitreeSdk2Bridge::LowCmdHgHandler(const void *msg)
     }
 }
 
+/**
+ * @brief Publish simulated Go2 and optional RARS motor/IMU state through the Go DDS message layout.
+ */
 void UnitreeSdk2Bridge::PublishLowStateGo()
 {
     if (mj_data_)
@@ -168,6 +203,9 @@ void UnitreeSdk2Bridge::PublishLowStateGo()
     }
 }
 
+/**
+ * @brief Publish simulated motor/IMU state through the Hg DDS message layout.
+ */
 void UnitreeSdk2Bridge::PublishLowStateHg()
 {
     if (mj_data_)
@@ -214,6 +252,10 @@ void UnitreeSdk2Bridge::PublishLowStateHg()
     }
 }
 
+/**
+ * @brief Publish simulated base position and velocity when the required frame sensors are
+ *   available.
+ */
 void UnitreeSdk2Bridge::PublishHighState()
 {
     if (mj_data_ && have_frame_sensor_)
@@ -231,6 +273,9 @@ void UnitreeSdk2Bridge::PublishHighState()
     }
 }
 
+/**
+ * @brief Sample the mapped joystick and publish its normalized DDS remote-controller message.
+ */
 void UnitreeSdk2Bridge::PublishWirelessController()
 {
     if (js_)
@@ -263,6 +308,9 @@ void UnitreeSdk2Bridge::PublishWirelessController()
     }
 }
 
+/**
+ * @brief Run the owned processing loop until its configured completion or stop condition.
+ */
 void UnitreeSdk2Bridge::Run()
 {
     while (1)
@@ -271,6 +319,13 @@ void UnitreeSdk2Bridge::Run()
     }
 }
 
+/**
+ * @brief Open the selected joystick and configure its axis/button mapping and bit-depth
+ *   normalization.
+ * @param[in] device Device text used by this operation.
+ * @param[in] js_type Js type text used by this operation.
+ * @param[in] bits Bits value in the representation given by `int bits`.
+ */
 void UnitreeSdk2Bridge::SetupJoystick(string device, string js_type, int bits)
 {
     js_ = new Joystick(device);
@@ -328,6 +383,9 @@ void UnitreeSdk2Bridge::SetupJoystick(string device, string js_type, int bits)
     }
 }
 
+/**
+ * @brief Print retained model body, joint, actuator and sensor names with their indices.
+ */
 void UnitreeSdk2Bridge::PrintSceneInformation()
 {
     cout << endl;
@@ -389,6 +447,13 @@ void UnitreeSdk2Bridge::PrintSceneInformation()
     cout << endl;
 }
 
+/**
+ * @brief Validate named leg actuator order and resolve the combined-model motor/frame sensor
+ *   contract.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 void UnitreeSdk2Bridge::CheckSensor()
 {
     num_motor_ = GO2_LEG_MOTOR_COUNT;
@@ -438,6 +503,9 @@ void UnitreeSdk2Bridge::CheckSensor()
     }
 }
 
+/**
+ * @brief Sample the mapped joystick into the retained 40-byte Go2 remote representation.
+ */
 void UnitreeSdk2Bridge::GetWirelessRemote()
 {
     js_->getState();

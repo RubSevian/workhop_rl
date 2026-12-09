@@ -1,3 +1,7 @@
+/**
+ * @file system_fsm_baseline_trace.cpp
+ * @brief System fsm baseline trace assertion fixtures and regression contracts.
+ */
 #ifdef FROZEN_BASELINE
 #include "baseline_r3_commissioning.hpp"
 namespace controller=sim2real::baseline;
@@ -9,11 +13,30 @@ namespace controller=sim2real;
 #include <iomanip>
 #include <cmath>
 using namespace sim2real;
+/**
+ * @brief Construct a synthetic steady-clock instant at the supplied elapsed seconds for offline
+ *   evidence checks.
+ * @param[in] s S value in the representation given by `double s`.
+ * @return The `SafetyTime` result computed from the accepted input values.
+ */
 SafetyTime at(double s){return SafetyTime{}+std::chrono::duration_cast<SafetyClock::duration>(std::chrono::duration<double>(s));}
+/**
+ * @brief Create deterministic synthetic readiness and measured pose for baseline/current FSM trace
+ *   comparison.
+ * @param[in] s S value in the representation given by `double s`.
+ * @return Current `in` value.
+ */
 template<class T> T observation(double s){T in;in.ready={true,true,true,true,true,true,true,true,false,true};in.sport=s<.1?SportMode::ACTIVE:SportMode::RELEASED;
  in.sport_stamp=in.lowstate_stamp=in.remote_stamp=in.arm_stamp=in.target_stamp=at(s);in.arm_static_hold=in.arm_home_ready=true;
  if constexpr(requires{in.arm_control_ready;})in.arm_control_ready=true;
  for(int i=0;i<12;++i)in.measured_q[i]=.3F+i*.01F+.002F*std::sin(s);return in;}
+/**
+ * @brief Run the assertions and fixtures for system fsm baseline trace contracts.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc,char** argv){if(argc!=2)return 2;auto p=controller::LoadR3Profile(YAML::LoadFile(argv[1]));
  p.gate0_verified=p.mapping_verified=p.emergency_validated=p.remote_chords_verified=p.robot_supported=p.policy_timing_reviewed=true;p.emergency_evidence="OFFLINE_FIXTURE";
  controller::R3Supervisor f(p);f.Observe(observation<controller::R3Inputs>(0),at(0));if(!f.StartRemoteSequence(at(0)).success)return 3;

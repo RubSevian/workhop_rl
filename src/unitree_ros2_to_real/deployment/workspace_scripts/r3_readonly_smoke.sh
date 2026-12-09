@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+## @file r3_readonly_smoke.sh
+# @brief Run the configured read-only R3 smoke profile.
 set -eo pipefail
 R3_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$R3_ROOT/repos/workhop_rl/jazzy_setup.sh"

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file stage4d_manual_manip_target.py
+# @brief Simulation-only M0.1 manual target executor for the Stage4D MuJoCo viewer.
 """Simulation-only M0.1 manual target executor for the Stage4D MuJoCo viewer.
 
 The viewer publishes a world-frame target; this node owns base-settle gating,
@@ -41,13 +43,29 @@ TARGET_RATE_HZ = 100.0
 SHADOW_CHECK_TIMEOUT_S = 90.0  # Full 100 Hz path is checked before any arm command.
 
 
+## @brief Compute yaw in radians from the supplied quaternion components.
+# @param q ROS orientation quaternion with x/y/z/w fields.
+# @return Planar yaw angle in radians.
 def yaw_from_quaternion(q):
     return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
 
+## @brief Manual MuJoCo target state machine with navigation and settle interlocks.
 class ManualManipTarget(Node):
     """Manual MuJoCo target state machine with navigation and settle interlocks."""
 
+    ## @brief Configure the simulation-only target executor and measured pose/joint admission state.
+    # @details Uses existing ROS endpoints `/rars01/arm_target`, `/stage4d/payload_attach`,
+    #   `/stage4d/manual_manip_status`, `/stage4d/arm_trajectory_check_request`, `/stage4d/payload_status`,
+    #   `/stage4d/manual_manip_target`, `/stage4d/manual_manip_cancel`, `/navigation_active`,
+    #   `/sim/ground_truth_odom`, `/sim/rars_base_pose`, `/go2/motor_state`,
+    #   `/stage4d/arm_trajectory_check_result`.
+    # @param args Parsed command-line or fixture options containing `payload_enabled`, `payload_csv`.
+    # @param kinematics Read-only arm kinematics adapter providing the configured FK/IK mathematics.
+    # @param trajectory Ordered checked joint-motion samples and their original request/scene provenance.
+    # @param geometry Validated robot/gripper geometry adapter.
+    # @param mount_contract Independently checked fixed mount/frame relationship for this simulation
+    #   adapter.
     def __init__(self, args, kinematics, trajectory, geometry, mount_contract):
         super().__init__("stage4d_manual_manip_target")
         self.args, self.kinematics, self.trajectory = args, kinematics, trajectory
@@ -120,17 +138,24 @@ class ManualManipTarget(Node):
         self.run_started_at = time.monotonic()
         self.publish_status()
 
+    ## @brief Create a fresh diagnostic result for this explicit run/target request.
+    # @return Mapping containing `schema`, `simulation_only`, `real_serial_opened`, `states`, `complete`,
+    #   `cancelled`, `ik`, `abort_reason`.
     def new_result(self):
         return {"schema": "stage4d_manual_manip_m0_1/v1", "simulation_only": True,
                 "real_serial_opened": False, "states": [], "complete": False,
                 "cancelled": False, "ik": {}, "abort_reason": None}
 
+    ## @brief Record the requested component-state change and associated diagnostic details.
+    # @param state Measured or synthetic component state supplied to the stated validation/projection path.
+    # @param detail Operator-readable transition diagnostic; it does not grant authority.
     def transition(self, state, detail=""):
         self.state = state
         self.stage_started_at = time.monotonic()
         self.result["states"].append({"at_s": round(self.stage_started_at - (self.run_started_at or self.stage_started_at), 3), "state": state, "detail": detail})
         self.publish_status()
 
+    ## @brief Publish the current retained diagnostic state using this component existing topic.
     def publish_status(self):
         settle_s = 0.0 if self.settle_started_at is None else time.monotonic() - self.settle_started_at
         fields = [self.state,
@@ -145,11 +170,17 @@ class ManualManipTarget(Node):
             fields.append(self.last_error)
         msg = String(); msg.data = "; ".join(fields); self.status_pub.publish(msg)
 
+    ## @brief Retain navigation activity and request the existing HOME cancellation path when navigation
+    #   interrupts manipulation.
+    # @param message Received message or diagnostic text consumed by this adapter. Reads `data`.
     def on_navigation_active(self, message):
         self.navigation_active = bool(message.data)
         if self.navigation_active and self.state not in ("MANUAL_IDLE", "MANUAL_TARGET_SET"):
             self.request_cancel("NAV ACTIVE -> RETURN HOME")
 
+    ## @brief Timestamp measured base odometry, track sustained low velocity and accumulate drift from the
+    #   manipulation anchor.
+    # @param message Received message or diagnostic text consumed by this adapter. Reads `twist`.
     def on_odometry(self, message):
         self.odometry, self.odometry_at = message, time.monotonic()
         linear = math.hypot(message.twist.twist.linear.x, message.twist.twist.linear.y)
@@ -165,6 +196,8 @@ class ManualManipTarget(Node):
             delta = math.atan2(math.sin(yaw - self.anchor[2]), math.cos(yaw - self.anchor[2]))
             self.max_anchor_yaw_rad = max(self.max_anchor_yaw_rad, abs(delta))
 
+    ## @brief Accept JSON collision responses only for the current pending collision request identifier.
+    # @param message Received message or diagnostic text consumed by this adapter. Reads `data`.
     def on_collision_result(self, message):
         try:
             response = json.loads(message.data)
@@ -173,6 +206,9 @@ class ManualManipTarget(Node):
         if response.get("id") == self.collision_request_id:
             self.collision_response = response
 
+    ## @brief Track payload attachment/reset changes and preserve the base anchor associated with a new
+    #   attachment.
+    # @param message Received message or diagnostic text consumed by this adapter. Reads `data`.
     def on_payload_status(self, message):
         try:
             status = json.loads(message.data)
@@ -186,6 +222,7 @@ class ManualManipTarget(Node):
         if status.get("payload_attached") and not previous.get("payload_attached"):
             self.payload_anchor = self.base_pose()
 
+    ## @brief Retain the currently published payload/contact observations.
     def record_payload(self):
         if self.payload_csv is None or self.odometry is None:
             return
@@ -207,12 +244,20 @@ class ManualManipTarget(Node):
         if time.monotonic() - self.payload_last_flush >= 1.0:
             self.payload_csv.flush()
             self.payload_last_flush = time.monotonic()
+    ## @brief Retain the measured arm-base pose with its actual host-monotonic receipt time.
+    # @param message Received message or diagnostic text consumed by this adapter.
     def on_arm_base_pose(self, message):
         self.arm_base_pose, self.arm_base_at = message, time.monotonic()
+    ## @brief Retain name-matched measured joints and their actual host-monotonic receipt time.
+    # @param message Received message or diagnostic text consumed by this adapter. Reads `name`,
+    #   `position`.
     def on_motor_state(self, message):
         self.motor = dict(zip(message.name, message.position))
         self.motor_at = time.monotonic()
 
+    ## @brief Admit a manual target in an idle state or cancel the current trial before replacing its
+    #   target.
+    # @param message Received message or diagnostic text consumed by this adapter. Reads `pose`, `header`.
     def on_target(self, message):
         if self.navigation_active and not self.args.allow_manual_manip_during_navigation:
             self.last_error = "MANUAL TARGET REJECTED — NAV ACTIVE"
@@ -233,35 +278,55 @@ class ManualManipTarget(Node):
         self.last_error = ""
         self.transition("MANUAL_TARGET_SET", "await sustained base settle")
 
+    ## @brief Clear any pending replacement target and either return idle or request the existing HOME
+    #   cancellation path.
+    # @param _message Callback/service argument supplied by the existing interface; ignored when the body
+    #   does not inspect it.
     def on_cancel(self, _message):
         self.pending_target = None
         if self.state in ("MANUAL_IDLE", "MANUAL_TARGET_SET"):
             self.clear_to_idle("IDLE CLEAR")
         else:
             self.request_cancel("CANCEL -> RETURN HOME")
+    ## @brief Read the currently retained measured body pose.
+    # @return Measured (X metres, Y metres, yaw radians), or None before any base odometry is available.
     def base_pose(self):
         if self.odometry is None:
             return None
         p, q = self.odometry.pose.pose.position, self.odometry.pose.pose.orientation
         return float(p.x), float(p.y), yaw_from_quaternion(q)
 
+    ## @brief Check the adapter measured stop/settling condition before continuing manipulation.
+    # @return Boolean result of the stated validation predicate.
     def base_settled(self):
         return (not self.navigation_active and self.odometry is not None and
                 time.monotonic() - self.odometry_at <= self.args.max_pose_age_s and
                 self.settle_started_at is not None and
                 time.monotonic() - self.settle_started_at >= self.args.settle_hold_s)
 
+    ## @brief Read the currently retained measured arm-joint snapshot.
+    # @return The result produced by `np.array` after the preceding validation/projection steps. None on a
+    #   bare/no-result return or if execution falls through.
     def measured_arm(self):
         if time.monotonic() - self.motor_at > 0.25 or not all(name in self.motor for name in JOINT_NAMES):
             return None
         return np.array([self.motor[name] for name in ARM_NAMES])
 
+    ## @brief Compare the measured arm joints with the active target in radians.
+    # @return Computed numeric value in the units of the corresponding input fields. None on a
+    #   bare/no-result return or if execution falls through.
     def arm_error(self):
         actual = self.measured_arm()
         if actual is None or self.last_arm_target is None:
             return None
         return float(np.max(np.abs(actual - self.last_arm_target)))
 
+    ## @brief Express the retained world target in the current measured arm-base frame.
+    # @return The computed or retained `center[:3]` value.
+    # @throws RuntimeError when `FRAME_CONTRACT_FAILED: target/map or authoritative pose missing`.
+    # @throws RuntimeError when `FRAME_CONTRACT_FAILED: stale RARS base pose`.
+    # @throws RuntimeError when `STATIC_MOUNT_CONTRACT_FAILED`.
+    # @throws RuntimeError when the explicit error branch is reached.
     def world_to_arm_target(self):
         if self.target_frame != "map" or self.odometry is None or self.arm_base_pose is None:
             raise RuntimeError("FRAME_CONTRACT_FAILED: target/map or authoritative pose missing")
@@ -295,6 +360,9 @@ class ManualManipTarget(Node):
         self.result["frame"]["grasp_center_arm_xyz_m"] = center[:3].tolist()
         return center[:3]
 
+    ## @brief Build the operation plan using the adapter configured planning/geometry checks.
+    # @return The computed or retained `stages` value.
+    # @throws RuntimeError when `ARM_STATE_UNAVAILABLE`.
     def build_plan(self):
         current = self.measured_arm()
         if current is None:
@@ -328,17 +396,25 @@ class ManualManipTarget(Node):
         self.result[report_key] = metadata
         return stages
 
+    ## @brief Publish the explicitly selected joint/gripper target through the existing adapter interface.
+    # @param joints Joint-coordinate angles in radians in the configured arm order.
+    # @param gripper Existing gripper geometry/configuration adapter; no new motor owner is created.
     def publish_arm(self, joints, gripper):
         msg = JointState(); msg.header.stamp = self.get_clock().now().to_msg()
         msg.name = list(JOINT_NAMES); msg.position = [float(v) for v in joints] + [gripper, gripper]
         self.arm_pub.publish(msg); self.last_arm_target = np.asarray(joints, dtype=float)
 
+    ## @brief Select a checked simulation motion segment and its target gripper state.
+    # @param name Source, topic, operation or field identifier selecting the retained state entry.
+    # @param gripper Existing gripper geometry/configuration adapter; no new motor owner is created.
     def begin(self, name, gripper=GRIPPER_OPEN_M):
         self.stage_name, self.stage_gripper = name, gripper
         self.samples = deque(self.plan[name])
         self.stage_started_at = time.monotonic()
         self.transition("MANUAL_" + name.upper())
 
+    ## @brief Publish the next existing trajectory sample while preserving phase and timing checks.
+    # @return Boolean predicate result for the acceptance/matching conditions stated above.
     def stream(self):
         if self.samples:
             self.publish_arm(self.samples.popleft(), self.stage_gripper)
@@ -352,6 +428,8 @@ class ManualManipTarget(Node):
             self.request_cancel("ARM_TRACKING_TIMEOUT -> RETURN HOME")
         return False
 
+    ## @brief Retain the cancellation reason and revoke the current adapter sequence.
+    # @param reason Retained diagnostic/rejection reason code.
     def request_cancel(self, reason):
         self.cancel_requested = True
         self.last_error = reason
@@ -398,6 +476,8 @@ class ManualManipTarget(Node):
         self.collision_pub.publish(request)
         self.transition("MANUAL_COLLISION_CHECK", "validate cancel HOME before command")
 
+    ## @brief Clear the completed/cancelled sequence bookkeeping before returning to idle.
+    # @param detail Operator-readable transition diagnostic; it does not grant authority.
     def clear_to_idle(self, detail):
         self.result["complete"] = detail == "MANUAL_COMPLETE"
         if detail != "MANUAL_COMPLETE":
@@ -423,6 +503,8 @@ class ManualManipTarget(Node):
         if pending_target is not None:
             self.on_target(pending_target)
 
+    ## @brief Advance the simulation-only manual target through measured stop, planning and streaming
+    #   checks.
     def tick(self):
         if self.payload_reset_pending:
             self.payload_reset_pending = False
@@ -572,6 +654,8 @@ class ManualManipTarget(Node):
                 self.clear_to_idle("MANUAL_COMPLETE")
 
 
+## @brief Parse and validate the explicitly supplied command-line options.
+# @return The computed or retained `args` value.
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--output", default=os.environ.get('STAGE4D_MANUAL_OUTPUT'))
@@ -608,6 +692,13 @@ def parse_args():
     return args
 
 
+## @brief Validate the transport-free IK package and run the explicitly selected simulation-only
+#   manual-target state machine.
+# @throws SystemExit when `M0.1 needs the existing transport-free rars01_graspnet package`.
+# @throws SystemExit when `M0.1 needs the existing transport-free rars01_graspnet package and control
+#   URDF`.
+# @throws SystemExit when `Stage4D URDF override differs from grasp default.yaml`.
+# @throws SystemExit when `RARS01 control URDF from grasp default.yaml is missing`.
 def main():
     args = parse_args()
     if not (Path(args.graspnet_root) / "rars01_graspnet" / "ik.py").is_file():

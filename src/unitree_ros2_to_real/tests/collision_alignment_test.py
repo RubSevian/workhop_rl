@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file collision_alignment_test.py
+# @brief Offline geometry + path groups; no ROS, SDK, serial, camera or enable.
 """Offline geometry + path groups; no ROS, SDK, serial, camera or enable."""
 import copy
 import json
@@ -27,9 +29,13 @@ LEGS=[-.1,.8,-1.5,.1,.8,-1.5,-.1,.8,-1.5,.1,.8,-1.5] # synthetic SDK-order stand
 HOME=np.r_[np.zeros(6),GEOMETRY.motor_angle_for_width(.08)]
 READY=np.r_[[-.0011,.972,1.3737,-1.1017,-.0009,-.0007],HOME[6]]
 
+## @brief Check collision alignment contracts, including broadphase parity and clearance boundary, actual
+#   mesh containment and empty space, identical samples and compute deadline.
 class Alignment(unittest.TestCase):
+ ## @brief Construct shared immutable/synthetic evidence used by this regression class.
  @classmethod
  def setUpClass(cls):cls.c=Collision(CFG,GEOMETRY)
+ ## @brief Verify that broadphase parity and clearance boundary.
  def test_broadphase_parity_and_clearance_boundary(self):
   # Same real narrow phase and pair order, with/without conservative screening.
   c=copy.copy(self.c);c.last_stats={}
@@ -61,9 +67,14 @@ class Alignment(unittest.TestCase):
   c._local_corners=np.stack([c.local_corners(o.geometry) for o in objects])
   # Box/sphere are analytic, so containment is already a signed collision.
   self.assertIsNotNone(c.self_failure([np.eye(4),np.eye(4)]))
+ ## @brief Verify that actual mesh containment and empty space.
  def test_actual_mesh_containment_and_empty_space(self):
   from types import SimpleNamespace
   c=copy.copy(self.c);f=c.fcl
+  ## @brief Supply the synthetic mesh behavior used by this regression fixture; delegates to
+  #   `f.StdVec_Vec3s`.
+  # @param boxes Named axis-aligned geometry bounds in the stated world/base frame.
+  # @return The computed or retained `shape` value.
   def mesh(boxes):
    vertices=f.StdVec_Vec3s();triangles=f.StdVec_Triangle()
    for centre,half in boxes:
@@ -97,6 +108,7 @@ class Alignment(unittest.TestCase):
   self.assertFalse(c.containment_ambiguous(shell,np.eye(4),inner,np.eye(4)))
   shifted=np.eye(4);shifted[0,3]=1.5
   self.assertTrue(c.containment_ambiguous(shell,np.eye(4),inner,shifted))
+ ## @brief Verify that identical samples and compute deadline.
  def test_identical_samples_and_compute_deadline(self):
   # New compute controls are actual typed YAML values, not string toggles.
   import tempfile,yaml
@@ -131,10 +143,18 @@ class Alignment(unittest.TestCase):
   self.assertEqual(c.last_reason,'COLLISION_COMPUTE_TIMEOUT');self.assertIsNone(c._check_deadline_ns)
   c.check_timeout_s=20.;c.work_deadline_ns=time.monotonic_ns()-1
   with self.assertRaises(CollisionComputeTimeout):c.check([HOME,HOME],scene)
+ ## @brief Verify that configured clearance preserves intersection gate.
  def test_configured_clearance_preserves_intersection_gate(self):
   c=self.c;poses=c.placements(HOME,LEGS)
   self.assertAlmostEqual(c.margin*1000,.001,places=12)
   pairs,margin,zero_pairs=c.pairs,c.margin,c.zero_contact_pairs
+  ## @brief Supply the synthetic pair behavior used by this regression fixture; delegates to
+  #   `c.links.index`.
+  # @param a Operand used by `c.links.index(a)`; keep the coordinate convention and units required by that
+  #   expression.
+  # @param b Operand used by `c.links.index(b)`; keep the coordinate convention and units required by that
+  #   expression.
+  # @return Tuple of `c.links.index(a)`, `c.links.index(b)`.
   def pair(a,b):return (c.links.index(a),c.links.index(b))
   try:
    # Real pinned mesh gap passes the requested margin and fails the former one.
@@ -149,6 +169,7 @@ class Alignment(unittest.TestCase):
    failure=c.self_failure(poses)
    self.assertIsNotNone(failure);self.assertTrue(failure['surface_collision'])
   finally:c.pairs,c.margin,c.zero_contact_pairs=pairs,margin,zero_pairs
+ ## @brief Verify that only joint1 pair is excluded.
  def test_only_joint1_pair_is_excluded(self):
   c=self.c;excluded=frozenset(('base_link','link1_m0'))
   self.assertEqual(c.ignored_pairs,{excluded})
@@ -166,6 +187,7 @@ class Alignment(unittest.TestCase):
   self.assertEqual(ignored_self_collision_pairs(dict(ignored_self_collision_pairs=[['link1_m0','base_link']])),{excluded})
   for pairs in (None, [['base_link']], [['base_link','base_link']], [['base_link',1]], [['base_link','link1_m0'],['link1_m0','base_link']]):
    with self.assertRaises(ValueError):ignored_self_collision_pairs(dict(ignored_self_collision_pairs=pairs))
+ ## @brief Verify that explicit zero contacts.
  def test_explicit_zero_contacts(self):
   c=copy.copy(self.c)
   expected={frozenset(pair) for pair in [('link1_m0','link2_m1'),('link2_m1','link2_m2'),('link2_m2','link_3_m3'),('link_3_m3','link_4_m4'),('link_4_m4','link_5_m5'),('End_link','gripper_left'),('End_link','gripper_right'),('gripper_left','gripper_right')]}
@@ -185,6 +207,7 @@ class Alignment(unittest.TestCase):
   for result in ((0.,True),(.5e-6,False)):
    c.query=lambda *args,result=result:result
    self.assertIsNotNone(c.self_failure(poses))
+ ## @brief Verify that geometry regression.
  def test_geometry_regression(self):
   c=self.c;rows=c.diagnose(HOME,LEGS)
   bypair={frozenset(r['pair']):r for r in rows}
@@ -215,6 +238,7 @@ class Alignment(unittest.TestCase):
   self.assertFalse(c.containment_ambiguous(mesh,t,sphere,outside));self.assertFalse(c.query(mesh,t,sphere,outside)[1])
   crossing=t.copy();crossing[0,3]=.99;self.assertTrue(c.query(mesh,t,sphere,crossing)[1])
   print('PASS geometry: pinned distances, moving mount, FK, bounds, surface penetration and actual solid containment')
+ ## @brief Verify that explicit robot only scope.
  def test_explicit_robot_only_scope(self):
   self.assertFalse(CFG['collision']['environment_enabled'])
   missing=blockers(CFG)
@@ -231,6 +255,9 @@ class Alignment(unittest.TestCase):
    with self.assertRaises(ValueError):environment_checks_enabled(dict(environment_enabled=value))
   c=copy.copy(self.c);c.cfg=copy.deepcopy(CFG)
   # Synthetic scene only; no hardware state is injected.
+  ## @brief Compute scene using `dict` and the supplied data.
+  # @return New dictionary with `legs`, `legs_ns`, `feedback_ns`, `base_ns`, `map_body`, `command_rate_hz`,
+  #   `velocity_limits` fields.
   def scene():
    now=time.monotonic_ns()
    return dict(legs=LEGS,legs_ns=now,feedback_ns=now,base_ns=now,map_body=np.eye(4).tolist(),
@@ -258,6 +285,7 @@ class Alignment(unittest.TestCase):
   c.query=lambda *args:(-.001,True)
   self.assertFalse(c.check([HOME,HOME],scene()));self.assertTrue(c.last_reason.startswith('COLLISION:'))
   self.assertEqual(c.last_failure['sample_index'],0)
+ ## @brief Verify that full path payload fail closed.
  def test_full_path_payload_fail_closed(self):
   c=copy.copy(self.c);refine=READY.copy();refine[3]+=.01;pre=refine.copy();pre[0]+=.02;grasp=pre.copy();grasp[1]+=.02
   hold=grasp.copy();hold[6]=GEOMETRY.motor_angle_for_width(.06)
@@ -300,6 +328,10 @@ class Alignment(unittest.TestCase):
   changed=copy.deepcopy(sample);changed['q'][1]+=.03
   with self.assertRaisesRegex(ValueError,'TRAJECTORY_START_CHANGED'):planner.validate_result(result,lambda *args:changed)
   # A changed state cannot bypass real geometry admission during rebuild.
+  ## @brief Compute recheck using `dict` and the supplied data.
+  # @param request Identified compute/service request for the current operation.
+  # @param context Measured planning context or launch context consumed by this adapter.
+  # @return New dictionary with `trajectory` fields.
   def recheck(request,context):
    return dict(trajectory=planner.checked([HOME,HOME],changed,False))
   planner.execute=recheck

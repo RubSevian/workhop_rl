@@ -1,3 +1,5 @@
+## @file stop_home_ros_contract_test.py
+# @brief Call real ROS callbacks with in-memory doubles; never create a node/ROS graph.
 """Call real ROS callbacks with in-memory doubles; never create a node/ROS graph."""
 import json,queue,sys,time,unittest
 from types import MethodType
@@ -11,7 +13,10 @@ from mission.stop_home import HomeDispatch
 from mission.compute_cancel import ComputeCancellation
 from mission.input_diagnostics import InputDiagnostics
 
+## @brief Check stop home ros contract contracts, including perception refuses shutdown window and
+#   deduplicates retry, real coordinator tick waits then dispatches and ack stops retry.
 class ContractTests(unittest.TestCase):
+    ## @brief Verify that perception refuses shutdown window and deduplicates retry.
     def test_perception_refuses_shutdown_window_and_deduplicates_retry(self):
         from mission.publisher_cache import PublisherCache
         p=NS(publisher_cache=PublisherCache(('compute',)),receipts=NS(publish=lambda msg:None),short_journal=None,backend=object(),busy=False,count_publishers=lambda _:1,controlled_stop=True,
@@ -25,7 +30,10 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(p.jobs.get_nowait()['id'],7)
         p.busy=False;gp.Perception.request(p,msg)
         self.assertTrue(p.jobs.empty())
+    ## @brief Verify that real coordinator tick waits then dispatches and ack stops retry.
     def test_real_coordinator_tick_waits_then_dispatches_and_ack_stops_retry(self):
+        ## @brief Compute pub using `NS` and the supplied data.
+        # @return The result produced by `NS` after the preceding validation/projection steps.
         def pub():return NS(values=[],publish=lambda msg:None)
         health=[];sent=[]
         e=NS(inputs=dict(r3=dict(state='CONTROLLED_STOP',phase='ARM_RETURN_HOME',fault_latched=False,stop_home_deadline_ns=time.monotonic_ns()+30_000_000_000),

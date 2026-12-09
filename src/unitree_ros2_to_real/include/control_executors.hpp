@@ -1,3 +1,7 @@
+/**
+ * @file control_executors.hpp
+ * @brief Control executors interfaces, state and value helpers.
+ */
 #pragma once
 
 #include <rclcpp/rclcpp.hpp>
@@ -11,6 +15,26 @@
 namespace sim2real {
 // IO, inference and (when supplied) LowState have dedicated workers.
 // The two explicit groups must be created with automatic association=false.
+/**
+ * @brief IO, inference and (when supplied) LowState have dedicated workers.
+ *
+ * @details IO, inference and (when supplied) LowState have dedicated workers. The two explicit
+ *   groups must be created with automatic association=false.
+ * @param[in] node ROS node or graph node addressed by this operation; the declared type determines
+ *   which.
+ * @param[in] io Io value in the representation given by `const rclcpp::CallbackGroup::SharedPtr&
+ *   io`.
+ * @param[in] policy Policy value in the representation given by `const
+ *   rclcpp::CallbackGroup::SharedPtr& policy`.
+ * @param[in] shared_probe Whether shared probe is selected for this operation.
+ * @param[in] initialize_policy Callable invoked by this operation for initialize policy.
+ * @param[in] periodic_policy Periodic policy value in the representation given by `const
+ *   std::function<void(int64_t,int64_t)>& periodic_policy`.
+ * @param[in] policy_period_ns Timestamp or duration in nanoseconds used for policy period.
+ * @param[in] observations Observations value in the representation given by `const
+ *   rclcpp::CallbackGroup::SharedPtr& observations`.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ */
 inline void SpinControlExecutors(const rclcpp::Node::SharedPtr& node,
     const rclcpp::CallbackGroup::SharedPtr& io,
     const rclcpp::CallbackGroup::SharedPtr& policy, bool shared_probe = false,

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file stage4d_manual_grasp_geometry.py
+# @brief Transport-free geometry and safety checks for Stage4D manual grasp targets.
 """Transport-free geometry and safety checks for Stage4D manual grasp targets."""
 from __future__ import annotations
 
@@ -12,6 +14,10 @@ from scipy.spatial.transform import Rotation
 MOUNT_OFFSET = np.array([0.044304, 0.0, 0.0725], dtype=float)
 
 
+## @brief Build the homogeneous transform for the supplied position/orientation representation.
+# @param position XYZ position in metres in the coordinate frame stated by the caller.
+# @param quaternion_xyzw Quaternion components in XYZW order.
+# @return The computed or retained `transform` value.
 def pose_matrix(position, quaternion_xyzw):
     transform = np.eye(4)
     transform[:3, 3] = np.asarray(position, dtype=float)
@@ -19,15 +25,26 @@ def pose_matrix(position, quaternion_xyzw):
     return transform
 
 
+## @brief Convert the received pose message into the existing homogeneous geometry representation.
+# @param pose Position/orientation representation in the coordinate frame required by the surrounding
+#   geometry API.
+# @return The result produced by `pose_matrix` after the preceding validation/projection steps.
 def message_pose_matrix(pose):
     p, q = pose.position, pose.orientation
     return pose_matrix((p.x, p.y, p.z), (q.x, q.y, q.z, q.w))
 
 
+## @brief Convert the original ROS stamp to seconds without replacing its observation time.
+# @param stamp Original source timestamp retained by the surrounding adapter.
+# @return The computed or retained `float(stamp.sec) + float(stamp.nanosec) * 1e-09` value.
 def stamp_seconds(stamp):
     return float(stamp.sec) + float(stamp.nanosec) * 1e-9
 
 
+## @brief Measure relative translation and rotation error between the supplied rigid transforms.
+# @param expected Expected same-session measured identity or reference transform.
+# @param actual Measured rigid transform compared against the required reference.
+# @return Tuple of `distance`, `angle`.
 def transform_error(expected, actual):
     delta = np.linalg.inv(expected) @ actual
     distance = float(np.linalg.norm(delta[:3, 3]))
@@ -35,6 +52,12 @@ def transform_error(expected, actual):
     return distance, angle
 
 
+## @brief Check the fixed MJCF chain independently of ROS timing.
+# @param model_xml MJCF model path used to verify the existing fixed mount geometry.
+# @return Tuple of `{'state': state, 'translation_error_m': distance, 'rotation_error_deg': angle,
+#   'expected_translation_m': MOUNT_OFFSET.tolist(), 'model_translation_m': actual[:3, 3].tolist(),
+#   'model_rotation_xyzw': Rotation.from_matrix(actual[:3, :3]).as_quat().tolist()}`, `actual`.
+# @throws ValueError when `STATIC_MOUNT_CONTRACT_FAILED: fixed RARS bodies absent`.
 def static_mount_contract(model_xml):
     """Check the fixed MJCF chain independently of ROS timing."""
     root = ET.parse(str(model_xml)).getroot()
@@ -43,6 +66,10 @@ def static_mount_contract(model_xml):
     if mount is None or base is None:
         raise ValueError("STATIC_MOUNT_CONTRACT_FAILED: fixed RARS bodies absent")
 
+    ## @brief Read the fixed body transform used to verify the configured MJCF mount chain.
+    # @param body Measured body pose and its localization identity.
+    # @return The result produced by `pose_matrix` after the preceding validation/projection steps.
+    # @throws ValueError when `STATIC_MOUNT_CONTRACT_FAILED: malformed fixed body pose`.
     def fixed_transform(body):
         translation = [float(value) for value in body.get("pos", "0 0 0").split()]
         quat_wxyz = [float(value) for value in body.get("quat", "1 0 0 0").split()]
@@ -63,6 +90,11 @@ def static_mount_contract(model_xml):
             "model_rotation_xyzw": Rotation.from_matrix(actual[:3, :3]).as_quat().tolist()}, actual
 
 
+## @brief Use the same parameters as GraspDriver, without importing its SDK.
+# @param config Configuration values consumed by this component; no new authority is implied by loading
+#   them. Reads `robot`.
+# @param geometry_type Existing gripper geometry class constructed from the shared project settings.
+# @return The result produced by `geometry_type` after the preceding validation/projection steps.
 def gripper_from_project_config(config, geometry_type):
     """Use the same parameters as GraspDriver, without importing its SDK."""
     robot = config["robot"]
@@ -81,6 +113,9 @@ def gripper_from_project_config(config, geometry_type):
     )
 
 
+## @brief +X approaches downward; final branch is GraspNet's supported Rx(pi).
+# @return Iterator yielding four (name, 3x3 rotation matrix) candidates: top, two top yaw rotations and the
+#   supported parallel flip.
 def grasp_orientations():
     """+X approaches downward; final branch is GraspNet's supported Rx(pi)."""
     top = Rotation.from_euler("y", 90, degrees=True).as_matrix()
@@ -89,6 +124,8 @@ def grasp_orientations():
     yield "top_parallel_flip", top @ np.diag([1.0, -1.0, -1.0])
 
 
+## @brief Carry Grasp Candidate data with the declared `name`, `grasp_center`, `pregrasp_tcp`, `grasp_tcp`,
+#   `pre_joints`, `grasp_joints`, `score` fields.
 @dataclass
 class GraspCandidate:
     name: str
@@ -100,6 +137,16 @@ class GraspCandidate:
     score: float
 
 
+## @brief Solve and rank bounded grasp-orientation candidates under the existing kinematic limits.
+# @param kinematics Read-only arm kinematics adapter providing the configured FK/IK mathematics.
+# @param geometry Validated robot/gripper geometry adapter.
+# @param center_arm Selected target centre expressed in arm-base coordinates in metres.
+# @param seed Deterministic random seed for reproducible offline search.
+# @param grasp_width_m Requested inner jaw opening in metres.
+# @param pregrasp_distance_m Pregrasp distance distance/geometry quantity in metres.
+# @param random_starts Maximum additional IK initial seeds used by the bounded candidate search.
+# @param return_all Whether to retain all candidate diagnostics rather than only the selected grasp.
+# @return Tuple of `feasible if return_all else feasible[0] if feasible else None`, `checked`.
 def select_grasp(kinematics, geometry, center_arm, seed, grasp_width_m, *,
                  pregrasp_distance_m=0.08, random_starts=32, return_all=False):
     from rars01_graspnet.ik import pregrasp_transform, solve_pose_ik, tcp_target_from_grasp
@@ -144,6 +191,16 @@ def select_grasp(kinematics, geometry, center_arm, seed, grasp_width_m, *,
     return (feasible if return_all else feasible[0] if feasible else None), checked
 
 
+## @brief Check every commanded sample, including both jaws and End_link.
+# @param plan Checked planned trajectory together with its geometric/sample provenance.
+# @param kinematics Read-only arm kinematics adapter providing the configured FK/IK mathematics.
+# @param geometry Validated robot/gripper geometry adapter.
+# @param world_arm Arm-base transform in the world/map frame.
+# @param floor_z Floor plane height in the surrounding world coordinates.
+# @param margin_m Required geometric clearance in metres.
+# @param gripper_width_m Inner gripper opening width in metres.
+# @return Mapping containing `minimum_world_z_m`, `minimum_sample`, `floor_z_m`, `required_z_m`.
+# @throws RuntimeError when the explicit error branch is reached.
 def floor_clearance(plan, kinematics, geometry, world_arm, floor_z, margin_m,
                     gripper_width_m):
     """Check every commanded sample, including both jaws and End_link."""

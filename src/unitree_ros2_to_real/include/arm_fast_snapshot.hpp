@@ -1,3 +1,7 @@
+/**
+ * @file arm_fast_snapshot.hpp
+ * @brief Arm fast snapshot interfaces, state and value helpers.
+ */
 #pragma once
 #include "arm_status_snapshot.hpp"
 #include <rars01_state_interfaces/msg/arm_fast_state.hpp>
@@ -5,6 +9,22 @@
 namespace sim2real {
 // Same admission contract as ParseArmStatus, with direct fixed-array reads.
 // No YAML nodes, string serialization or dynamic numeric vectors on this path.
+/**
+ * @brief Same admission contract as ParseArmStatus, with direct fixed-array reads.
+ *
+ * @details Same admission contract as ParseArmStatus, with direct fixed-array reads. No YAML nodes,
+ *   string serialization or dynamic numeric vectors on this path.
+ * @param[in] m M exposing `owner_state`, `schema_version`, `measured_q`, `measured_dq`,
+ *   `motor_ids`.
+ * @param[in] home_tolerance Home tolerance value in the representation given by `double
+ *   home_tolerance`.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return Current `p` value.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 inline ParsedArmStatus ParseArmFastStatus(const rars01_state_interfaces::msg::ArmFastState& m,
                                         double home_tolerance,SafetyTime now) {
  ParsedArmStatus p;

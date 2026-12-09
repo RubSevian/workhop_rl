@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file wide_search_geometry_benchmark.py
+# @brief Offline actual planning/geometry sweep. No ROS, camera or hardware initialization.
 """Offline actual planning/geometry sweep. No ROS, camera or hardware initialization."""
 from pathlib import Path
 import copy,sys,time,json
@@ -14,6 +16,10 @@ cfg=copy.deepcopy(cfg)
 t0=time.monotonic();p=Planning(cfg,initialize_perception=False)
 print(json.dumps(dict(stage='initialized',elapsed_s=time.monotonic()-t0,angles=p.angles.tolist())),flush=True)
 legs=[-.1,.8,-1.5,.1,.8,-1.5,-.1,.8,-1.5,.1,.8,-1.5];q7=np.zeros(7)
+## @brief Compute context using `dict` and the supplied data.
+# @param args Additional positional values forwarded to the existing callable or retained by this fixture.
+# @return New dictionary with `capture_ns`, `capture_ros_ns`, `feedback_ns`, `q`, `q7`, `legs`, `legs_ns`,
+#   `owner_session_id`, `odom_mono_ns`, `odom_vehicle`, `body`, `scene_snapshot` fields.
 def context(*args):
  now=time.monotonic_ns();body=BodyPose(time.time_ns(),now,'bench-nav','bench-tf',np.eye(4).tolist(),p.frames.body(np.eye(4)).tolist())
  scene=SceneSnapshot(body,tuple(q7),tuple(legs),now,now,'bench-owner')

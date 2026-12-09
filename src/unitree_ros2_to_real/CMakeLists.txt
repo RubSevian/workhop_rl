@@ -1,3 +1,5 @@
+## @file CMakeLists.txt
+# @brief Define build, install and optional regression targets for unitree_legged_real.
 cmake_minimum_required(VERSION 3.16)
 project(unitree_legged_real)
 set(CMAKE_CXX_STANDARD 20)

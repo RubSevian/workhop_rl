@@ -1,3 +1,5 @@
+## @file stage4d_rviz_v4_test.py
+# @brief Offline regression helpers and assertions for stage4d rviz v4.
 import pathlib
 import unittest
 import xml.etree.ElementTree as ET
@@ -14,10 +16,14 @@ EXPECTED = {
     'gripper_left_joint', 'gripper_right_joint',
 }
 
+## @brief Check stage4d rviz v4 contracts, including full derivative has isolated 20 joint tree, all mesh
+#   uris resolve in unitree mujoco assets, 20 named joint transport and leg slot order.
 class Stage4DRvizV4Test(unittest.TestCase):
+    ## @brief Construct a fresh isolated fixture for each regression case.
     def setUp(self):
         self.urdf = ET.parse(ROOT / 'config/go2_rars01_stage4d_rviz.urdf').getroot()
 
+    ## @brief Verify that full derivative has isolated 20 joint tree.
     def test_full_derivative_has_isolated_20_joint_tree(self):
         links = {link.get('name') for link in self.urdf.findall('link')}
         self.assertTrue(links)
@@ -30,6 +36,7 @@ class Stage4DRvizV4Test(unittest.TestCase):
                 movable.add(joint.get('name'))
         self.assertEqual(movable, EXPECTED)
 
+    ## @brief Verify that all mesh uris resolve in unitree mujoco assets.
     def test_all_mesh_uris_resolve_in_unitree_mujoco_assets(self):
         assets = WORKHOP / 'src/unitree_mujoco/unitree_robots'
         for mesh in self.urdf.findall('.//mesh'):
@@ -42,6 +49,7 @@ class Stage4DRvizV4Test(unittest.TestCase):
                 source = assets / 'go2_rars01/assets' / relative
             self.assertTrue(source.is_file(), source)
 
+    ## @brief Verify that 20 named joint transport and leg slot order.
     def test_20_named_joint_transport_and_leg_slot_order(self):
         source = (ROOT / 'src/mujoco_sim.cpp').read_text()
         bridge = (ROOT / 'scripts/stage4d_robot_state_bridge.py').read_text()
@@ -53,6 +61,7 @@ class Stage4DRvizV4Test(unittest.TestCase):
         self.assertIn('set(positions) != set(JOINT_NAMES)', bridge)
         self.assertNotIn('LEG_JOINTS', bridge)
 
+    ## @brief Verify that launch uses full robot and single derived paths.
     def test_launch_uses_full_robot_and_single_derived_paths(self):
         launch = (ROOT / 'launch/stage4d_full_navigation.launch.py').read_text()
         self.assertIn('go2_rars01_stage4d_rviz.urdf', launch)
@@ -70,6 +79,7 @@ class Stage4DRvizV4Test(unittest.TestCase):
         self.assertNotIn('/stage4d/robot_model', fake)
         self.assertNotIn('MarkerArray', fake)
 
+    ## @brief Verify that truthful color and geometry contract.
     def test_truthful_color_and_geometry_contract(self):
         rviz = (ROOT / 'config/stage4d_full_navigation.rviz').read_text()
         for token in ('FAR route — GREEN', 'MuJoCo actual trajectory — BLUE',

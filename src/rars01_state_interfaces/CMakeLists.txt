@@ -1,3 +1,5 @@
+## @file CMakeLists.txt
+# @brief Define build, install and optional regression targets for rars01_state_interfaces.
 cmake_minimum_required(VERSION 3.16)
 project(rars01_state_interfaces)
 find_package(ament_cmake REQUIRED)

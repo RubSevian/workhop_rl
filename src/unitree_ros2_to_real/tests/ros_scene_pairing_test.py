@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file ros_scene_pairing_test.py
+# @brief In-process TF replay; no rclpy.init, ROS graph, hardware or actuator output.
 """In-process TF replay; no rclpy.init, ROS graph, hardware or actuator output."""
 import copy
 import contextlib
@@ -26,19 +28,31 @@ from mission.collision import Collision
 CFG=load(ROOT/'repos/rars01_graspnet/config/jetson_orin_nano.yaml',ROOT)
 
 
+## @brief Supply the synthetic odom behavior used by this regression fixture; delegates to `Odometry`.
+# @param stamp Original source timestamp retained by the surrounding adapter.
+# @return The computed or retained `m` value.
 def odom(stamp):
     m=Odometry();m.header.stamp=Time(nanoseconds=stamp).to_msg()
     m.header.frame_id='camera_init';m.child_frame_id='aft_mapped';m.pose.pose.orientation.w=1.
     return m
 
 
+## @brief Supply the synthetic tf behavior used by this regression fixture; delegates to `TransformStamped`.
+# @param parent Synthetic parent used to exercise this fixture specified acceptance/rejection branch.
+# @param child Synthetic child used to exercise this fixture specified acceptance/rejection branch.
+# @param stamp Original source timestamp retained by the surrounding adapter.
+# @return The computed or retained `m` value.
 def tf(parent,child,stamp=0):
     m=TransformStamped();m.header.frame_id=parent;m.child_frame_id=child
     m.header.stamp=Time(nanoseconds=stamp).to_msg();m.transform.rotation.w=1.
     return m
 
 
+## @brief Check ros scene pairing contracts, including zero wait lookup matches stock buffer results and
+#   exceptions, explicit wait keeps stock buffer behavior, pending dds batches retain exact pairs without
+#   timer backlog.
 class PairingTests(unittest.TestCase):
+    ## @brief Verify that zero wait lookup matches stock buffer results and exceptions.
     def test_zero_wait_lookup_matches_stock_buffer_results_and_exceptions(self):
         for stamp in (self.now-100_000_000,self.now):
             transform=tf('camera_init','aft_mapped',stamp)
@@ -55,12 +69,14 @@ class PairingTests(unittest.TestCase):
         self.buffer.clear()
         with self.assertRaises(TransformException):self.buffer.lookup_transform('map','vehicle',Time())
 
+    ## @brief Verify that explicit wait keeps stock buffer behavior.
     def test_explicit_wait_keeps_stock_buffer_behavior(self):
         timeout=Duration(seconds=.01);at=Time(nanoseconds=self.now);result=object()
         with patch.object(Buffer,'lookup_transform',return_value=result) as lookup:
             self.assertIs(self.buffer.lookup_transform('map','vehicle',at,timeout),result)
             lookup.assert_called_once_with('map','vehicle',at,timeout)
 
+    ## @brief Construct a fresh isolated fixture for each regression case.
     def setUp(self):
         self.now=10**12
         self.cfg=copy.deepcopy(CFG)
@@ -76,19 +92,42 @@ class PairingTests(unittest.TestCase):
         self.clock=patch('mission.ros_scene.time.monotonic_ns',side_effect=lambda:self.now)
         self.clock.start();self.addCleanup(self.clock.stop)
 
+    ## @brief Supply the synthetic live behavior used by this regression fixture; delegates to
+    #   `self.scene.arm`.
+    # @param stamp Original source timestamp retained by the surrounding adapter.
+    # @param owner Measured arm-owner status, including feedback validity, sessions and grip evidence.
     def live(self,stamp=None,owner='arm'):
         stamp=self.now if stamp is None else stamp
         self.scene.arm([0.]*7,stamp,owner);self.scene.leg([0.]*12,stamp)
 
+    ## @brief Compute body using `BodyPose` and the supplied data.
+    # @param stamp Original source timestamp retained by the surrounding adapter.
+    # @return The result produced by `BodyPose` after the preceding validation/projection steps.
     def body(self,stamp):
         return BodyPose(stamp,stamp,'nav','tf',np.eye(4).tolist(),np.eye(4).tolist())
 
+    ## @brief Verify that pending dds batches retain exact pairs without timer backlog.
     def test_pending_dds_batches_retain_exact_pairs_without_timer_backlog(self):
         from collections import deque
+        ## @brief Drain queued synthetic DDS samples through the subscription inbox interface.
         class Inbox:
+            ## @brief Build isolated Inbox test state for `rows`.
+            # @param rows Rows supplied to `deque` by this helper.
             def __init__(self,rows):self.rows=deque(rows)
+            ## @brief Enter the owned resource scope.
+            # @return The computed or retained `self` value.
             def __enter__(self):return self
+            ## @brief Leave the synthetic inbox scope; its no-op exit preserves normal exception
+            #   propagation.
+            # @param args Additional positional values forwarded to the existing callable or retained by
+            #   this fixture.
             def __exit__(self,*args):pass
+            ## @brief Supply the synthetic take message behavior used by this regression fixture; delegates
+            #   to `self.rows.popleft`.
+            # @param args Additional positional values forwarded to the existing callable or retained by
+            #   this fixture.
+            # @return The selected success/available result or the explicit fallback from the conditional
+            #   branch.
             def take_message(self,*args):return (self.rows.popleft(),None) if self.rows else None
         stamps=[self.now-20_000_000+i*1_000_000 for i in range(21)]
         odometry=[odom(stamp) for stamp in stamps]
@@ -99,6 +138,14 @@ class PairingTests(unittest.TestCase):
         # Actual TF listener callback with a fake DDS inbox; no ROS graph.
         tf_messages=[TFMessage(transforms=[tf('camera_init','aft_mapped',stamp)]) for stamp in stamps]
         subscriptions={}
+        ## @brief Supply the synthetic subscribe behavior used by this regression fixture; delegates to
+        #   `NS`.
+        # @param kind Trajectory/effect category selecting the existing validation or rendering path.
+        # @param topic ROS topic whose source ownership or data is being inspected.
+        # @param callback Existing callback to invoke with currently queued data.
+        # @param qos Synthetic qos used to exercise this fixture specified acceptance/rejection branch.
+        # @param kw Additional named values forwarded unchanged or attached to the diagnostic record.
+        # @return The computed or retained `result` value.
         def subscribe(kind,topic,callback,qos,**kw):
             result=NS(handle=Inbox(tf_messages[1:] if topic=='/tf' else []),msg_type=kind,raw=False)
             subscriptions[topic]=result
@@ -113,6 +160,7 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(selected.mono_ns,stamps[-1])
         self.assertEqual(self.buffer.received_count(),21)
 
+    ## @brief Verify that index matches history through duplicate revisions and eviction.
     def test_index_matches_history_through_duplicate_revisions_and_eviction(self):
         buffer=BodyTransformBuffer(8)
         for i in range(150):
@@ -127,6 +175,7 @@ class PairingTests(unittest.TestCase):
             expired=(self.now-1,'camera_init','aft_mapped')
             self.assertIsNone(buffer.received_at(expired))
 
+    ## @brief Verify that delayed tf with continuous new odometry.
     def test_delayed_tf_with_continuous_new_odometry(self):
         ready=0
         start=self.now
@@ -145,15 +194,22 @@ class PairingTests(unittest.TestCase):
         self.assertLessEqual(len(self.source.pending),self.cfg['frames']['odometry_buffer_size'])
         self.assertAlmostEqual(self.source.diagnostics['selected_age_s'],.08)
 
+    ## @brief Verify that tf arriving before odometry.
     def test_tf_arriving_before_odometry(self):
         self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test')
         self.source.push(odom(self.now))
         self.assertEqual(self.source.select('nav').ros_ns,self.now)
 
+    ## @brief Verify that oldest pair only visits needed timestamp groups.
     def test_oldest_pair_only_visits_needed_timestamp_groups(self):
         from collections import deque
+        ## @brief Count queue traversal while preserving normal ordered deque iteration.
         class CountedQueue(deque):
             visited=0
+            ## @brief Expose the retained Counted Queue operation through the Python iteration/call
+            #   protocol.
+            # @return Iterator yielding queued messages in order while incrementing the visited counter for
+            #   each consumed item.
             def __iter__(self):
                 for message in super().__iter__():
                     self.visited+=1
@@ -167,6 +223,7 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(selected.ros_ns,stamps[0])
         self.assertLessEqual(self.source.pending.visited,2)
 
+    ## @brief Verify that oldest pair tries newest revision then matching older revision.
     def test_oldest_pair_tries_newest_revision_then_matching_older_revision(self):
         stamp=self.now-10_000_000
         for position in (.01,.02):
@@ -181,6 +238,7 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(selected.ros_ns,stamp)
         self.assertAlmostEqual(selected.map_vehicle[0][3],.01)
 
+    ## @brief Verify that slow scene tick retains intermediate verified pairs.
     def test_slow_scene_tick_retains_intermediate_verified_pairs(self):
         self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test')
         self.source.push(odom(self.now));initial=self.source.select('nav')
@@ -196,6 +254,7 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(self.source.select_many('nav'),[])
         self.assertEqual(initial.ros_ns,start)
 
+    ## @brief Verify that consumed pending rows are pruned but future revisions and clock guards remain.
     def test_consumed_pending_rows_are_pruned_but_future_revisions_and_clock_guards_remain(self):
         start=self.now
         for i in range(300):
@@ -224,12 +283,18 @@ class PairingTests(unittest.TestCase):
         self.source.push(odom(unpaired-1))
         with self.assertRaisesRegex(ValueError,'ODOMETRY_TIME_RESET'):self.source.select_many('nav')
 
+    ## @brief Verify that continuous input faster than history budget keeps live pose and capture.
     def test_continuous_input_faster_than_history_budget_keeps_live_pose_and_capture(self):
         self.cfg['frames']['max_state_skew_s']=.15
         self.cfg['frames']['scene_pair_batch_budget_s']=.01
         self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test')
         self.source.push(odom(self.now));self.scene.bodies.append(self.source.select('nav'))
         self.live();read=self.source.read
+        ## @brief Supply the synthetic costly read behavior used by this regression fixture; delegates to
+        #   `read`.
+        # @param msg Received ROS message; its original header/producer metadata remain authoritative.
+        # @param nav Nav supplied to `read` by this helper.
+        # @return The computed or retained `body` value.
         def costly_read(msg,nav):
             body=read(msg,nav)
             self.now+=12_000_000 # One verified pair already exceeds history budget.
@@ -252,6 +317,7 @@ class PairingTests(unittest.TestCase):
                 self.assertEqual(snapshot.body.mono_ns,capture)
                 self.assertIsNotNone(snapshot.capture_support)
 
+    ## @brief Verify that pair dropout cannot renew freshness.
     def test_pair_dropout_cannot_renew_freshness(self):
         self.live();self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test')
         self.source.push(odom(self.now));self.scene.bodies.append(self.source.select('nav'))
@@ -262,6 +328,7 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(self.source.provider.last.mono_ns,original)
         with self.assertRaisesRegex(ValueError,'STALE:body'):self.scene.snapshot(self.now)
 
+    ## @brief Verify that cached odom owner avoids dds queries and rejects expiry.
     def test_cached_odom_owner_avoids_dds_queries_and_rejects_expiry(self):
         from mission.publisher_cache import EndpointCache
         from unittest.mock import Mock
@@ -280,6 +347,7 @@ class PairingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'PUBLISHER_CHECK_STALE'):self.source.select_many('nav')
         self.assertEqual(self.source.provider.fault,'')
 
+    ## @brief Verify that scene history batch has count and elapsed limits.
     def test_scene_history_batch_has_count_and_elapsed_limits(self):
         self.source.provider.last=self.body(self.now)
         self.source.last_input_stamp=self.now+1
@@ -296,6 +364,7 @@ class PairingTests(unittest.TestCase):
             self.assertEqual(select.call_count,1)
         self.assertIsNone(self.source._batch_odom_owner)
 
+    ## @brief Verify that history expiring during lookup does not hide current pair.
     def test_history_expiring_during_lookup_does_not_hide_current_pair(self):
         start=self.now
         self.buffer.set_transform(tf('camera_init','aft_mapped',start),'test')
@@ -304,6 +373,11 @@ class PairingTests(unittest.TestCase):
         for stamp in (old,current):
             self.source.push(odom(stamp));self.buffer.set_transform(tf('camera_init','aft_mapped',stamp),'test')
         self.now=current;read=self.source.read
+        ## @brief Compute delayed using `read` and the supplied data.
+        # @param msg Received ROS message; its original header/producer metadata remain authoritative.
+        #   Reads `header`.
+        # @param nav Nav supplied to `read` by this helper.
+        # @return The result produced by `read` after the preceding validation/projection steps.
         def delayed(msg,nav):
             stamp=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
             if stamp==old:self.now+=20_000_000
@@ -312,6 +386,7 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(selected[-1].ros_ns,current)
         self.assertEqual(self.source.provider.fault,'')
 
+    ## @brief Verify that history discontinuity is not hidden by current pair reservation.
     def test_history_discontinuity_is_not_hidden_by_current_pair_reservation(self):
         start=self.now
         self.buffer.set_transform(tf('camera_init','aft_mapped',start),'test')
@@ -324,6 +399,7 @@ class PairingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'ODOMETRY_DISCONTINUITY'):self.source.select_many('nav')
         self.assertEqual(self.source.provider.fault,'ODOMETRY_DISCONTINUITY')
 
+    ## @brief Verify that unusable old tf chains do not starve current exact pair.
     def test_unusable_old_tf_chains_do_not_starve_current_exact_pair(self):
         from mission.ros_scene import PairCandidateMismatch
         start=self.now
@@ -334,6 +410,12 @@ class PairingTests(unittest.TestCase):
         for stamp in stamps:
             self.source.push(odom(stamp));self.buffer.set_transform(tf('camera_init','aft_mapped',stamp),'test')
         self.now=stamps[-1];read=self.source.read
+        ## @brief Compute delayed chain using `read` and the supplied data.
+        # @param msg Received ROS message; its original header/producer metadata remain authoritative.
+        #   Reads `header`.
+        # @param nav Nav supplied to `read` by this helper.
+        # @return The result produced by `read` after the preceding validation/projection steps.
+        # @throws PairCandidateMismatch when `old chain unavailable`.
         def delayed_chain(msg,nav):
             stamp=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
             if stamp<stamps[-1]:raise PairCandidateMismatch('old chain unavailable')
@@ -343,6 +425,7 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(selected[0].mono_ns,stamps[-1])
         self.assertEqual(self.source.diagnostics['scene_batch']['current_pair_fallbacks'],1)
 
+    ## @brief Verify that time reset latches and duplicate does not refresh.
     def test_time_reset_latches_and_duplicate_does_not_refresh(self):
         self.source.push(odom(self.now));self.source.push(odom(self.now))
         self.assertEqual(len(self.source.pending),2)
@@ -350,6 +433,7 @@ class PairingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'TIME_RESET'):self.source.select('nav')
         self.assertEqual(self.source.provider.fault,'ODOMETRY_TIME_RESET')
 
+    ## @brief Verify that clock read preemption does not invent monotonic reset.
     def test_clock_read_preemption_does_not_invent_monotonic_reset(self):
         self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test')
         self.source.read(odom(self.now),'nav')
@@ -365,6 +449,7 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(self.source.diagnostics['clock_sample_span_ns'],100)
         self.assertEqual(self.source.provider.fault,'')
 
+    ## @brief Verify that ambiguous clock interval cannot renew previous pair.
     def test_ambiguous_clock_interval_cannot_renew_previous_pair(self):
         self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test')
         previous=self.source.read(odom(self.now),'nav')
@@ -377,6 +462,7 @@ class PairingTests(unittest.TestCase):
         self.assertIs(self.source.provider.last,previous)
         self.assertEqual(self.source.provider.fault,'')
 
+    ## @brief Verify that confirmed mapped time regression still latches.
     def test_confirmed_mapped_time_regression_still_latches(self):
         self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test')
         self.source.read(odom(self.now),'nav')
@@ -388,6 +474,7 @@ class PairingTests(unittest.TestCase):
                 self.source.read(odom(stamp),'nav')
         self.assertEqual(self.source.provider.fault,'ODOMETRY_TIME_RESET')
 
+    ## @brief Verify that history and attempts are bounded.
     def test_history_and_attempts_are_bounded(self):
         for i in range(600):self.source.push(odom(self.now+i))
         self.assertEqual(len(self.source.pending),512)
@@ -401,6 +488,7 @@ class PairingTests(unittest.TestCase):
             self.assertIsNone(self.source.select('nav'))
             self.assertEqual(read.call_count,self.cfg['frames']['tf_lookup_attempts_per_tick'])
 
+    ## @brief Verify that old coherent geometry with fresh joint streams.
     def test_old_coherent_geometry_with_fresh_joint_streams(self):
         stamp=self.now-350_000_000
         self.live(stamp);self.scene.bodies.append(self.body(stamp));self.live()
@@ -414,6 +502,7 @@ class PairingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'STALE:live_arm'):self.scene.snapshot(self.now)
         with self.assertRaisesRegex(ValueError,'STALE'):validate_scene_data(snapshot.data(),self.cfg,self.now,'nav','arm')
 
+    ## @brief Verify that live planning context is not a camera exposure at callback time.
     def test_live_planning_context_is_not_a_camera_exposure_at_callback_time(self):
         import threading
         from grasp_perception import Perception
@@ -435,6 +524,7 @@ class PairingTests(unittest.TestCase):
         node.body_source.provider.fault='ODOMETRY_TIME_RESET'
         with self.assertRaisesRegex(ValueError,'TIME_RESET'):Perception.sample_context(node,None,None)
 
+    ## @brief Verify that history does not bypass skew or owner change.
     def test_history_does_not_bypass_skew_or_owner_change(self):
         stamp=self.now-350_000_000
         self.live(stamp-60_000_000);self.scene.bodies.append(self.body(stamp));self.live()
@@ -442,6 +532,7 @@ class PairingTests(unittest.TestCase):
         self.scene=SceneBuffer(self.cfg);self.live(stamp);self.scene.bodies.append(self.body(stamp));self.live(owner='new')
         with self.assertRaisesRegex(ValueError,'EPOCH'):self.scene.snapshot(self.now)
 
+    ## @brief Verify that live scene uses newest complete tuple without refreshing it.
     def test_live_scene_uses_newest_complete_tuple_without_refreshing_it(self):
         older=self.now-180_000_000;newer=self.now-100_000_000
         self.live(older);self.live()
@@ -459,6 +550,7 @@ class PairingTests(unittest.TestCase):
         self.now+=round(self.cfg['limits']['sensor_age_s']*1e9)+1;self.live()
         with self.assertRaisesRegex(ValueError,'STALE:body'):self.scene.snapshot(self.now)
 
+    ## @brief Verify that complete tuple cannot fall back across epoch.
     def test_complete_tuple_cannot_fall_back_across_epoch(self):
         older=self.now-180_000_000;newer=self.now-100_000_000
         self.live(older);self.live()
@@ -467,6 +559,7 @@ class PairingTests(unittest.TestCase):
         self.scene.bodies.extend([previous,current])
         with self.assertRaisesRegex(ValueError,'EPOCH'):self.scene.snapshot(self.now)
 
+    ## @brief Verify that same geometry updates only real stream health not pose lease.
     def test_same_geometry_updates_only_real_stream_health_not_pose_lease(self):
         from mission.core import Mission
         stamp=self.now-200_000_000
@@ -488,12 +581,14 @@ class PairingTests(unittest.TestCase):
         self.now+=501_000_000
         self.assertFalse(Mission.observe(mission,'scene',refreshed,self.now/1e9))
 
+    ## @brief Verify that modelled body epoch and tf mismatch still rejected.
     def test_modelled_body_epoch_and_tf_mismatch_still_rejected(self):
         self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test');self.source.push(odom(self.now))
         self.source.select('nav');self.now+=10_000_000
         self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test');self.source.push(odom(self.now))
         with self.assertRaisesRegex(ValueError,'EPOCH'):self.source.select('different-nav')
 
+    ## @brief Verify that both node consumers use the pair buffer.
     def test_both_node_consumers_use_the_pair_buffer(self):
         from grasp_perception import Perception
         from grasp_mission import Coordinator
@@ -554,6 +649,7 @@ class PairingTests(unittest.TestCase):
         Perception.tick(perception)
         self.assertEqual(len(published),1)
 
+    ## @brief Verify that odometry tf pose mismatch is reported and not adopted.
     def test_odometry_tf_pose_mismatch_is_reported_and_not_adopted(self):
         self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test')
         msg=odom(self.now);msg.pose.pose.position.x=1.
@@ -561,6 +657,7 @@ class PairingTests(unittest.TestCase):
         self.assertIsNone(self.source.select('nav'))
         self.assertEqual(self.source.diagnostics['candidate_reason'],'TF_ODOMETRY_REVISION_MISMATCH')
 
+    ## @brief Verify that interpolated tf is not a received odometry pair.
     def test_interpolated_tf_is_not_a_received_odometry_pair(self):
         old=self.now-100_000_000
         self.buffer.set_transform(tf('camera_init','aft_mapped',old),'test')
@@ -573,12 +670,14 @@ class PairingTests(unittest.TestCase):
         self.assertAlmostEqual(self.buffer.lookup_transform('map','aft_mapped',Time(nanoseconds=self.now-50_000_000)).transform.translation.x,.04)
         self.assertEqual(self.source.select('nav').ros_ns,old)
 
+    ## @brief Verify that repeated stamp corrected odometry is retained.
     def test_repeated_stamp_corrected_odometry_is_retained(self):
         wrong=odom(self.now);wrong.pose.pose.position.x=.05
         self.source.push(wrong);self.source.push(odom(self.now))
         self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test')
         self.assertEqual(self.source.select('nav').map_vehicle[0][3],0.)
 
+    ## @brief Verify that mismatched new revision keeps original verified pair until expiry.
     def test_mismatched_new_revision_keeps_original_verified_pair_until_expiry(self):
         self.buffer.set_transform(tf('camera_init','aft_mapped',self.now),'test');self.source.push(odom(self.now))
         body=self.source.select('nav');self.scene.bodies.append(body);self.live()
@@ -592,12 +691,19 @@ class PairingTests(unittest.TestCase):
         self.assertIsNone(self.source.select('nav'))
         with self.assertRaisesRegex(ValueError,'STALE:body'):self.scene.snapshot(self.now)
 
+    ## @brief Verify that changed tf revision in buffer can fall back to older candidate.
     def test_changed_tf_revision_in_buffer_can_fall_back_to_older_candidate(self):
         old=self.now-20_000_000
         for stamp in (old,self.now):
             self.source.push(odom(stamp));self.buffer.set_transform(tf('camera_init','aft_mapped',stamp),'test')
         original=self.source.read
         from mission.ros_scene import PairCandidateMismatch
+        ## @brief Compute lookup using `original` and the supplied data.
+        # @param msg Received ROS message; its original header/producer metadata remain authoritative.
+        #   Reads `header`.
+        # @param session Identity of this component execution session.
+        # @return The result produced by `original` after the preceding validation/projection steps.
+        # @throws PairCandidateMismatch when `TF_ODOMETRY_REVISION_MISMATCH`.
         def lookup(msg,session):
             if msg.header.stamp==Time(nanoseconds=self.now).to_msg():raise PairCandidateMismatch('TF_ODOMETRY_REVISION_MISMATCH')
             return original(msg,session)

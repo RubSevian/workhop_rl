@@ -1,9 +1,12 @@
+## @file owner_authority_callbacks_test.py
+# @brief Compile actual owner callback bodies; no ROS node or serial device is opened.
 """Compile actual owner callback bodies; no ROS node or serial device is opened."""
 from pathlib import Path
 import subprocess
 import tempfile
 
 
+## @brief Verify that replayed status preserves lease but invalid new status revokes.
 def test_replayed_status_preserves_lease_but_invalid_new_status_revokes():
     source = (Path(__file__).parents[1]/'src/rars_r3_owner.cpp').read_text()
     callbacks = []
@@ -180,6 +183,7 @@ send(r3,YAML::Dump(pd));assert(!r3_planned_disable_ready_);
         subprocess.run([str(binary)],check=True)
 
 
+## @brief Verify that planned disable service rechecks freshness home and unique controller.
 def test_planned_disable_service_rechecks_freshness_home_and_unique_controller():
     source = (Path(__file__).parents[1]/'src/rars_r3_owner.cpp').read_text()
     start = source.index('  planned_disable_=create_service')

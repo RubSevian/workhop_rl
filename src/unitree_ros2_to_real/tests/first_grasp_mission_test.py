@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file first_grasp_mission_test.py
+# @brief Synthetic integration: no camera, SDK, ROS goal or physical qualification.
 """Synthetic integration: no camera, SDK, ROS goal or physical qualification."""
 import copy
 import json
@@ -24,7 +26,11 @@ from scipy.spatial.transform import Rotation
 from deployment_test_config import mission_config_path
 CFG=load(mission_config_path(),ROOT)
 
+## @brief Drive the pure mission engine with synthetic owner, navigation, perception and planning
+#   observations.
 class Fixture:
+    ## @brief Build isolated Fixture test state for `now`, `m`, `frames`, `branch`, `effects`.
+    # @param branch Synthetic branch used to exercise this fixture specified acceptance/rejection branch.
     def __init__(self, branch='success'):
         self.now=100.;cfg=copy.deepcopy(CFG);cfg['test_mode']='full'
         cfg['frames']['vehicle_to_mount']=copy.deepcopy(cfg['frames']['vehicle_to_mount_candidate'])
@@ -37,6 +43,7 @@ class Fixture:
         self.legs=dict(q=[0,.8,-1.5]*4)
         self.base=dict(pose=[0,0,0,0,0,0,1],tilt_rad=0.)
         self.tf_revision='synthetic-tf-r1'
+    ## @brief Supply the synthetic feed behavior used by this regression fixture; delegates to `int`.
     def feed(self):
         self.now+=.02
         stamp=int(self.now*1e9);self.owner['frame_received_ns']=stamp
@@ -47,11 +54,19 @@ class Fixture:
         body=BodyPose(stamp,stamp,self.nav['session_id'],self.tf_revision,vehicle.tolist(),body_matrix.tolist())
         scene=SceneSnapshot(body,tuple(self.owner['q']),tuple(self.legs['q']),stamp,stamp,self.owner['owner_session_id'])
         self.m.observe('scene',dict(scene.data(),observed_ns=stamp),self.now)
+    ## @brief Supply the synthetic tick behavior used by this regression fixture; delegates to `self.feed`.
+    # @param process Synthetic process used to exercise this fixture specified acceptance/rejection branch.
+    # @return The computed or retained `effects` value.
     def tick(self,process=True):
         self.feed();effects=self.m.step(self.now,int(self.now*1e9));self.effects+=effects
         if process:
             for kind,data in effects:self.effect(kind,data)
         return effects
+    ## @brief Supply the synthetic effect behavior used by this regression fixture; delegates to
+    #   `self.m.result`.
+    # @param kind Trajectory/effect category selecting the existing validation or rendering path.
+    # @param data Status/measurement mapping accepted by the surrounding adapter. Reads `points`, `kind`,
+    #   `id`.
     def effect(self,kind,data):
         if kind=='compute':self.m.result(self.compute(data),self.now)
         elif kind=='trajectory':
@@ -65,9 +80,16 @@ class Fixture:
             if data['kind']=='release':self.owner.update(gripper_command_active=False,grasp_assessment='NOT_GRASPED')
             self.owner.update(mission_id=data['id'],mission_state='SUCCEEDED',arm_home_ready=all(abs(x)<1e-6 for x in self.owner['q'][:6]))
         elif kind=='cancel':self.owner['mission_state']='CANCELLED'
+    ## @brief Supply the synthetic mark empty behavior used by this regression fixture; delegates to
+    #   `self.owner.update`.
     def mark_empty(self):
         self.owner.update(grasp_assessment='NOT_GRASPED',grasp_assessment_reason='EMPTY_AT_CLOSED_STOP',
                           q=self.owner['q'][:6]+[0.],gripper_hold_target=0.)
+    ## @brief Supply the synthetic compute behavior used by this regression fixture; delegates to
+    #   `out.update`.
+    # @param data Status/measurement mapping accepted by the surrounding adapter. Reads `operation`,
+    #   `reverse_segment`, `owner`, `scan_index`, `grasp_plan`.
+    # @return The computed or retained `out` value.
     def compute(self,data):
         out={k:data[k] for k in ('id','session_id','navigation_session_id','owner_session_id','goal_revision')}
         out.update(ok=True,observed_ns=int(self.now*1e9))
@@ -94,11 +116,16 @@ class Fixture:
             points,_=joint_motion_samples(start,end,.1,.01,np.ones(7))
             out['trajectory']=dict(kind='release' if op=='retry_home_open' else 'home' if op=='home' else 'close' if op=='close' else 'move',points=[q.tolist() for q in points],collision_checked=True,payload_checked=False)
         return out
+    ## @brief Supply the synthetic start behavior used by this regression fixture; delegates to `self.tick`.
     def start(self):
         self.tick();assert self.m.state=='WAIT_GOAL'
         self.nav['goal']=dict(revision=1,stamp_ns=int((self.now+.01)*1e9),state='REQUESTED')
         self.tick();assert self.m.state=='NAVIGATING'
         self.nav['goal']['state']='SUCCEEDED';self.tick()
+    ## @brief Advance the synthetic mission for at most 4000 ticks and require a terminal mission state.
+    # @return Reached terminal mission-state string; raises AssertionError if the bounded replay never
+    #   terminates.
+    # @throws AssertionError when the explicit error branch is reached.
     def run(self):
         self.start()
         for _ in range(4000):
@@ -106,7 +133,11 @@ class Fixture:
             if self.m.state in TERMINAL:return self.m.state
         raise AssertionError(self.m.status(self.now))
 
+## @brief Check first grasp mission contracts, including disabled deadlines allow long healthy wait but
+#   cancel still works, home requires confirmed return to saved scan pose, failed close continues retreat
+#   home without claiming grasp.
 class Integration(unittest.TestCase):
+    ## @brief Verify that disabled deadlines allow long healthy wait but cancel still works.
     def test_disabled_deadlines_allow_long_healthy_wait_but_cancel_still_works(self):
         for phase in ('NAVIGATING','ARM_SEARCH','PLAN_GRASP'):
             with self.subTest(phase=phase):
@@ -120,6 +151,7 @@ class Integration(unittest.TestCase):
                 self.assertEqual(f.m.state,'CANCELLED')
                 self.assertIsNone(f.m.pending)
 
+    ## @brief Verify that home requires confirmed return to saved scan pose.
     def test_home_requires_confirmed_return_to_saved_scan_pose(self):
         for error in (0.,.1):
             f=Fixture();f.feed();f.m.close_outcome='GRASP_PRESUMED_SUCCESS'
@@ -131,6 +163,7 @@ class Integration(unittest.TestCase):
                 self.assertEqual(f.m.state,'RETURN_HOME')
                 self.assertTrue(f.m.effects[-1][1]['home_from_scan'])
 
+    ## @brief Verify that failed close continues retreat home without claiming grasp.
     def test_failed_close_continues_retreat_home_without_claiming_grasp(self):
         for trial in (False,True):
             f=Fixture();f.m.cfg['operator_trial']=trial;f.m.cfg['execution']['automatic_retreat']=False
@@ -150,6 +183,9 @@ class Integration(unittest.TestCase):
         f.m.done_motion('close',f.now)
         self.assertEqual(f.m.state,'BLOCKED')
 
+    ## @brief Supply the synthetic observation fixture behavior used by this regression fixture; delegates
+    #   to `Fixture`.
+    # @return Tuple of `f`, `data`. None on a bare/no-result return or if execution falls through.
     def observation_fixture(self):
         f=Fixture();f.m.cfg["refinement"]["enabled"]=False;f.start()
         for _ in range(400):
@@ -159,6 +195,7 @@ class Integration(unittest.TestCase):
                 f.effect(kind,data)
         self.fail('No detect request')
 
+    ## @brief Verify that home release uses stationary arm speed limits and collision check.
     def test_home_release_uses_stationary_arm_speed_limits_and_collision_check(self):
         from mission.planning import Planning
         from types import SimpleNamespace
@@ -191,6 +228,7 @@ class Integration(unittest.TestCase):
         planner.collision.check.return_value=False
         with self.assertRaisesRegex(ValueError,'BLOCKED'):planner.retry_home_open(sample,owner)
 
+    ## @brief Verify that loss during retreat or home retries after confirmed home.
     def test_loss_during_retreat_or_home_retries_after_confirmed_home(self):
         for phase in ('RETREAT','RETURN_HOME'):
             with self.subTest(phase=phase):
@@ -212,6 +250,7 @@ class Integration(unittest.TestCase):
                 ops=[d['operation'] for k,d in f.effects if k=='compute']
                 self.assertEqual(ops.count('home'),2);self.assertEqual(ops.count('retry_home_open'),1)
 
+    ## @brief Verify that home with unknown assessment blocks without release or retry.
     def test_home_with_unknown_assessment_blocks_without_release_or_retry(self):
         f=Fixture();f.start()
         for _ in range(1000):
@@ -224,6 +263,7 @@ class Integration(unittest.TestCase):
         self.assertIsNotNone(f.m.base_motion_window['home_completed_ns'])
         self.assertFalse(any(k=='compute' and d['operation']=='retry_home_open' for k,d in f.effects))
 
+    ## @brief Verify that home with unconfirmed empty gripper retains hold.
     def test_home_with_unconfirmed_empty_gripper_retains_hold(self):
         f=Fixture();f.start()
         for _ in range(1800):
@@ -237,6 +277,7 @@ class Integration(unittest.TestCase):
         self.assertTrue(f.owner['gripper_command_active'])
         self.assertFalse(any(k=='cancel' or (k=='compute' and d['operation']=='retry_home_open') for k,d in f.effects))
 
+    ## @brief Verify that loss on second home finishes not grasped without third attempt.
     def test_loss_on_second_home_finishes_not_grasped_without_third_attempt(self):
         f=Fixture();f.start()
         for _ in range(2000):
@@ -247,6 +288,7 @@ class Integration(unittest.TestCase):
         self.assertEqual([r['reason'] for r in f.m.attempt_history],['OBJECT_LOST_BEFORE_HOME']*2)
         self.assertEqual(sum(k=='compute' and d['operation']=='home' for k,d in f.effects),2)
 
+    ## @brief Verify that full retry success after each routine failure.
     def test_full_retry_success_after_each_routine_failure(self):
         for branch in ('not_found','ik_fail','not_grasped'):
             with self.subTest(branch=branch):
@@ -273,6 +315,7 @@ class Integration(unittest.TestCase):
                 self.assertEqual(f.m.base_motion_window['scan_started_ns'],f.m.attempt_history[0]['scan_started_ns'])
                 self.assertEqual(f.m.base_motion_window['home_completed_ns'],f.m.attempt_history[1]['home_completed_ns'])
 
+    ## @brief Verify that full retry stops after two failed grasps.
     def test_full_retry_stops_after_two_failed_grasps(self):
         f=Fixture('not_grasped');self.assertEqual(f.run(),'TARGET_NOT_GRASPED')
         self.assertEqual([r['result'] for r in f.m.attempt_history],['TARGET_NOT_GRASPED']*2)
@@ -282,10 +325,16 @@ class Integration(unittest.TestCase):
         for _ in range(20):f.tick()
         self.assertEqual(f.commands,count)
 
+    ## @brief Verify that full retry candidate failures use existing home.
     def test_full_retry_candidate_failures_use_existing_home(self):
         for reason in ('NO_CANDIDATES','IK_FAIL','NO_TARGET_BOUND_GRASPS','CANDIDATE_GEOMETRY_REJECTED','NO_COLLISION_FREE_CANDIDATE: blocked'):
             with self.subTest(reason=reason):
                 f=Fixture('ik_fail');compute=f.compute
+                ## @brief Supply the synthetic replacement behavior used by this regression fixture;
+                #   delegates to `compute`.
+                # @param data Status/measurement mapping accepted by the surrounding adapter. Reads
+                #   `operation`.
+                # @return The computed or retained `result` value.
                 def replacement(data):
                     result=compute(data)
                     if data['operation']=='grasp_plan':result.update(ok=False,reason=reason)
@@ -295,6 +344,7 @@ class Integration(unittest.TestCase):
                 self.assertEqual([r['reason'] for r in f.m.attempt_history],[reason]*2)
                 self.assertEqual(sum(d['operation']=='scan_pose' for k,d in f.effects if k=='compute'),2)
 
+    ## @brief Verify that full retry never bypasses home authority or unknown hold.
     def test_full_retry_never_bypasses_home_authority_or_unknown_hold(self):
         for fault in ('home','authority','hold','scene'):
             with self.subTest(fault=fault):
@@ -320,6 +370,7 @@ class Integration(unittest.TestCase):
                 self.assertIn(f.m.state,('BLOCKED','CANCELLED'))
                 self.assertTrue(all(k=='cancel' for k,d in effects))
 
+    ## @brief Verify that search anchor reacquires and discards old detection.
     def test_search_anchor_reacquires_and_discards_old_detection(self):
         f,request=self.observation_fixture()
         original=copy.deepcopy(f.m.scene_anchor);window=copy.deepcopy(f.m.base_motion_window)
@@ -343,6 +394,7 @@ class Integration(unittest.TestCase):
         f.base['pose'][0]=.52;f.tick(False)
         self.assertEqual(f.m.reason,'SCENE_ANCHOR_DISCONTINUITY')
 
+    ## @brief Verify that search anchor gradual drift then fresh grasp reaches home.
     def test_search_anchor_gradual_drift_then_fresh_grasp_reaches_home(self):
         f,request=self.observation_fixture()
         for _ in range(26):
@@ -356,6 +408,7 @@ class Integration(unittest.TestCase):
         self.assertIsNotNone(f.m.base_motion_window['home_completed_ns'])
         self.assertAlmostEqual(f.m.anchor_diagnostic()['original']['translation_m'],.26)
 
+    ## @brief Verify that search anchor result callback cannot race drift guard.
     def test_search_anchor_result_callback_cannot_race_drift_guard(self):
         f,request=self.observation_fixture();f.base['pose'][0]=.26;f.feed()
         self.assertFalse(f.m.result(f.compute(request),f.now))
@@ -363,6 +416,7 @@ class Integration(unittest.TestCase):
         self.assertTrue(f.m.anchor_recovery['active']);self.assertIsNone(f.m.pending)
         self.assertEqual(f.m.drain(),[])
 
+    ## @brief Verify that search anchor keeps motion tilt epoch authority guards.
     def test_search_anchor_keeps_motion_tilt_epoch_authority_guards(self):
         for failure in ('motion','tilt','epoch','authority','command','arm_moved','grasp_phase'):
             with self.subTest(failure=failure):
@@ -379,6 +433,7 @@ class Integration(unittest.TestCase):
                 self.assertTrue(all(kind=='cancel' for kind,_ in effects))
                 self.assertEqual(f.m.anchor_recovery['attempts'],0)
 
+    ## @brief Verify that search anchor timeout including stale scene and pending compute.
     def test_search_anchor_timeout_including_stale_scene_and_pending_compute(self):
         for mode in ('drifting','missing_scene','pending_compute'):
             with self.subTest(mode=mode):
@@ -393,6 +448,7 @@ class Integration(unittest.TestCase):
                     if f.m.state in TERMINAL:break
                 self.assertEqual(f.m.reason,'SEARCH_ANCHOR_RECOVERY_TIMEOUT')
 
+    ## @brief Verify that search anchor recovery still blocks on live faults.
     def test_search_anchor_recovery_still_blocks_on_live_faults(self):
         for failure in ('tilt','command','epoch','arm_moved','odometry','authority'):
             with self.subTest(failure=failure):
@@ -408,6 +464,7 @@ class Integration(unittest.TestCase):
                 self.assertIn(f.m.state,('BLOCKED','CANCELLED'))
                 self.assertEqual(f.m.base_anchor[0],0.)
 
+    ## @brief Verify that search anchor stability window restarts and does not use repeated scene.
     def test_search_anchor_stability_window_restarts_and_does_not_use_repeated_scene(self):
         f,request=self.observation_fixture();f.base['pose'][0]=.26;f.tick(False)
         f.m.result(f.compute(request),f.now)
@@ -424,6 +481,7 @@ class Integration(unittest.TestCase):
         self.assertTrue(f.m.anchor_recovery['active']);self.assertIsNone(f.m.pending)
         self.assertEqual(f.m.base_anchor[0],0.)
 
+    ## @brief Verify that transient observation retries same pose and new identity.
     def test_transient_observation_retries_same_pose_and_new_identity(self):
         f,request=self.observation_fixture();index=f.m.scan_index;commands=f.commands
         failed=f.compute(request);failed.update(ok=False,reason='RGBD_STALE_OR_REPEATED')
@@ -441,6 +499,7 @@ class Integration(unittest.TestCase):
         self.assertTrue(f.m.result(f.compute(retry),f.now))
         self.assertEqual(f.m.state,'PLAN_GRASP');self.assertIsNone(f.m.recovery_since)
 
+    ## @brief Verify that refinement toggle keeps fresh grasp plan operation.
     def test_refinement_toggle_keeps_fresh_grasp_plan_operation(self):
         for enabled,expected in ((False,'PLAN_GRASP'),(True,'VIEW_REFINEMENT')):
             f,request=self.observation_fixture()
@@ -449,6 +508,7 @@ class Integration(unittest.TestCase):
             self.assertEqual(f.m.state,expected)
             self.assertEqual(f.m.pending['operation'],'refine' if enabled else 'grasp_plan')
 
+    ## @brief Verify that scene lag waits then recovers without cancel.
     def test_scene_lag_waits_then_recovers_without_cancel(self):
         f,request=self.observation_fixture()
         f.perception.update(ready=False,reason='SCENE_SNAPSHOT_STALE:body')
@@ -460,6 +520,7 @@ class Integration(unittest.TestCase):
         f.perception.update(ready=True,reason='READY');f.tick(False)
         self.assertTrue(f.m.result(f.compute(request),f.now));self.assertEqual(f.m.state,'PLAN_GRASP')
 
+    ## @brief Verify that recovered health does not timeout ongoing grasp plan.
     def test_recovered_health_does_not_timeout_ongoing_grasp_plan(self):
         f,detect=self.observation_fixture()
         self.assertTrue(f.m.result(f.compute(detect),f.now))
@@ -479,6 +540,7 @@ class Integration(unittest.TestCase):
         self.assertTrue(f.m.result(f.compute(request),f.now))
         self.assertEqual(f.m.state,'PREGRASP')
 
+    ## @brief Verify that real retry in flight keeps deadline despite ready status.
     def test_real_retry_in_flight_keeps_deadline_despite_ready_status(self):
         f,request=self.observation_fixture()
         failed=f.compute(request);failed.update(ok=False,reason='RGBD_STALE_OR_REPEATED')
@@ -494,6 +556,10 @@ class Integration(unittest.TestCase):
         self.assertEqual(f.m.state,'BLOCKED')
         self.assertTrue(f.m.reason.startswith('OBSERVATION_RECOVERY_TIMEOUT:'))
 
+    ## @brief Supply the synthetic grasp retry fixture behavior used by this regression fixture; delegates
+    #   to `self.observation_fixture`.
+    # @return Tuple of `f`, `retry`, `marker`. None on a bare/no-result return or if execution falls
+    #   through.
     def grasp_retry_fixture(self):
         f,detect=self.observation_fixture()
         f.m.result(f.compute(detect),f.now)
@@ -509,6 +575,7 @@ class Integration(unittest.TestCase):
                     return f,retry,marker
         self.fail('No retry')
 
+    ## @brief Verify that verified retry ends recovery but keeps planning deadline.
     def test_verified_retry_ends_recovery_but_keeps_planning_deadline(self):
         f,retry,marker=self.grasp_retry_fixture();since=f.m.recovery_since
         f.m.cfg['execution']['state_timeout_s']=300.
@@ -526,6 +593,7 @@ class Integration(unittest.TestCase):
         f.now=entered+f.m.cfg['execution']['state_timeout_s']+.1;f.tick(False)
         self.assertEqual(f.m.state,'BLOCKED');self.assertEqual(f.m.reason,'PHASE_TIMEOUT')
 
+    ## @brief Verify that unverified or late retry milestone cannot clear deadline.
     def test_unverified_or_late_retry_milestone_cannot_clear_deadline(self):
         for invalid in ('id','session_id','navigation_session_id','owner_session_id',
                         'goal_revision','operation','before_request','future','late','stale_health','stale_scene'):
@@ -542,6 +610,7 @@ class Integration(unittest.TestCase):
                 self.assertEqual(f.m.recovery_since,since)
                 if invalid=='late':self.assertEqual(f.m.state,'BLOCKED')
 
+    ## @brief Verify that ready status cannot clear recovery with stale measurements.
     def test_ready_status_cannot_clear_recovery_with_stale_measurements(self):
         f,request=self.observation_fixture()
         f.perception.update(ready=False,reason='SCENE_SNAPSHOT_STALE:live_arm');f.tick(False)
@@ -552,6 +621,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(f.m.recovery_since,since)
         self.assertIn('STALE',f.m.recovery_reason)
 
+    ## @brief Verify that recovery is bounded and does not hide authority loss.
     def test_recovery_is_bounded_and_does_not_hide_authority_loss(self):
         for failure in ('timeout','authority','epoch','motion'):
             with self.subTest(failure=failure):
@@ -571,6 +641,7 @@ class Integration(unittest.TestCase):
                 self.assertFalse(f.m.perception_service_ready(f.now))
                 self.assertFalse(f.m.result(f.compute(request),f.now))
 
+    ## @brief Verify that repeated failed frames share one recovery deadline.
     def test_repeated_failed_frames_share_one_recovery_deadline(self):
         f,request=self.observation_fixture();f.m.cfg['execution']['observation_recovery_timeout_s']=.8
         failed=f.compute(request);failed.update(ok=False,reason='RGBD_STALE_OR_REPEATED')
@@ -584,6 +655,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(f.m.state,'BLOCKED')
         self.assertTrue(f.m.reason.startswith('OBSERVATION_RECOVERY_TIMEOUT:'))
 
+    ## @brief Verify that retry covers observe and world grasp plan.
     def test_retry_covers_observe_and_world_grasp_plan(self):
         for op in ('observe_grasp','grasp_plan'):
             with self.subTest(operation=op):
@@ -599,6 +671,7 @@ class Integration(unittest.TestCase):
                         if kind=='compute':operations.append(data['operation'])
                 self.assertEqual(operations,[op])
 
+    ## @brief Verify that recovery preserves nav health lease and blocks new start.
     def test_recovery_preserves_nav_health_lease_and_blocks_new_start(self):
         f,request=self.observation_fixture()
         f.perception.update(ready=False,reason='BODY_TF_STALE_OR_UNBOUND')
@@ -612,12 +685,14 @@ class Integration(unittest.TestCase):
         fresh=Fixture();fresh.perception.update(ready=False,reason='BODY_TF_STALE_OR_UNBOUND')
         fresh.feed();self.assertFalse(fresh.m.perception_service_ready(fresh.now))
 
+    ## @brief Verify that late success does not extend recovery deadline.
     def test_late_success_does_not_extend_recovery_deadline(self):
         f,request=self.observation_fixture();f.m.defer_observation('BODY_TF_STALE_OR_UNBOUND',f.now)
         f.now+=31;result=f.compute(request)
         self.assertFalse(f.m.result(result,f.now));self.assertEqual(f.m.state,'BLOCKED')
         self.assertTrue(f.m.reason.startswith('OBSERVATION_RECOVERY_TIMEOUT:'))
 
+    ## @brief Verify that stale input identifies source and freezes original evidence.
     def test_stale_input_identifies_source_and_freezes_original_evidence(self):
         f=Fixture();f.tick();f.feed()
         f.m.received['owner']=f.now-.31
@@ -630,6 +705,7 @@ class Integration(unittest.TestCase):
         f.tick(False)
         self.assertEqual(f.m.stale_input_diagnostic,d)
 
+    ## @brief Verify that perception silence is identified without relaxing ttl.
     def test_perception_silence_is_identified_without_relaxing_ttl(self):
         f,request=self.observation_fixture()
         f.feed()
@@ -639,6 +715,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(f.m.reason,'PERCEPTION_STATUS_STALE')
         self.assertEqual(f.m.stale_input_diagnostic['stale_sources'],['perception'])
 
+    ## @brief Verify that input diagnostics distinguishes silence decode and producer age.
     def test_input_diagnostics_distinguishes_silence_decode_and_producer_age(self):
         from mission.input_diagnostics import InputDiagnostics
         d=InputDiagnostics();d.tick(1.);d.tick(1.4)
@@ -654,6 +731,7 @@ class Integration(unittest.TestCase):
         d.callback('nav',1.6,1.61,'accepted',{'observed_ns':1600000000},1)
         self.assertEqual(r['callbacks'],2) # frozen report is not a live view
 
+    ## @brief Verify that immediately succeeded goal still waits for zero and settle.
     def test_immediately_succeeded_goal_still_waits_for_zero_and_settle(self):
         f=Fixture();f.tick()
         f.nav['goal']=dict(revision=1,stamp_ns=int((f.now+.01)*1e9),state='SUCCEEDED')
@@ -673,6 +751,7 @@ class Integration(unittest.TestCase):
         self.assertEqual([(kind,data['operation']) for kind,data in effects],[('compute','scan_pose')])
         self.assertEqual(f.commands,0)
 
+    ## @brief Verify that succeeded goal does not bypass identity or failure guards.
     def test_succeeded_goal_does_not_bypass_identity_or_failure_guards(self):
         for case in ('old_revision','old_stamp','wrong_session','cancelled','failed','localization_lost'):
             with self.subTest(case=case):
@@ -686,6 +765,7 @@ class Integration(unittest.TestCase):
                 self.assertEqual(f.m.state,'CANCELLED' if case=='wrong_session' else 'WAIT_GOAL')
                 self.assertFalse(any(kind in ('compute','trajectory') for kind,_ in effects))
 
+    ## @brief Verify that succeeded goal from before localization recovery is not reused.
     def test_succeeded_goal_from_before_localization_recovery_is_not_reused(self):
         f=Fixture();f.tick();f.nav['navigation_ready']=False;f.tick(False)
         f.nav['goal']=dict(revision=1,stamp_ns=int(f.now*1e9),state='SUCCEEDED')
@@ -695,6 +775,7 @@ class Integration(unittest.TestCase):
         f.nav['goal']=dict(revision=2,stamp_ns=int((f.now+.01)*1e9),state='SUCCEEDED')
         f.tick(False);self.assertEqual(f.m.state,'NAVIGATING')
 
+    ## @brief Verify that wait goal nav stale recovers requires new goal.
     def test_wait_goal_nav_stale_recovers_requires_new_goal(self):
         f=Fixture();f.tick();f.feed();f.m.received['nav']=f.now-.601
         effects=f.m.step(f.now,int(f.now*1e9))
@@ -706,6 +787,7 @@ class Integration(unittest.TestCase):
         f.nav['goal']=dict(revision=2,stamp_ns=int((f.now+.01)*1e9),state='REQUESTED')
         f.tick(False);self.assertEqual(f.m.state,'NAVIGATING')
 
+    ## @brief Verify that wait goal soft loss does not latch but owner loss still blocks.
     def test_wait_goal_soft_loss_does_not_latch_but_owner_loss_still_blocks(self):
         f=Fixture();f.tick();f.feed();f.m.received['nav']=f.now-.601
         f.m.step(f.now,int(f.now*1e9));since=f.m.wait_goal_stale_since
@@ -715,9 +797,18 @@ class Integration(unittest.TestCase):
         f=Fixture();f.tick();f.feed();f.m.received['owner']=f.now-.3
         f.m.step(f.now,int(f.now*1e9));self.assertEqual(f.m.state,'BLOCKED')
 
+    ## @brief Verify that closed gripper measurement tolerance is not command expansion.
     def test_closed_gripper_measurement_tolerance_is_not_command_expansion(self):
         from mission.collision import measured_gripper_width
+        ## @brief Expose fixed opening-width geometry for measured-versus-commanded gripper tolerance
+        #   regression.
         class Geometry:
+            ## @brief Supply the synthetic opening width behavior used by this regression fixture; delegates
+            #   to `ValueError`.
+            # @param a Operand used by `0 <= a <= 1`; keep the coordinate convention and units required by
+            #   that expression.
+            # @return The computed or retained `a` value.
+            # @throws ValueError when `outside limits`.
             def opening_width(self,a):
                 if not 0<=a<=1:raise ValueError('outside limits')
                 return a
@@ -727,6 +818,7 @@ class Integration(unittest.TestCase):
         for a in (-tol-1e-6,1.01,float('nan')):
             with self.assertRaises(ValueError):measured_gripper_width(g,a,tol)
 
+    ## @brief Verify that gripper diagnostics do not gate mission.
     def test_gripper_diagnostics_do_not_gate_mission(self):
         # Neither uncertain nor malformed optional telemetry is a grasp/HOME gate.
         for torque in (0.,2.3,float('nan')):
@@ -736,6 +828,7 @@ class Integration(unittest.TestCase):
                 self.assertEqual(f.run(),'GRASP_PRESUMED_SUCCESS')
                 self.assertTrue(f.owner['arm_home_ready'])
 
+    ## @brief Verify that detection weak frames are not mission faults.
     def test_detection_weak_frames_are_not_mission_faults(self):
         from mission.planning import Planning
         from types import SimpleNamespace
@@ -759,10 +852,20 @@ class Integration(unittest.TestCase):
             planner.frame=lambda context:(_ for _ in ()).throw(ValueError('RGBD_STALE_OR_REPEATED'))
             with self.assertRaisesRegex(ValueError,'RGBD_STALE'):planner.detect(None,1)
 
+    ## @brief Verify that search confirms two of five without relaxing geometry.
     def test_search_confirms_two_of_five_without_relaxing_geometry(self):
         from mission.planning import Planning
         from types import SimpleNamespace as NS
         from unittest.mock import patch
+        ## @brief Service the test search confirms two of five without relaxing geometry worker loop through
+        #   `Planning.__new__`.
+        # @param frames Bounded camera candidates or coordinate-frame adapter used by this operation.
+        # @param required Optional minimum required observation count.
+        # @param class_name Synthetic class name used to exercise this fixture specified
+        #   acceptance/rejection branch.
+        # @param confidence Synthetic confidence used to exercise this fixture specified
+        #   acceptance/rejection branch.
+        # @return Tuple of `result`, `planner.compute_metrics`.
         def run(frames,required=2,class_name="cup",confidence=.9):
             planner=Planning.__new__(Planning);planner.cfg=copy.deepcopy(CFG)
             planner.cfg.update(object_class='light blue coffee cup',object_class_aliases=['cup'])
@@ -771,6 +874,11 @@ class Integration(unittest.TestCase):
             planner.camera=NS(K=np.eye(3))
             planner.collision=NS(check_deadline=lambda:None,work_deadline_ns=None)
             planner.frame=lambda context:(None,np.full((5,5),500),{'odom_arm':np.eye(4),'arm_camera':np.eye(4),'capture_mono_ns':time.monotonic_ns()})
+            ## @brief Supply the synthetic detection behavior used by this regression fixture; delegates to
+            #   `np.zeros`.
+            # @param position XYZ position in metres in the coordinate frame stated by the caller.
+            # @return Ordered list of zero entries. Ordered list of `NS(class_name=class_name,
+            #   conf=confidence, mask=mask)`.
             def detection(position):
                 if position is None:return []
                 mask=np.zeros((5,5),bool);mask[position,position]=True
@@ -799,6 +907,7 @@ class Integration(unittest.TestCase):
         result,metrics=run([1,None,1,1,1],required=None)
         self.assertIsNone(result) # refinement still requires consecutive frames
 
+    ## @brief Verify that search speed does not limit grasp motion.
     def test_search_speed_does_not_limit_grasp_motion(self):
         from mission.planning import Planning
         planner=Planning.__new__(Planning);planner.cfg=copy.deepcopy(CFG)
@@ -813,6 +922,7 @@ class Integration(unittest.TestCase):
         planner.cfg['search']['speed_rad_s']=.005
         np.testing.assert_array_equal(regular,planner.samples(start,[target],.1))
 
+    ## @brief Verify that geometric rejection keeps infrastructure reason.
     def test_geometric_rejection_keeps_infrastructure_reason(self):
         from mission.planning import Planning,CandidatePathRejected
         from types import SimpleNamespace
@@ -824,6 +934,7 @@ class Integration(unittest.TestCase):
             self.assertEqual(isinstance(failure.exception,CandidatePathRejected),reason.startswith('COLLISION:'))
             self.assertIn(reason,str(failure.exception))
 
+    ## @brief Verify that object lost after refinement resumes bounded search.
     def test_object_lost_after_refinement_resumes_bounded_search(self):
         f=Fixture();f.start()
         for _ in range(1000):
@@ -842,9 +953,14 @@ class Integration(unittest.TestCase):
         f.m.scan_index=CFG['search']['max_attempts']-1;f.m.next_search(f.now)
         self.assertEqual(f.m.state,'RETURN_HOME');self.assertEqual(f.m.result_after_home,'OBJECT_NOT_FOUND')
 
+    ## @brief Verify that refinement yaw limits and camera axis sign.
     def test_refinement_yaw_limits_and_camera_axis_sign(self):
         from mission.refinement import select_scan_yaw
         for sign in (-1,1):
+            ## @brief Supply the synthetic camera behavior used by this regression fixture; delegates to
+            #   `np.sin`.
+            # @param q Measured or candidate joint-angle vector in radians.
+            # @return Ordered list of `np.sin(0.3 - sign * q)`, `0.4`, `np.cos(0.3 - sign * q)`.
             def camera(q):return [np.sin(.3-sign*q),.4,np.cos(.3-sign*q)]
             q,info=select_scan_yaw(0,camera,-2.5,2.5,.5,.02)
             self.assertAlmostEqual(q,sign*.3,places=6)
@@ -858,6 +974,7 @@ class Integration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'BEHIND_CAMERA'):
             select_scan_yaw(0,lambda q:[0,0,-1],-2,2,.5,.02)
 
+    ## @brief Verify that zero first sweep return zero then home.
     def test_zero_first_sweep_return_zero_then_home(self):
         f=Fixture('not_found');self.assertEqual(f.run(),'OBJECT_NOT_FOUND')
         operations=[data for kind,data in f.effects if kind=='compute']
@@ -879,6 +996,7 @@ class Integration(unittest.TestCase):
         effects=f.tick(False)+f.tick(False) # next timer tick after the 1s boundary
         self.assertTrue(any(kind=='compute' and data['operation']=='detect' for kind,data in effects))
 
+    ## @brief Verify that wide search configuration and motion budget.
     def test_wide_search_configuration_and_motion_budget(self):
         import tempfile,yaml
         from rars01_graspnet.real_grasp_trajectory import joint_motion_samples
@@ -911,10 +1029,16 @@ class Integration(unittest.TestCase):
             path.write_text(yaml.safe_dump({'go2_mission':invalid}))
             with self.assertRaisesRegex(ValueError,'exceeds joint1 limits'):load(path,ROOT)
 
+    ## @brief Compute at using `f.tick` and the supplied data.
+    # @param f F object/mapping supplying `now`, `tick`.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
+    # @return The result produced by `f.tick` after the preceding validation/projection steps.
     def at(self,f,now):
         f.now=now-.02
         return f.tick(False)
 
+    ## @brief Verify that navigation phases and delayed zero ack.
     def test_navigation_phases_and_delayed_zero_ack(self):
         f=Fixture();f.tick();self.assertEqual(f.m.state,'WAIT_GOAL')
         # A velocity status can arrive before the slower goal-status topic.
@@ -948,6 +1072,7 @@ class Integration(unittest.TestCase):
         self.at(f,f.m.goal_reached+f.m.cfg['settle']['timeout_s']+.01)
         self.assertEqual(f.m.state,'BLOCKED');self.assertEqual(f.m.reason,'BASE_ZERO_ACK_TIMEOUT')
 
+    ## @brief Verify that settle 5s and operator boundaries.
     def test_settle_5s_and_operator_boundaries(self):
         f=Fixture();f.start();reached=f.m.goal_reached;f.tick(False);since=f.m.stable_since
         self.at(f,since+4.999)
@@ -980,6 +1105,7 @@ class Integration(unittest.TestCase):
         self.at(f,f.m.goal_reached+f.m.cfg['settle']['timeout_s']+.01)
         self.assertEqual(f.m.reason,'BASE_TILT_UNSAFE')
 
+    ## @brief Verify that coherent anchor 1mm and priority.
     def test_coherent_anchor_1mm_and_priority(self):
         f=Fixture();f.start();f.tick(False);since=f.m.stable_since
         f.base['pose'][0]=.001
@@ -1005,6 +1131,7 @@ class Integration(unittest.TestCase):
         f=Fixture();f.start();f.tick(False);f.now+=1
         f.m.step(f.now,int(f.now*1e9));self.assertEqual(f.m.state,'BLOCKED')
 
+    ## @brief Verify that common base world anchor and discontinuities.
     def test_common_base_world_anchor_and_discontinuities(self):
         cfg=copy.deepcopy(CFG);chain=FrameChain(cfg)
         # Reproduce the previous cloud-consistent derivation from CURRENT YAML
@@ -1078,6 +1205,7 @@ class Integration(unittest.TestCase):
         skew.arm([0.]*7,now-round(cfg['frames']['max_state_skew_s']*1e9)-1,'arm');skew.leg([0.,.8,-1.5]*4,now)
         with self.assertRaisesRegex(ValueError,'SKEW'):skew.snapshot(now)
 
+    ## @brief Verify that historical camera pose keeps live feedback required.
     def test_historical_camera_pose_keeps_live_feedback_required(self):
         from dataclasses import replace
         now=10**9;capture=now-600_000_000
@@ -1097,6 +1225,7 @@ class Integration(unittest.TestCase):
         buffer.arms[-1]=(now,tuple([.2]*7),'restarted')
         with self.assertRaisesRegex(ValueError,'EPOCH'):buffer.snapshot(now,capture)
 
+    ## @brief Verify that camera freshness separate from motor feedback.
     def test_camera_freshness_separate_from_motor_feedback(self):
         from mission.planning import Planning
         from types import SimpleNamespace as NS
@@ -1109,6 +1238,11 @@ class Integration(unittest.TestCase):
         planner.camera=NS(get_frame=lambda:(np.zeros((2,2,3)),np.ones((2,2))),last_frame_timing=timing)
         planner.grasp={'camera':{'fps':30}}
         planner.eye=NS(chain=lambda *args:(np.eye(4),np.eye(4)))
+        ## @brief Compute context using `dict` and the supplied data.
+        # @param capture Synthetic capture used to exercise this fixture specified acceptance/rejection
+        #   branch.
+        # @param ros Synthetic ros used to exercise this fixture specified acceptance/rejection branch.
+        # @return New dictionary with `feedback_ns`, `q`, `odom_mono_ns`, `odom_vehicle` fields.
         def context(capture,ros):
             return dict(feedback_ns=capture,q=[0.]*6,odom_mono_ns=capture,odom_vehicle=np.eye(4))
         with patch('mission.planning.time.time_ns',return_value=10_000_000_000),patch('mission.planning.time.monotonic_ns',return_value=5_000_000_000):
@@ -1119,6 +1253,7 @@ class Integration(unittest.TestCase):
             timing['color_global_ns']=timing['color_system_ns'];timing['depth_global_ns']=timing['depth_system_ns']
             with self.assertRaisesRegex(ValueError,'RGBD_STALE_OR_REPEATED'):planner.frame(context)
 
+    ## @brief Verify that body source ignores unrelated tf writers.
     def test_body_source_ignores_unrelated_tf_writers(self):
         # Real ROS adapter with an in-memory TF buffer: no node, DDS or hardware.
         from mission.ros_scene import ROSBodySource
@@ -1131,9 +1266,22 @@ class Integration(unittest.TestCase):
         msg.header.stamp.sec=1;msg.pose.pose.orientation.w=1.
         owner=[NS(endpoint_gid=b'odom-owner')];offset=[0.];missing=[False]
         topics=[]
+        ## @brief Supply the synthetic writers behavior used by this regression fixture; delegates to
+        #   `topics.append`.
+        # @param topic ROS topic whose source ownership or data is being inspected.
+        # @return The selected success/available result or the explicit fallback from the conditional
+        #   branch.
         def writers(topic):
             topics.append(topic)
             return owner if topic=='/state_estimation' else [NS(endpoint_gid=b'unrelated')]
+        ## @brief Supply the synthetic lookup behavior used by this regression fixture; delegates to
+        #   `ValueError`.
+        # @param parent Synthetic parent used to exercise this fixture specified acceptance/rejection
+        #   branch.
+        # @param child Synthetic child used to exercise this fixture specified acceptance/rejection branch.
+        # @param at Synthetic at used to exercise this fixture specified acceptance/rejection branch.
+        # @return The computed or retained `tf` value.
+        # @throws ValueError when `missing actual TF`.
         def lookup(parent,child,at):
             if missing[0]:raise ValueError('missing actual TF')
             tf=TransformStamped();tf.header.frame_id=parent;tf.child_frame_id=child
@@ -1144,6 +1292,9 @@ class Integration(unittest.TestCase):
         source.diagnostics={};source.last_clock_interval=None
         source.node=NS(get_publishers_info_by_topic=writers,get_clock=lambda:NS(now=lambda:NS(nanoseconds=now)))
         source.buffer=NS(lookup_transform=lookup);source.provider=BodyPoseProvider(CFG)
+        ## @brief Read the requested source through the configured adapter without inventing a new
+        #   measurement timestamp.
+        # @return The result produced by `source.read` after the preceding validation/projection steps.
         def read():
             nonlocal now
             now+=10_000_000
@@ -1162,6 +1313,7 @@ class Integration(unittest.TestCase):
             source.provider=BodyPoseProvider(CFG);missing[0]=True
             with self.assertRaisesRegex(ValueError,'missing actual TF'):read()
 
+    ## @brief Verify that bounded segment revalidation.
     def test_bounded_segment_revalidation(self):
         # Fake geometry backend here tests orchestration, not real clearance.
         # collision_alignment_test separately checks real fail-closed admission.
@@ -1182,12 +1334,21 @@ class Integration(unittest.TestCase):
             last_failure={'reason':'COLLISION:arm:leg'})
         original=dict(trajectory=dict(points=[[0.]*7]*2,collision_context=planner.collision_scene(sample),payload_checked=False,collision_checked=True))
         moved=copy.deepcopy(sample);moved['odom_vehicle']=np.asarray(moved['odom_vehicle']).copy();moved['odom_vehicle'][0,3]+=.001
+        ## @brief Supply the synthetic coherent behavior used by this regression fixture; delegates to
+        #   `BodyPose`.
+        # @param state Measured or synthetic component state supplied to the stated validation/projection
+        #   path.
+        # @return The computed or retained `state` value.
         def coherent(state):
             state['body']=BodyPose(now,now,'nav','synthetic-tf-r1',np.asarray(state['odom_vehicle']).tolist(),planner.frames.body(state['odom_vehicle']).tolist())
             state['scene_snapshot']=SceneSnapshot(state['body'],tuple(state['q7']),tuple(state['legs']),now,now,'arm').data()
             return state
         coherent(moved)
         rebuilds=[]
+        ## @brief Compute rebuild using `dict` and the supplied data.
+        # @param request Identified compute/service request for the current operation.
+        # @param context Measured planning context or launch context consumed by this adapter.
+        # @return New dictionary with `trajectory` fields.
         def rebuild(request,context):
             state=context(0,0);rebuilds.append(state)
             return dict(trajectory=dict(points=[state['q7']]*2,collision_context=planner.collision_scene(state),payload_checked=False,collision_checked=True))
@@ -1217,6 +1378,10 @@ class Integration(unittest.TestCase):
         planner.validate_result(copy.deepcopy(original),lambda *args:arm,request={'operation':'home'})
         self.assertEqual(len(rebuilds),1)
         reads=[]
+        ## @brief Compute changing arm using `coherent` and the supplied data.
+        # @param args Additional positional values forwarded to the existing callable or retained by this
+        #   fixture.
+        # @return The result produced by `coherent` after the preceding validation/projection steps.
         def changing_arm(*args):
             reads.append(None);state=copy.deepcopy(sample)
             state['q'][0]=state['q7'][0]=.03*len(reads)
@@ -1226,6 +1391,7 @@ class Integration(unittest.TestCase):
             planner.validate_result(copy.deepcopy(original),changing_arm,request={'operation':'pregrasp'})
         self.assertEqual(len(rebuilds),1) # no unbounded chase/replan loop
 
+    ## @brief Verify that confirmed scan home is revoked by arm motion.
     def test_confirmed_scan_home_is_revoked_by_arm_motion(self):
         f=Fixture();f.feed()
         self.assertIsNone(f.m.scan_home_plan())
@@ -1236,6 +1402,7 @@ class Integration(unittest.TestCase):
         f.owner['q'][1]=float('nan');f.feed()
         self.assertIsNone(f.m.scan_home_plan())
 
+    ## @brief Verify that scene recovers before scan dispatch and never reuses old plan.
     def test_scene_recovers_before_scan_dispatch_and_never_reuses_old_plan(self):
         f=Fixture();f.start()
         for _ in range(500):
@@ -1264,6 +1431,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(f.m.state,'BLOCKED')
         self.assertIsNone(f.m.retry_operation)
 
+    ## @brief Verify that three branches.
     def test_three_branches(self):
         for branch,end in [('success','GRASP_PRESUMED_SUCCESS'),('not_found','OBJECT_NOT_FOUND'),('ik_fail','GRASP_UNREACHABLE')]:
             f=Fixture(branch);self.assertEqual(f.run(),end)
@@ -1274,6 +1442,7 @@ class Integration(unittest.TestCase):
             for _ in range(10):f.tick()
             self.assertEqual(f.commands,count)
             print(json.dumps(dict(scenario=branch,states=[e['state'] for e in f.m.events],synthetic_trajectory_plans=f.commands,physical_actuator_commands=0)))
+    ## @brief Verify that unverified grasp loss returns home.
     def test_unverified_grasp_loss_returns_home(self):
         f=Fixture();f.start()
         for _ in range(1000):
@@ -1287,6 +1456,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(f.m.state,'GRASP_PRESUMED_SUCCESS')
         self.assertTrue(f.owner['arm_home_ready']);self.assertIsNone(f.m.status(f.now)['object_grasped'])
 
+    ## @brief Verify that trajectory preparation is not heartbeat.
     def test_trajectory_preparation_is_not_heartbeat(self):
         f=Fixture();f.start()
         while f.m.state=='BASE_SETTLE':f.tick(False)
@@ -1311,6 +1481,7 @@ class Integration(unittest.TestCase):
         f.r3['state']='CONTROLLED_STOP';f.tick(False)
         self.assertFalse(f.m.result(result,f.now))
 
+    ## @brief Verify that ready observe never commands grasp or scan.
     def test_ready_observe_never_commands_grasp_or_scan(self):
         f=Fixture();f.m.ready_observe=True;f.start()
         moves=[];computes=[]
@@ -1333,6 +1504,7 @@ class Integration(unittest.TestCase):
         f.r3['state']='CONTROLLED_STOP';f.tick(False)
         self.assertEqual(f.m.state,'CANCELLED')
 
+    ## @brief Verify that replay cancel and stale.
     def test_replay_cancel_and_stale(self):
         f=Fixture();f.nav['goal']=dict(revision=7,stamp_ns=1,state='SUCCEEDED')
         for _ in range(5):f.tick()
@@ -1349,6 +1521,7 @@ class Integration(unittest.TestCase):
         self.assertTrue(any(k=='cancel' for k,_ in effects))
         f=Fixture();f.start();f.owner['owner_session_id']='restarted';f.tick()
         self.assertEqual(f.m.state,'CANCELLED')
+    ## @brief Verify that motion allows body and leg variations.
     def test_motion_allows_body_and_leg_variations(self):
         for change,delta in (('legs',.00001),('legs',.001),('base',.00001),('base',.001),('jump',CFG['frames']['continuity_translation_m']+.001),('tilt',CFG['settle']['max_tilt_rad']+.01)):
             f=Fixture();f.start()
@@ -1370,8 +1543,13 @@ class Integration(unittest.TestCase):
             self.assertEqual(f.m.pending['kind'],'motion')
             self.assertFalse(any(kind=='cancel' for kind,_ in effects))
 
+    ## @brief Verify that tf and health.
     def test_tf_and_health(self):
+        ## @brief Supply deterministic forward kinematics for transform and freshness checks.
         class FK:
+            ## @brief Evaluate forward kinematics for the supplied joint-coordinate angles.
+            # @param q Measured or candidate joint-angle vector in radians.
+            # @return The result produced by `pose_matrix` after the preceding validation/projection steps.
             def forward(self,q):
                 return pose_matrix([.1,.2,.3,0,0,np.sin(.2),np.cos(.2)])
         eye=EyeInHand(CFG['paths']['hand_eye'],FK(),{'xyz_m':[.3,-.2,.1],'rpy_rad':[.1,.2,.3]},.1,fixed_joint(CFG['paths']['arm_description'],'arm_mount_to_base_link'))
@@ -1401,6 +1579,7 @@ class Integration(unittest.TestCase):
         h.graph([b'a',b'b'],180);self.assertFalse(h.valid(190,'nav'));self.assertTrue(h.base_locked)
         self.assertEqual(blockers(CFG),[]);self.assertIsInstance(CFG['physical_enabled'],bool)
 
+    ## @brief Verify that arm geometry tolerance preserves actual pose and leg limits.
     def test_arm_geometry_tolerance_preserves_actual_pose_and_leg_limits(self):
         from mission.collision import validate_geometry_joint
         tol=CFG['collision']['arm_joint_measurement_tolerance_rad']
@@ -1426,6 +1605,7 @@ class Integration(unittest.TestCase):
                     load(path,ROOT)
 
 
+    ## @brief Verify that measured undershoot does not become out of bounds command.
     def test_measured_undershoot_does_not_become_out_of_bounds_command(self):
         from mission.planning import Planning
         planner=Planning.__new__(Planning);planner.cfg=copy.deepcopy(CFG)

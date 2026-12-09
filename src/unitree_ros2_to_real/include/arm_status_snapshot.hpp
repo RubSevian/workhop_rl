@@ -1,13 +1,32 @@
+/**
+ * @file arm_status_snapshot.hpp
+ * @brief Arm status snapshot interfaces, state and value helpers.
+ */
 #pragma once
 #include "r3_commissioning.hpp"
 #include <algorithm>
 #include <cmath>
 namespace sim2real {
+/**
+ * @brief Parsed arm status state and value representation used by this component.
+ */
 struct ParsedArmStatus {
  R3Inputs inputs{};
  std::array<float,6> q{},dq{},target{};
  std::string error;
 };
+/**
+ * @brief Decode the full arm status into the control-side snapshot representation.
+ * @param[in] text Text text used by this operation.
+ * @param[in] home_tolerance Home tolerance value in the representation given by `double
+ *   home_tolerance`.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return Current `result` value.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 inline ParsedArmStatus ParseArmStatus(const std::string& text,double home_tolerance,SafetyTime now) {
  ParsedArmStatus result;
  bool reported_fault=false;
@@ -79,6 +98,20 @@ inline ParsedArmStatus ParseArmStatus(const std::string& text,double home_tolera
 }
 // Call only under the controller lock. Parsing, validation and allocations are
 // finished first. Invalid messages invalidate every arm gate atomically.
+/**
+ * @brief Call only under the controller lock.
+ *
+ * @details Call only under the controller lock. Parsing, validation and allocations are finished
+ *   first. Invalid messages invalidate every arm gate atomically.
+ * @param[in] parsed Parsed exposing `inputs`, `error`, `q`, `dq`, `target`.
+ * @param[in,out] inputs Inputs exposing `ready`, `arm_static_hold`, `arm_home_ready`,
+ *   `arm_control_ready`, `arm_emergency_validated`.
+ * @param[in,out] q Joint or motor position values in radians, in the order and coordinates declared
+ *   by the interface.
+ * @param[in,out] dq Joint or motor angular velocities in rad/s in the declared motor order.
+ * @param[in,out] target Target value or geometry evaluated by this operation; frame and ordering
+ *   follow the declared type.
+ */
 inline void ApplyArmStatus(const ParsedArmStatus& parsed,R3Inputs& inputs,
  std::array<float,6>& q,std::array<float,6>& dq,std::array<float,6>& target) {
  const auto& p=parsed.inputs;

@@ -1,8 +1,19 @@
+/**
+ * @file control_executors_test.cpp
+ * @brief Control executors test assertion fixtures and regression contracts.
+ */
 #include "control_executors.hpp"
 #include <atomic>
 #include <cassert>
 #include <chrono>
 
+/**
+ * @brief Run the assertions and fixtures for control executors contracts.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc,char** argv) {
   using namespace std::chrono_literals;
   rclcpp::init(argc,argv);

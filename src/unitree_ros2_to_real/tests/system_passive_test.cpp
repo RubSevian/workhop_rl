@@ -1,13 +1,29 @@
+/**
+ * @file system_passive_test.cpp
+ * @brief System passive test assertion fixtures and regression contracts.
+ */
 #include "system_fsm_fixture.hpp"
 #include <iostream>
 
+/**
+ * @brief Verify passive packet sentinels, zero gains/torques and the CRC across all motor slots.
+ * @param[in] packet Packet exposing `crc`, `motor_cmd`.
+ */
 static void inspect_passive(const unitree_go::msg::LowCmd& packet){
  const auto bytes=SerializeLowCmd(packet);assert(packet.crc==Go2Crc(std::span(bytes).first(808)));
  const auto baseline=MakeLowCmd({}, {}, {});
  for(int j=0;j<12;++j){const auto& m=packet.motor_cmd[j];assert(m.mode==0&&m.kp==0&&m.kd==0&&m.tau==0);assert(m.q==baseline.motor_cmd[12].q&&m.dq==baseline.motor_cmd[12].dq);}
  for(int j=12;j<20;++j)assert(packet.motor_cmd[j]==baseline.motor_cmd[j]);
 }
+/**
+ * @brief Start stop.
+ * @param f F exposing `ControlledAbort`, `ArmHomeRequestAccepted`.
+ */
 static void start_stop(R3Supervisor& f){enter_active(f);assert(f.ControlledAbort(time_at(6)).success);f.ArmHomeRequestAccepted(true,time_at(6));}
+/**
+ * @brief Run the assertions and fixtures for system passive contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){auto p=system_fixture();p.arm_home_settle_s=0;p.lie_down_s=.02;p.lie_down_settle_s=.004;
  R3Supervisor f(p);start_stop(f);std::optional<PolicyTicket> old;
  int emitted=0;double passive_at=0;

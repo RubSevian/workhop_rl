@@ -1,3 +1,7 @@
+/**
+ * @file go2_mode_switch.cpp
+ * @brief Go2 mode switch component implementation and executable support.
+ */
 #include "go2_motion_mode.hpp"
 #include "output_lease.hpp"
 #include <memory>
@@ -8,6 +12,10 @@
 
 namespace {
 
+/**
+ * @brief Print supported mode-switch options and explicit interface/session examples.
+ * @param[in] executable Executable text used by this operation.
+ */
 void PrintUsage(const char* executable) {
   std::cout
       << "Usage: " << executable << " --interface IFACE [--status | --release-sport-mode | --enable-sport-mode | --session] [--machine-readable]\n"
@@ -23,6 +31,13 @@ void PrintUsage(const char* executable) {
 
 }  // namespace
 
+/**
+ * @brief Initialize this executable and run the sim2real component with its configured interfaces.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc, char** argv) {
   std::string network_interface;
   if (const char* from_environment = std::getenv("GO2_NETWORK_INTERFACE")) {

@@ -1,3 +1,7 @@
+/**
+ * @file motor_crc.h
+ * @brief Motor crc interfaces, state and value helpers.
+ */
 /*****************************************************************
  Copyright (c) 2020, Unitree Robotics.Co.Ltd. All rights reserved.
 ******************************************************************/
@@ -77,7 +81,18 @@ typedef struct
 	uint32_t crc;
 } LowCmd;           
 
+/**
+ * @brief Compute the native word-wise CRC used by the motor command protocol.
+ * @param ptr Ptr value in the representation given by `uint32_t* ptr`.
+ * @param[in] len Len value in the representation given by `uint32_t len`.
+ * @return Current `CRC32` value.
+ */
 uint32_t crc32_core(uint32_t* ptr, uint32_t len);
+/**
+ * @brief Compute the packet CRC using its native protocol word layout.
+ * @param[in,out] msg Incoming middleware message or wire payload; fields are interpreted by this
+ *   callback.
+ */
 void get_crc(unitree_go::msg::LowCmd& msg);
 
 

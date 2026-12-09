@@ -1,3 +1,5 @@
+## @file camera_process.py
+# @brief Camera SDK isolation: only the spawned child opens USB; no actuator access.
 """Camera SDK isolation: only the spawned child opens USB; no actuator access.
 
 The ROS process never executes SDK open/read/close, even in a Python thread.
@@ -12,11 +14,22 @@ import threading
 import time
 
 
+## @brief Detect Linux before applying platform-specific camera-child lifetime handling.
+# @return The result produced by `sys.platform.startswith` after the preceding validation/projection steps.
 def sys_platform_linux():
     import sys
     return sys.platform.startswith("linux")
 
 
+## @brief Open and service the camera only in the isolated child process.
+# @param pipe Existing IPC endpoint carrying bounded requests and replies.
+# @param grasp Selected grasp/camera configuration or candidate geometry.
+# @param stop_timeout Maximum camera-child stop wait in seconds.
+# @param mode Configured camera/adapter processing mode.
+# @param factory Import path or callable constructing the isolated worker/backend resource.
+# @param parent_pid Expected parent process ID used to bind child lifetime.
+# @param frame_wait_timeout_s Maximum camera frame wait in seconds.
+# @param ipc_poll_s Camera IPC polling interval in seconds.
 def _camera_child(pipe, grasp, stop_timeout, mode, factory, parent_pid, frame_wait_timeout_s, ipc_poll_s):
     # Linux camera child must not retain USB if the owning process disappears.
     if sys_platform_linux():
@@ -71,7 +84,19 @@ def _camera_child(pipe, grasp, stop_timeout, mode, factory, parent_pid, frame_wa
         finally:pipe.close()
 
 
+## @brief Own camera IPC and child lifetime without direct actuator access.
 class CameraProcess:
+    ## @brief Spawn the isolated camera owner and wait for its bounded startup/metadata handshake.
+    # @param grasp Selected grasp/camera configuration or candidate geometry.
+    # @param start_timeout_s Maximum worker/camera startup wait in seconds.
+    # @param stop_timeout_s Maximum resource shutdown wait in seconds.
+    # @param processing_mode Configured camera processing mode; the caller retains lifecycle ownership.
+    # @param factory Import path or callable constructing the isolated worker/backend resource.
+    # @param frame_wait_timeout_s Maximum camera frame wait in seconds.
+    # @param ipc_poll_s Camera IPC polling interval in seconds.
+    # @throws ValueError when `Invalid configured camera process timing`.
+    # @throws ValueError when `CAMERA_OPEN_TIMEOUT`.
+    # @throws ValueError when the explicit error branch is reached.
     def __init__(self, grasp, start_timeout_s, stop_timeout_s, processing_mode,
                  factory='drivers.camera:make_camera', *, frame_wait_timeout_s, ipc_poll_s):
         if any(type(v) not in (int,float) or not math.isfinite(v) or v<=0 for v in (start_timeout_s,stop_timeout_s,frame_wait_timeout_s,ipc_poll_s)):
@@ -95,6 +120,7 @@ class CameraProcess:
         except BaseException:
             self.close();raise
 
+    ## @brief Decode bounded camera IPC replies and preserve capture/acquisition timing.
     def _receive(self):
         try:
             from .compute_scheduling import inference_thread_status
@@ -125,6 +151,11 @@ class CameraProcess:
                 if not self.closed and not self.error:self.error='CAMERA_PROCESS_EXITED'
                 self.condition.notify_all()
 
+    ## @brief Describe camera acquisition and IPC age without treating a getter as a new frame.
+    # @param ttl Maximum permitted source/acquisition age in seconds.
+    # @return New dictionary with `ready`, `reason`, `process_alive`, `scheduling`, `acquisition`,
+    #   `ipc_timing`, `error`, `decode_valid`, `ttl_s`, `observed_wall_ns`, `source_timestamps`,
+    #   `color_age_s`, `depth_age_s`, `ipc_health_age_s` fields.
     def diagnostics(self, ttl):
         with self.condition:
             now=time.time_ns();alive=self.process.is_alive()
@@ -154,9 +185,17 @@ class CameraProcess:
                 color_age_s=ages['color_global_ns'],depth_age_s=ages['depth_global_ns'],
                 ipc_health_age_s=(time.monotonic_ns()-received)/1e9 if received else None)
 
+    ## @brief Check whether the latest acquired camera frame satisfies the caller TTL.
+    # @param ttl Maximum permitted source/acquisition age in seconds.
+    # @return The computed or retained `self.diagnostics(ttl)['ready']` value.
     def fresh(self, ttl):
         return self.diagnostics(ttl)['ready']
 
+    ## @brief Return the current decoded RGB-D frame or propagate camera-process failure.
+    # @return Tuple of `color`, `depth`.
+    # @throws ValueError when `RGBD_CLOSED`.
+    # @throws ValueError when the explicit error branch is reached.
+    # @throws ValueError when `RGBD_TIMEOUT`.
     def get_frame(self):
         with self.condition:
             if self.closed:raise ValueError('RGBD_CLOSED')
@@ -173,6 +212,8 @@ class CameraProcess:
             color,depth,self.last_frame_timing=self.frame;self.frame=None
             return color,depth
 
+    ## @brief Stop camera acquisition and release the isolated worker with bounded waits.
+    # @throws RuntimeError when `CAMERA_PROCESS_STOP_TIMEOUT`.
     def close(self):
         with self.condition:
             if self.closed:return

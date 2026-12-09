@@ -1,3 +1,5 @@
+## @file replay_source_guards_test.py
+# @brief Fail before opening any DDS socket/device with unsafe replay environment.
 """Fail before opening any DDS socket/device with unsafe replay environment."""
 import os
 import subprocess

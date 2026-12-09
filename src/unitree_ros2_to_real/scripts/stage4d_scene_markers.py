@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file stage4d_scene_markers.py
+# @brief Visualize named Stage4D MuJoCo environment geoms by parsing the scene XML.
 """Visualize named Stage4D MuJoCo environment geoms by parsing the scene XML."""
 import argparse
 import xml.etree.ElementTree as ET
@@ -7,12 +9,17 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from visualization_msgs.msg import Marker, MarkerArray
 
+## @brief Render named Stage4D MJCF environment geometry as RViz-only markers.
 class SceneMarkers(Node):
+    ## @brief Bind the selected MJCF scene to a visualization-only marker publisher.
+    # @details Uses existing ROS endpoints `/stage4d/scene_markers`.
+    # @param scene Coherent measured body, arm and leg geometry with original source stamps.
     def __init__(self, scene):
         super().__init__('stage4d_scene_markers')
         self.scene = scene
         self.pub = self.create_publisher(MarkerArray, '/stage4d/scene_markers', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.timer = self.create_timer(1.0, self.publish)
+    ## @brief Parse and publish named static scene geometries as RViz markers.
     def publish(self):
         try: root = ET.parse(self.scene).getroot()
         except (OSError, ET.ParseError) as exc:
@@ -33,6 +40,7 @@ class SceneMarkers(Node):
             marker.color.r, marker.color.g, marker.color.b = rgba[:3]; marker.color.a = 0.35
             markers.markers.append(marker)
         self.pub.publish(markers)
+## @brief Parse the selected MJCF scene and publish its named Stage4D environment markers.
 def main():
     parser = argparse.ArgumentParser(); parser.add_argument('--scene', required=True); args, _ = parser.parse_known_args()
     rclpy.init(); node = SceneMarkers(args.scene)

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+## @file run_stage4d_autonomous.sh
+# @brief Run the reference Stage4D launch and scripted D0-D4 navigation cases.
 set -o pipefail
 SCRIPT_PATH=$(readlink -f "${BASH_SOURCE[0]}")
 WORKSHOP_ROOT=$(cd "$(dirname "$SCRIPT_PATH")/../../.." && pwd)
@@ -22,6 +24,7 @@ timeout --signal=INT --kill-after=10s 360s ros2 launch unitree_legged_real stage
   policy_path:="$WORKSPACE_ROOT/weights/policy_1.pt" \
   mujoco_config:=config_go2_rars01_stage4d.yaml rviz:="$RVIZ" report_path:="$TRACE" >"$LOG" 2>&1 &
 LAUNCH_PID=$!
+## @brief Interrupt and reap only the launch process created by this wrapper.
 cleanup() { kill -INT "$LAUNCH_PID" 2>/dev/null || true; wait "$LAUNCH_PID" 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 

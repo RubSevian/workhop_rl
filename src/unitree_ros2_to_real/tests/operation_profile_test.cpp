@@ -1,8 +1,16 @@
+/**
+ * @file operation_profile_test.cpp
+ * @brief Operation profile test assertion fixtures and regression contracts.
+ */
 #include "operation_profile.hpp"
 #include <cassert>
 #include <iostream>
 #include <stdexcept>
 using namespace sim2real;
+/**
+ * @brief Run the assertions and fixtures for operation profile contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){
  for(auto p:{OperationProfile::REMOTE_RL,OperationProfile::FULL_NAVIGATION_MISSION}){
   assert(ParseOperationProfile(OperationProfileName(p))==p);const auto c=ResolveOperationCapabilities(p);

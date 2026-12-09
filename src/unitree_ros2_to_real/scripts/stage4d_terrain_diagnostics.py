@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file stage4d_terrain_diagnostics.py
+# @brief Terrain statistics plus truthful, visualization-only planner terrain splits.
 """Terrain statistics plus truthful, visualization-only planner terrain splits."""
 import math
 import rclpy
@@ -8,7 +10,12 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
 
+## @brief Report terrain samples and publish truthful visualization-only planner terrain subsets.
 class TerrainDiagnostics(Node):
+    ## @brief Subscribe to terrain/planner observations and create diagnostic-only terrain-cloud outputs.
+    # @details Uses existing ROS endpoints `/stage4d/terrain_diagnostics`,
+    #   `/stage4d/localplanner_obstacles_viz`, `/stage4d/far_free_viz`, `/stage4d/far_obstacles_viz`,
+    #   `/terrain_map`, `/terrain_map_ext`, `/far/planner_status`, `/local_planner/status`.
     def __init__(self):
         super().__init__('stage4d_terrain_diagnostics')
         self.sensor_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -28,6 +35,8 @@ class TerrainDiagnostics(Node):
         self.create_subscription(DiagnosticArray, '/local_planner/status', self.local_status, retained)
         self.create_timer(1.0, self.publish)
 
+    ## @brief Retain the FAR terrain split and threshold facts used by visualization diagnostics.
+    # @param message Received message or diagnostic text consumed by this adapter. Reads `status`.
     def far_status(self, message):
         for status in message.status:
             if status.name == 'far_planner':
@@ -35,6 +44,8 @@ class TerrainDiagnostics(Node):
                 try: self.free_z = float(values['far_terrain_free_z'])
                 except (KeyError, ValueError): pass
 
+    ## @brief Retain local-planner terrain classification settings for truthful diagnostic splits.
+    # @param message Received message or diagnostic text consumed by this adapter. Reads `status`.
     def local_status(self, message):
         for status in message.status:
             if status.name == 'local_planner':
@@ -42,11 +53,20 @@ class TerrainDiagnostics(Node):
                 try: self.local_obstacle_height = float(values['obstacle_height_threshold'])
                 except (KeyError, ValueError): pass
 
+    ## @brief Build a diagnostic point cloud using the supplied original header and measured points.
+    # @param header Original ROS header retained by the diagnostic point cloud.
+    # @param points Ordered trajectory or geometry samples used by the stated checker.
+    # @return The result produced by `point_cloud2.create_cloud_xyz32` after the preceding
+    #   validation/projection steps.
     @staticmethod
     def make_cloud(header, points):
         # x/y/z-only PointCloud2 preserves the original frame/stamp and is for RViz only.
         return point_cloud2.create_cloud_xyz32(header, points)
 
+    ## @brief Project measured terrain points into the configured diagnostic ground/obstacle split.
+    # @param topic ROS topic whose source ownership or data is being inspected.
+    # @param message Received message or diagnostic text consumed by this adapter. Reads `fields`,
+    #   `header`.
     def cloud(self, topic, message):
         names = {field.name for field in message.fields}
         fields = ('x', 'y', 'z', 'intensity') if 'intensity' in names else ('x', 'y', 'z')
@@ -76,18 +96,31 @@ class TerrainDiagnostics(Node):
             self.far_free_pub.publish(self.make_cloud(message.header, free))
             self.far_obstacle_pub.publish(self.make_cloud(message.header, obstacles))
 
+    ## @brief Compute the requested empirical quantile from recorded finite samples.
+    # @param values Observed numeric/status values used by this diagnostic or geometry calculation.
+    # @param p Quantile fraction used to select the nearest ordered sample, normally between zero and one.
+    # @return Selected numeric sample formatted to six decimals, or N/A for an empty sequence.
     @staticmethod
     def percentile(values, p):
         if not values: return 'N/A'
         values = sorted(values)
         return f'{values[min(len(values) - 1, round((len(values) - 1) * p))]:.6f}'
 
+    ## @brief Project the currently retained state and diagnostic counters without performing a new
+    #   measurement.
+    # @param topic ROS topic whose source ownership or data is being inspected.
+    # @param data Status/measurement mapping accepted by the surrounding adapter. Reads `points`,
+    #   `frame_id`, `stamp`.
+    # @return The computed or retained `status` value.
     def status(self, topic, data):
         status = DiagnosticStatus()
         status.name = f'stage4d_terrain{topic}'; status.hardware_id = 'stage4d'
         status.level = DiagnosticStatus.OK if data else DiagnosticStatus.WARN
         status.message = 'terrain statistics and visualization split available' if data else 'waiting for terrain topic'
         values = []
+        ## @brief Append one measured terrain diagnostic key/value pair.
+        # @param key Retained field or transform-sample identity selecting the requested evidence.
+        # @param value Measured/configured value checked or projected by this helper.
         def add(key, value): values.append(KeyValue(key=key, value=str(value)))
         if not data:
             for key in ('frame_id', 'stamp', 'point_count', 'intensity_lt_far_terrain_free_z',
@@ -113,12 +146,14 @@ class TerrainDiagnostics(Node):
         else: add('localplanner_obstacle_point_count', 'N/A')
         status.values = values; return status
 
+    ## @brief Publish retained terrain statistics without changing planner collision/admission settings.
     def publish(self):
         message = DiagnosticArray(); message.header.stamp = self.get_clock().now().to_msg()
         message.status = [self.status('/terrain_map', self.latest.get('/terrain_map')),
                           self.status('/terrain_map_ext', self.latest.get('/terrain_map_ext'))]
         self.publisher.publish(message)
 
+## @brief Spin the terrain statistics and visualization-only point-cloud split diagnostics.
 def main():
     rclpy.init(); node = TerrainDiagnostics()
     try: rclpy.spin(node)

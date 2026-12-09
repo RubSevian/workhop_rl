@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file grasp_perception.py
+# @brief Perception/planning process, with a bounded work queue and no serial SDK.
 """Perception/planning process, with a bounded work queue and no serial SDK.
 
 Model inference runs in child processes; ROS health remains in this process.
@@ -40,8 +42,16 @@ from mission.short_journal import make_short_journal
 from mission.publisher_cache import EndpointCache
 from mission.compute_scheduling import thread_counters,thread_elapsed
 
+## @brief Own bounded perception/planning work and ROS status transport without owning motor output.
 class Perception(Node):
     shutdown_budget_s=12. # Includes bounded model/camera worker teardown before DDS.
+    ## @brief Create planning queues, producer-identity caches and timestamped scene adapters.
+    # @details Uses existing ROS endpoints `/rars01/mission/perception_health`, `/rars01/mission/computed`,
+    #   `/rars01/mission/compute_receipt`, `/rars01/joint_states`, `/state_estimation`,
+    #   `/go2/scene/leg_samples`, `/lowstate`, `/go2/navigation/status`, `/rars01/mission/compute`,
+    #   `/go2/locomotion_status`, `/go2/mission/status`.
+    # @throws ValueError when `invalid test_mode`.
+    # @throws ValueError when `ARM_STATE_TRANSPORT`.
     def __init__(self):
         super().__init__('rars01_grasp_perception')
         self.last_leg_tick=None
@@ -114,6 +124,9 @@ class Perception(Node):
             self.worker_thread.start()
         elif physical:self.reason='PHYSICAL_NOT_READY:'+','.join(blockers(self.cfg))
 
+    ## @brief Observe locomotion authority for perception admission without changing control state.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `data`.
     def r3_status(self,msg):
         if not self.publisher_cache.unique('/go2/locomotion_status',time.monotonic_ns()):return
         try:
@@ -127,6 +140,7 @@ class Perception(Node):
             self.cancel_thread.start()
         except (ValueError,KeyError,TypeError):return
 
+    ## @brief Cancel task inference and retain the geometry needed for controlled HOME planning.
     def cancel_task_perception(self):
         backend=self.backend
         if backend is None:return # Startup worker checks the latch before release.
@@ -137,6 +151,8 @@ class Perception(Node):
         except Exception as error:
             self.get_logger().error('VISION_STOP_FAILED:'+str(error))
 
+    ## @brief Request task-model reload after the controlled-stop phase ends.
+    # @throws RuntimeError when `PRELOAD_CHECKS_INCOMPLETE`.
     def resume_task_perception(self):
         # Only the planning worker calls this after confirmed output stop.
         # Re-preload models for a later operator session; no actuator command.
@@ -156,6 +172,8 @@ class Perception(Node):
             self.vision_cancel_complete=False;self.controlled_stop=False
         finally:self.vision_reloading=False
 
+    ## @brief Admit measured owner feedback into the planning scene with its original receipt time.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative.
     def owner(self,msg):
         if not self.publisher_cache.unique(self.owner_topic,time.monotonic_ns()):
             with self.lock:self.home_owner=None
@@ -189,9 +207,14 @@ class Perception(Node):
             with self.lock:self.home_owner=None
             return
 
+    ## @brief Queue measured body poses for same-time transform pairing.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative.
     def odom(self,msg):
         self.body_source.push_batch(self.odometry_subscription,msg)
 
+    ## @brief Track NAV readiness and localization-session identity for scene admission.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `data`.
     def nav_status(self,msg):
         if not self.publisher_cache.unique('/go2/navigation/status',time.monotonic_ns()):return
         try:
@@ -203,6 +226,8 @@ class Perception(Node):
                 self.last_navigation_stamp=stamp
         except (ValueError,KeyError,TypeError):return
 
+    ## @brief Consume a bounded batch of typed leg measurements for coherent planning geometry.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative.
     def leg_batch(self,msg):
         if not self.publisher_cache.unique('/go2/scene/leg_samples',time.monotonic_ns()):return
         latest=None
@@ -211,6 +236,8 @@ class Perception(Node):
                 with self.lock:self.native_leg_input.apply(batch,time.monotonic_ns())
             except (ValueError,TypeError):continue
 
+    ## @brief Project the measured leg state required by collision geometry.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative.
     def lowstate(self,msg):
         if not self.publisher_cache.unique('/lowstate',time.monotonic_ns()):return
         try:tick,q=self.leg_reader.read(msg)
@@ -221,7 +248,11 @@ class Perception(Node):
             try:self.scene_buffer.leg(q,time.monotonic_ns())
             except ValueError:self.scene_error='INVALID_LEG_SNAPSHOT'
 
+    ## @brief Refresh authoritative producer identities before admitting planning inputs.
     def refresh_publisher_cache(self):
+        ## @brief Bind the owner snapshot to the refreshed unique publisher endpoint identity.
+        # @param started Original host-monotonic operation start time in seconds.
+        # @param values Observed numeric/status values used by this diagnostic or geometry calculation.
         def bind_owner(started,values):
             endpoints=values.get('/state_estimation',())
             if len(endpoints)!=1:return
@@ -236,8 +267,22 @@ class Perception(Node):
         # publishing the fresh graph row, so a worker cannot combine them.
         self.publisher_cache.refresh(self.get_publishers_info_by_topic,before_publish=bind_owner)
 
+    ## @brief Select measured planning context at the requested camera exposure time.
+    # @param capture_ns Fixed camera exposure timestamp in ROS nanoseconds; waiting must not move this
+    #   timestamp.
+    # @param ros_ns ROS clock time in nanoseconds, distinct from host-monotonic receipt time.
+    # @param wait Whether measured-context selection may wait within the existing bounded exposure-age
+    #   contract.
+    # @return New dictionary with `capture_ns`, `capture_ros_ns`, `feedback_ns`, `q`, `q7`, `legs`,
+    #   `legs_ns`, `owner_session_id`, `odom_mono_ns`, `odom_vehicle`, `body`, `scene_snapshot`, `home_owner`
+    #   fields.
     def sample_context(self,capture_ns,ros_ns,*,wait=True):
         owner_snapshot=None
+        ## @brief Read the requested source through the configured adapter without inventing a new
+        #   measurement timestamp.
+        # @return The result produced by `self.scene_buffer.snapshot` after the preceding
+        #   validation/projection steps.
+        # @throws ValueError when the explicit error branch is reached.
         def read():
             nonlocal owner_snapshot
             # Waiting for a delayed exposure remains cancellable on every poll.
@@ -279,6 +324,9 @@ class Perception(Node):
                     owner_session_id=snapshot.owner_session_id,odom_mono_ns=body.mono_ns,
                     odom_vehicle=body.map_vehicle,body=body,scene_snapshot=snapshot.data(),home_owner=owner_snapshot)
 
+    ## @brief Observe coordinator status to cancel stale work and manage camera intent.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `data`.
     def mission_status(self,msg):
         if not self.publisher_cache.unique('/go2/mission/status',time.monotonic_ns()):return
         try:
@@ -291,6 +339,10 @@ class Perception(Node):
             self.compute_cancel.observe(status)
         except (ValueError,KeyError,TypeError):return
 
+    ## @brief Validate one compute request identity and queue only currently admissible work.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `data`.
+    # @throws ValueError when `oversized`.
     def request(self,msg):
         from mission.compute_admission import receipt,request_max_age
         callback_started_ns=time.monotonic_ns()
@@ -332,6 +384,7 @@ class Perception(Node):
                     request_age_s=ack['request_age_s'],request_max_age_s=max_age,request_bytes=len(msg.data.encode('utf-8')))
         except (ValueError,KeyError,TypeError,queue.Full):return
 
+    ## @brief Apply the latest camera-lifecycle intent outside motor-control execution.
     def service_camera_intent(self):
         # Only this worker starts/stops the camera in normal operation.
         # No blocking camera startup inside a ROS subscription callback.
@@ -346,6 +399,11 @@ class Perception(Node):
             elif not self.camera_wanted and self.backend.camera_mode=='active':
                 self.backend.pause_camera()
 
+    ## @brief Service planning jobs on the configured non-RT worker with cancellable source checks.
+    # @throws RuntimeError when `PRELOAD_CHECKS_INCOMPLETE`.
+    # @throws ValueError when `INVALID_COMPUTE_DEADLINE`.
+    # @throws ValueError when `HOME_DEADLINE_MISSING`.
+    # @throws ValueError when `HOME_EXECUTION_DEADLINE_EXCEEDED`.
     def work(self):
         camera_lifecycle=None
         try:
@@ -358,6 +416,10 @@ class Perception(Node):
             self.inference_thread_info=inference_thread_status()
             self.get_logger().info('PLANNING_THREAD '+json.dumps(self.inference_thread_info))
             from mission.planning import Planning
+            ## @brief Abort initialization on shutdown; otherwise publish the actual initialization stage to
+            #   the retained reason and log.
+            # @param stage Planning/health stage label retained in diagnostics.
+            # @throws RuntimeError when `PERCEPTION_SHUTDOWN`.
             def progress(stage):
                 if self.stop_event.is_set():raise RuntimeError('PERCEPTION_SHUTDOWN')
                 self.reason='INITIALIZING:'+stage
@@ -465,6 +527,9 @@ class Perception(Node):
                 except Exception as error:self.get_logger().error(str(error))
             if camera_lifecycle is not None:camera_lifecycle.close()
 
+    ## @brief Stop planning and camera resources before destroying this ROS node.
+    # @return The result produced by `super().destroy_node` after the preceding validation/projection
+    #   steps.
     def destroy_node(self):
         if getattr(self,'traceback_watchdog',None) is not None:
             self.traceback_watchdog.close()
@@ -492,6 +557,7 @@ class Perception(Node):
         if journal is not None:journal.close()
         return super().destroy_node()
 
+    ## @brief Publish queued planning completions without reviving cancelled request identities.
     def publish_completed(self):
         # Executor-owned: does not update scene or refresh the result timestamp.
         try:out,encoded=self.completed.get_nowait()
@@ -511,11 +577,14 @@ class Perception(Node):
                 completed_ns=out['observed_ns'],queued_ns=queued_ns,publish_started_ns=published_ns,
                 queue_wait_s=(published_ns-queued_ns)/1e9)
 
+    ## @brief Refresh planning-worker supervision between bounded heavy stages.
+    # @param stage Planning/health stage label retained in diagnostics.
     def health_checkpoint(self,stage):
         now=time.monotonic_ns()
         self.health_stage_times[self.health_stage]=(now-self.health_stage_ns)/1e9
         self.health_stage=stage;self.health_stage_ns=now
 
+    ## @brief Service completed work, camera intent and perception health publication.
     def tick(self):
         tick_started=time.monotonic_ns()
         self.health_checkpoint('subscriptions')
@@ -616,6 +685,7 @@ class Perception(Node):
                     stages=dict(self.health_stage_times),active_request_id=self.last_request)
         self.health_checkpoint('idle')
 
+## @brief Run perception/planning through the shared ROS adapter with its bounded worker lifecycle.
 def main():
     from mission.ros_main import spin
     spin(Perception)

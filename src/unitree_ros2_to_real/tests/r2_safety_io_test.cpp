@@ -1,3 +1,7 @@
+/**
+ * @file r2_safety_io_test.cpp
+ * @brief R2 safety io test assertion fixtures and regression contracts.
+ */
 #include "safety_io.hpp"
 #include "gamepad.hpp"
 #include <cassert>
@@ -6,11 +10,26 @@
 #include <iostream>
 #include <limits>
 using namespace sim2real;
+/**
+ * @brief Construct a synthetic steady-clock instant at the supplied elapsed seconds for offline
+ *   evidence checks.
+ * @param[in] s S value in the representation given by `double s`.
+ * @return The `SafetyTime` result computed from the accepted input values.
+ */
 SafetyTime t(double s){return SafetyTime{}+std::chrono::duration_cast<SafetyClock::duration>(std::chrono::duration<double>(s));}
+/**
+ * @brief Build a valid serial-feedback fixture frame containing the requested sequence marker and
+ *   CRC.
+ * @param[in] mask Mask value in the representation given by `uint16_t mask`.
+ * @return Current `raw` value.
+ */
 std::array<uint8_t,40> packet(uint16_t mask) {
  unitree::common::REMOTE_DATA_RX rx{};rx.RF_RX.btn.value=mask;
  std::array<uint8_t,40> raw{};std::memcpy(raw.data(),&rx.RF_RX,40);return raw;
 }
+/**
+ * @brief Verify remote rl with the assertions in this regression fixture.
+ */
 void remote_rl() {
  using namespace unitree::common;
  assert(sizeof(xKeySwitchUnion)==2&&sizeof(REMOTE_DATA_RX)==40&&sizeof(xRockerBtnDataStruct)==40);
@@ -44,8 +63,20 @@ void remote_rl() {
   RemoteSafety no;auto raw=packet(partial);for(double s:{0.,.2,.4,.6,.8}){no.Receive(raw,t(s));assert(!no.Poll(t(s)));}
  }
 }
+/**
+ * @brief Construct the fully ready safety-admission fixture.
+ * @return The `SafetyReadiness` result computed from the accepted input values.
+ */
 SafetyReadiness ready() {return {true,true,true,true,true,true,true,true,true,true};}
+/**
+ * @brief Advance the offline safety fixture from takeover intent through its readiness transitions.
+ * @param f F exposing `TakeoverRequest`, `Update`.
+ * @param[in] r R value in the representation given by `const SafetyReadiness& r`.
+ */
 void advance(SafetyFsm& f,const SafetyReadiness& r){f.TakeoverRequest();f.Update(r,t(0));f.Update(r,t(0));f.Update(r,t(0));f.Update(r,t(0));}
+/**
+ * @brief Verify fsm test with the assertions in this regression fixture.
+ */
 void fsm_test() {
  assert(InterpretSportServiceStatus(0)==SportMode::ACTIVE);
  assert(InterpretSportServiceStatus(1)==SportMode::RELEASED);
@@ -72,6 +103,9 @@ void fsm_test() {
  f.Fault();f.Disarm();f.TakeoverRequest();f.Update(r,t(0));assert(f.state()==SafetyState::FAULT_LATCHED);assert(!f.AllowsOutput(r,t(0)));
  SafetyFsm fault;auto bad=r;bad.no_fault=false;fault.Update(bad,t(0));assert(fault.state()==SafetyState::FAULT_LATCHED);
 }
+/**
+ * @brief Verify lowstate test with the assertions in this regression fixture.
+ */
 void lowstate_test() {
  LowStateReader read;unitree_go::msg::LowState msg{};msg.imu_state.quaternion={1,2,3,4};msg.imu_state.gyroscope={5,6,7};
  for(int i=0;i<20;++i){msg.motor_state[i].q=.1F*i;msg.motor_state[i].dq=-.2F*i;}
@@ -91,6 +125,9 @@ void lowstate_test() {
  assert(read.snapshot().rejection==LowStateRejection::ZERO_QUATERNION);
  assert(std::string(LowStateRejectionName(read.snapshot().rejection))=="zero_quaternion");
 }
+/**
+ * @brief Verify lowcmd test with the assertions in this regression fixture.
+ */
 void lowcmd_test() {
  std::array<float,12> q{},kp{},kd{};
  for(int i=0;i<12;++i){q[i]=(i+1)*.125F;kp[i]=20+i;kd[i]=1+i*.125F;}
@@ -122,4 +159,8 @@ void lowcmd_test() {
  UnitreeLowCmdTransport disconnected({});assert(!disconnected.Ready());assert(!disconnected.Send(next,f,r,t(0)));
  bool throws=false;q[0]=4;try{MakeLowCmd(q,kp,kd);}catch(const std::exception&){throws=true;}assert(throws);
 }
+/**
+ * @brief Run the assertions and fixtures for r2 safety io contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){remote_rl();fsm_test();lowstate_test();lowcmd_test();std::cout<<"PASS SDK ABI/all 16 buttons, 0x0122 hold/watchdogs; FSM all gates; LowState; LowCmd CRC 0xc0fb03a5, mock only\n";}

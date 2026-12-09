@@ -1,3 +1,5 @@
+## @file detection_delivery_test.py
+# @brief Delayed detection recovery must never adopt an old target or move the arm.
 """Delayed detection recovery must never adopt an old target or move the arm."""
 import json
 import queue
@@ -13,12 +15,18 @@ from mission.compute_cancel import ComputeCancellation
 import pytest
 
 
+## @brief Supply the synthetic search behavior used by this regression fixture; delegates to
+#   `integration.Integration().observation_fixture`.
+# @return Tuple of `f`, `r`.
 def search():
     f,r=integration.Integration().observation_fixture()
     f.effects.clear();f.m.effects.clear()
     return f,r
 
 
+## @brief Verify that configured 500ms boundary and recorded delays.
+# @param age Original status observation age in seconds.
+# @param found Synthetic found used to exercise this fixture specified acceptance/rejection branch.
 @pytest.mark.parametrize('age',(.394169952,.428900672,.499,.500,.500000001,.501))
 @pytest.mark.parametrize('found',(False,True))
 def test_configured_500ms_boundary_and_recorded_delays(age,found):
@@ -38,6 +46,7 @@ def test_configured_500ms_boundary_and_recorded_delays(age,found):
         assert not any(kind=='trajectory' for kind,_ in f.m.effects)
 
 
+## @brief Verify that stale positive is discarded and only one fresh request is allowed.
 def test_stale_positive_is_discarded_and_only_one_fresh_request_is_allowed():
     f,request=search();r=f.compute(request)
     f.now+=.50;f.feed()
@@ -57,6 +66,7 @@ def test_stale_positive_is_discarded_and_only_one_fresh_request_is_allowed():
     assert f.m.object_anchor is None and since is not None
 
 
+## @brief Verify that cancel prevents retry and late target admission.
 def test_cancel_prevents_retry_and_late_target_admission():
     f,request=search();r=f.compute(request);f.now+=.50;f.feed()
     f.m.result(r,f.now);f.m.cancel(f.now,'OPERATOR_CANCEL')
@@ -65,6 +75,7 @@ def test_cancel_prevents_retry_and_late_target_admission():
     assert not f.m.result(r,f.now) and f.m.object_anchor is None
 
 
+## @brief Verify that retry requires zero command and has existing recovery deadline.
 def test_retry_requires_zero_command_and_has_existing_recovery_deadline():
     for fail in ('motion','deadline'):
         f,request=search();r=f.compute(request);f.now+=.50;f.feed();f.m.result(r,f.now)
@@ -75,6 +86,7 @@ def test_retry_requires_zero_command_and_has_existing_recovery_deadline():
         assert not any(k=='compute' for k,_ in effects)
 
 
+## @brief Verify that delivery preserves completion timestamp and honors cancellation.
 def test_delivery_preserves_completion_timestamp_and_honors_cancellation():
     for cancelled in (False,True):
         sent=[];cancel=ComputeCancellation()
@@ -91,6 +103,7 @@ def test_delivery_preserves_completion_timestamp_and_honors_cancellation():
             assert sent[0]['observed_ns']==1 and sent[0]['publish_started_ns']>1
 
 
+## @brief Verify that prepared motion is not current after cancel or replacement.
 def test_prepared_motion_is_not_current_after_cancel_or_replacement():
     f,_=search();f.m.pending=None
     f.m.request('scan_step',f.now)

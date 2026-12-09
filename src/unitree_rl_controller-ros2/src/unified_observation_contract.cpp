@@ -1,3 +1,7 @@
+/**
+ * @file unified_observation_contract.cpp
+ * @brief Unified observation contract component implementation and executable support.
+ */
 #include "unified_observation_contract.hpp"
 
 #include <cmath>
@@ -7,26 +11,55 @@
 namespace go2_rars01 {
 
 namespace {
+/**
+ * @brief Construct the default policy leg-joint pose in its declared order.
+ * @return The `torch::Tensor` result computed from the accepted input values.
+ */
 torch::Tensor DefaultLegPose() {
   return torch::tensor({0.1F, 0.8F, -1.5F,
                         -0.1F, 0.8F, -1.5F,
                          0.1F, 0.8F, -1.5F,
                         -0.1F, 0.8F, -1.5F}, torch::kFloat32);
 }
+/**
+ * @brief Check whether the tensor is a CPU floating-point vector in the required representation.
+ * @param[in] value Value exposing `defined`, `device`, `scalar_type`, `is_contiguous`.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool CpuFloatVector(const torch::Tensor& value) {
   return value.defined() && value.device().is_cpu() &&
          value.scalar_type()==torch::kFloat32 && value.is_contiguous();
 }
 }  // namespace
 
+/**
+ * @brief Construct UnifiedObservationContract from the supplied dependencies and initial
+ *   configuration.
+ */
 UnifiedObservationContract::UnifiedObservationContract()
     : default_leg_pos_(DefaultLegPose()) {}
 
+/**
+ * @brief Construct UnifiedObservationContract from the supplied dependencies and initial
+ *   configuration.
+ * @param[in] default_leg_pos Default leg pos value in the representation given by `const
+ *   torch::Tensor& default_leg_pos`.
+ * @param[in] scales Scales value in the representation given by `const UnifiedObservationScales&
+ *   scales`.
+ */
 UnifiedObservationContract::UnifiedObservationContract(
     const torch::Tensor& default_leg_pos, const UnifiedObservationScales& scales) {
   Configure(default_leg_pos, scales);
 }
 
+/**
+ * @brief Validate and retain the policy default pose and observation scaling settings.
+ * @param[in] default_leg_pos Default leg pos exposing `to`.
+ * @param[in] scales Scales exposing `ang_vel`, `dof_pos`, `dof_vel`, `clip_observations`,
+ *   `command`.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ */
 void UnifiedObservationContract::Configure(const torch::Tensor& default_leg_pos,
                                            const UnifiedObservationScales& scales) {
   RequireVector(default_leg_pos, Dimensions::LegPos, "default_leg_pos");
@@ -43,6 +76,15 @@ void UnifiedObservationContract::Configure(const torch::Tensor& default_leg_pos,
   initialized_ = false;
 }
 
+/**
+ * @brief Reject a tensor that does not match the required CPU vector shape and representation.
+ * @param[in] value Value exposing `defined`, `dim`, `numel`, `data_ptr`.
+ * @param[in] size Size value in the representation given by `int size`.
+ * @param[in] name Name text used by this operation.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ */
 void UnifiedObservationContract::RequireVector(const torch::Tensor& value, int size,
                                                const char* name) {
   if (!value.defined() || value.dim() != 1 || value.numel() != size) {
@@ -60,6 +102,13 @@ void UnifiedObservationContract::RequireVector(const torch::Tensor& value, int s
   }
 }
 
+/**
+ * @brief Normalize an x,y,z,w quaternion and project the world gravity direction into body
+ *   coordinates.
+ * @param[in] quaternion Quaternion exposing `to`.
+ * @return The `torch::Tensor` result computed from the accepted input values.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ */
 torch::Tensor UnifiedObservationContract::ProjectedGravity(const torch::Tensor& quaternion) {
   RequireVector(quaternion, 4, "base_quat");
   auto q = quaternion.to(torch::kFloat32);
@@ -80,6 +129,13 @@ torch::Tensor UnifiedObservationContract::ProjectedGravity(const torch::Tensor& 
          q_vec * torch::dot(q_vec, gravity_world) * 2.0F;
 }
 
+/**
+ * @brief Build frame.
+ * @param[in] state State snapshot consumed or populated by this operation; ownership is determined
+ *   by the parameter qualifiers.
+ * @return The `torch::Tensor` result computed from the accepted input values.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ */
 torch::Tensor UnifiedObservationContract::BuildFrame(const UnifiedObservationState& state) const {
   RequireVector(state.ang_vel, Dimensions::BaseAngVel, "ang_vel");
   RequireVector(state.command, Dimensions::Command, "command");
@@ -142,16 +198,28 @@ torch::Tensor UnifiedObservationContract::BuildFrame(const UnifiedObservationSta
   return torch::clamp(frame, -scales_.clip_observations, scales_.clip_observations);
 }
 
+/**
+ * @brief Reject an observation frame that violates the configured policy frame contract.
+ * @param[in] frame Frame value in the representation given by `const torch::Tensor& frame`.
+ */
 void UnifiedObservationContract::RequireFrame(const torch::Tensor& frame) const {
   RequireVector(frame, Dimensions::ActorFrame, "actor frame");
 }
 
+/**
+ * @brief Clear the current episode state so previous observations cannot complete a new episode.
+ * @param[in] first_frame First frame exposing `to`.
+ */
 void UnifiedObservationContract::Reset(const torch::Tensor& first_frame) {
   RequireFrame(first_frame);
   frames_.fill(first_frame.to(torch::kFloat32).contiguous().clone());
   initialized_ = true;
 }
 
+/**
+ * @brief Append an observation frame to the bounded policy history.
+ * @param[in] frame Frame exposing `to`.
+ */
 void UnifiedObservationContract::Insert(const torch::Tensor& frame) {
   RequireFrame(frame);
   if (!initialized_) {
@@ -164,17 +232,37 @@ void UnifiedObservationContract::Insert(const torch::Tensor& frame) {
   frames_.back() = std::move(owned_frame);
 }
 
+/**
+ * @brief Read initialized from the current stored state.
+ * @return Current `initialized_` value.
+ */
 bool UnifiedObservationContract::initialized() const { return initialized_; }
 
+/**
+ * @brief Read the retained observation-history tensor in policy input order.
+ * @return The `torch::Tensor` result computed from the accepted input values.
+ * @throws std::logic_error when its explicit validation or runtime guard fails.
+ */
 torch::Tensor UnifiedObservationContract::History() const {
   if (!initialized()) throw std::logic_error("Unified observation history is not initialized");
   return torch::cat(frames_, 0).view({1, Dimensions::ActorInput});
 }
 
+/**
+ * @brief Reset from state.
+ * @param[in] state State snapshot consumed or populated by this operation; ownership is determined
+ *   by the parameter qualifiers.
+ */
 void UnifiedObservationContract::ResetFromState(const UnifiedObservationState& state) {
   Reset(BuildFrame(state));
 }
 
+/**
+ * @brief Append the current unified observation and return the resulting policy history.
+ * @param[in] state State snapshot consumed or populated by this operation; ownership is determined
+ *   by the parameter qualifiers.
+ * @return The result of `History()`.
+ */
 torch::Tensor UnifiedObservationContract::InsertAndGetHistory(const UnifiedObservationState& state) {
   Insert(BuildFrame(state));
   return History();

@@ -1,15 +1,32 @@
+/**
+ * @file latest_snapshot_test.cpp
+ * @brief Latest snapshot test assertion fixtures and regression contracts.
+ */
 #include "latest_snapshot.hpp"
 #include <array>
 #include <cassert>
 #include <cstdint>
 #include <thread>
 
+/**
+ * @brief Sample state and value representation used by this component.
+ */
 struct Sample { std::uint64_t sequence{}; std::array<std::uint64_t,64> payload{}; };
+/**
+ * @brief Create a sequence-correlated payload so a torn concurrent snapshot is detectable.
+ * @param[in] sequence Producer sequence used to distinguish newly accepted evidence from repeated
+ *   snapshots.
+ * @return Current `result` value.
+ */
 Sample sample(std::uint64_t sequence) {
   Sample result; result.sequence=sequence;
   for(std::size_t i=0;i<result.payload.size();++i)result.payload[i]=sequence*127+i;
   return result;
 }
+/**
+ * @brief Run the assertions and fixtures for latest snapshot contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main() {
   sim2real::LatestSnapshot<Sample> mailbox; Sample result;
   assert(!mailbox.Read(result));

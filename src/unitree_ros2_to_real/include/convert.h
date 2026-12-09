@@ -1,3 +1,7 @@
+/**
+ * @file convert.h
+ * @brief Convert interfaces, state and value helpers.
+ */
 /************************************************************************
 Copyright (c) 2018-2019, Unitree Robotics.Co.Ltd. All rights reserved.
 Use of this source code is governed by the MPL-2.0 license, see LICENSE.
@@ -18,6 +22,12 @@ Use of this source code is governed by the MPL-2.0 license, see LICENSE.
 #include "unitree_legged_sdk/unitree_legged_sdk.h"
 #include "rclcpp/rclcpp.hpp"
 
+/**
+ * @brief Copy ROS command fields into the corresponding native SDK message layout.
+ * @param[in] msg Incoming middleware message or wire payload; fields are interpreted by this
+ *   callback.
+ * @return Current `cmd` value.
+ */
 UNITREE_LEGGED_SDK::BmsCmd rosMsg2Cmd(const ros2_unitree_legged_msgs::msg::BmsCmd &msg)
 {
     UNITREE_LEGGED_SDK::BmsCmd cmd;
@@ -79,6 +89,25 @@ UNITREE_LEGGED_SDK::BmsCmd rosMsg2Cmd(const ros2_unitree_legged_msgs::msg::BmsCm
 //     return cmd;
 // }
 
+/**
+ * @brief Copy ROS command fields into the corresponding native SDK message layout.
+ *
+ * @details UNITREE_LEGGED_SDK::HighCmd rosMsg2Cmd(const
+ *   ros2_unitree_legged_msgs::msg::HighCmd::SharedPtr &msg) { UNITREE_LEGGED_SDK::HighCmd cmd; for
+ *   (int i(0); i < 2; i++) { // cmd.head[i] = msg->head[i]; // cmd.SN[i] = msg->sn[i]; //
+ *   cmd.version[i] = msg->version[i]; cmd.postion[i] = msg->position[i]; cmd.velocity[i] =
+ *   msg->velocity[i]; } for (int i(0); i < 3; i++) { cmd.euler[i] = msg->euler[i]; } for (int i(0); i
+ *   < 4; i++) { cmd.led[i].r = msg->led[i].r; cmd.led[i].g = msg->led[i].g; cmd.led[i].b =
+ *   msg->led[i].b; } for (int i(0); i < 40; i++) { cmd.wirelessRemote[i] = msg->wireless_remote[i]; }
+ *   cmd.levelFlag = msg->level_flag; // cmd.frameReserve = msg->frame_reserve; cmd.bandWidth =
+ *   msg->band_width; cmd.mode = msg->mode; cmd.gaitType = msg->gait_type; cmd.speedLevel =
+ *   msg->speed_level; cmd.footRaiseHeight = msg->foot_raise_height; cmd.bodyHeight =
+ *   msg->body_height; cmd.yawSpeed = msg->yaw_speed; cmd.reserve = msg->reserve; cmd.crc = msg->crc;
+ *   cmd.bms = rosMsg2Cmd(msg->bms); return cmd; }
+ * @param[in] msg Incoming middleware message or wire payload; fields are interpreted by this
+ *   callback.
+ * @return Current `cmd` value.
+ */
 UNITREE_LEGGED_SDK::MotorCmd rosMsg2Cmd(const ros2_unitree_legged_msgs::msg::MotorCmd &msg)
 {
     UNITREE_LEGGED_SDK::MotorCmd cmd;
@@ -98,6 +127,11 @@ UNITREE_LEGGED_SDK::MotorCmd rosMsg2Cmd(const ros2_unitree_legged_msgs::msg::Mot
     return cmd;
 }
 
+/**
+ * @brief Copy ROS command fields into the corresponding native SDK message layout.
+ * @param msg Incoming middleware message or wire payload; fields are interpreted by this callback.
+ * @return Current `cmd` value.
+ */
 UNITREE_LEGGED_SDK::LowCmd rosMsg2Cmd(ros2_unitree_legged_msgs::msg::LowCmd &msg)
 {
     UNITREE_LEGGED_SDK::LowCmd cmd;
@@ -130,6 +164,12 @@ UNITREE_LEGGED_SDK::LowCmd rosMsg2Cmd(ros2_unitree_legged_msgs::msg::LowCmd &msg
     return cmd;
 }
 
+/**
+ * @brief Copy native SDK state fields into the corresponding ROS message layout.
+ * @param state State snapshot consumed or populated by this operation; ownership is determined by
+ *   the parameter qualifiers.
+ * @return Current `ros_msg` value.
+ */
 ros2_unitree_legged_msgs::msg::MotorState state2rosMsg(UNITREE_LEGGED_SDK::MotorState &state)
 {
     ros2_unitree_legged_msgs::msg::MotorState ros_msg;
@@ -150,6 +190,12 @@ ros2_unitree_legged_msgs::msg::MotorState state2rosMsg(UNITREE_LEGGED_SDK::Motor
     return ros_msg;
 }
 
+/**
+ * @brief Copy native SDK state fields into the corresponding ROS message layout.
+ * @param state State snapshot consumed or populated by this operation; ownership is determined by
+ *   the parameter qualifiers.
+ * @return Current `ros_msg` value.
+ */
 ros2_unitree_legged_msgs::msg::IMU state2rosMsg(UNITREE_LEGGED_SDK::IMU &state)
 {
     ros2_unitree_legged_msgs::msg::IMU ros_msg;
@@ -171,6 +217,12 @@ ros2_unitree_legged_msgs::msg::IMU state2rosMsg(UNITREE_LEGGED_SDK::IMU &state)
     return ros_msg;
 }
 
+/**
+ * @brief Copy native SDK state fields into the corresponding ROS message layout.
+ * @param state State snapshot consumed or populated by this operation; ownership is determined by
+ *   the parameter qualifiers.
+ * @return Current `ros_msg` value.
+ */
 ros2_unitree_legged_msgs::msg::BmsState state2rosMsg(UNITREE_LEGGED_SDK::BmsState &state)
 {
     ros2_unitree_legged_msgs::msg::BmsState ros_msg;
@@ -196,6 +248,12 @@ ros2_unitree_legged_msgs::msg::BmsState state2rosMsg(UNITREE_LEGGED_SDK::BmsStat
     return ros_msg;
 }
 
+/**
+ * @brief Copy native SDK state fields into the corresponding ROS message layout.
+ * @param state State snapshot consumed or populated by this operation; ownership is determined by
+ *   the parameter qualifiers.
+ * @return Current `ros_msg` value.
+ */
 ros2_unitree_legged_msgs::msg::LowState state2rosMsg(UNITREE_LEGGED_SDK::LowState &state)
 {
     ros2_unitree_legged_msgs::msg::LowState ros_msg;

@@ -1,3 +1,5 @@
+## @file collision_clearance_reuse_test.py
+# @brief Certified reuse must keep every sampled collision verdict and failure index.
 """Certified reuse must keep every sampled collision verdict and failure index."""
 import copy
 from types import SimpleNamespace
@@ -5,6 +7,8 @@ import numpy as np
 from collision_alignment_test import Collision,CFG,GEOMETRY
 
 
+## @brief Supply the synthetic spheres behavior used by this regression fixture; delegates to `Collision`.
+# @return The computed or retained `c` value.
 def spheres():
     c=Collision(CFG,GEOMETRY)
     c.geom=SimpleNamespace(geometryObjects=[SimpleNamespace(geometry=c.fcl.Sphere(1.)) for _ in range(2)])
@@ -15,6 +19,7 @@ def spheres():
     return c
 
 
+## @brief Verify that certified reuse matches dense check through contact.
 def test_certified_reuse_matches_dense_check_through_contact():
     c=spheres();paths=[]
     for x in np.linspace(1.5,1.35,151):
@@ -31,6 +36,7 @@ def test_certified_reuse_matches_dense_check_through_contact():
     assert any(f is None for f in results[1]) and any(f is not None for f in results[1])
 
 
+## @brief Verify that containment after large motion is not reused.
 def test_containment_after_large_motion_is_not_reused():
     c=spheres();c.geom.geometryObjects[0].geometry=c.fcl.Box(4,4,4)
     c._local_corners=np.stack([c.local_corners(o.geometry) for o in c.geom.geometryObjects])
@@ -40,6 +46,7 @@ def test_containment_after_large_motion_is_not_reused():
     assert c.self_failure(np.stack([np.eye(4),np.eye(4)]),1) is not None
 
 
+## @brief Verify that custom query cannot use native clearance evidence.
 def test_custom_query_cannot_use_native_clearance_evidence():
     c=spheres();p=np.stack([np.eye(4),np.eye(4)]);p[1,:2,3]=[1.5,1.5]
     assert c.self_failure(p) is None

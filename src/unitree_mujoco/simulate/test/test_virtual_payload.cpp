@@ -1,11 +1,28 @@
+/**
+ * @file test_virtual_payload.cpp
+ * @brief Test virtual payload assertion fixtures and regression contracts.
+ */
 #include "virtual_payload.hpp"
 #include <algorithm>
 #include <iostream>
 #include <memory>
 
+/**
+ * @brief Throw the supplied validation diagnostic when its required condition is false.
+ * @param[in] condition Whether condition is selected for this operation.
+ * @param[in] message Diagnostic text or incoming middleware message handled by this interface.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 void require(bool condition, const char* message) {
   if (!condition) throw std::runtime_error(message);
 }
+/**
+ * @brief Run the assertions and fixtures for test virtual payload contracts.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc, char** argv) {
   try {
     require(argc == 2, "provide MJCF path");

@@ -1,5 +1,13 @@
+/**
+ * @file system_controlled_stop_test.cpp
+ * @brief System controlled stop test assertion fixtures and regression contracts.
+ */
 #include "system_fsm_fixture.hpp"
 #include <iostream>
+/**
+ * @brief Run the assertions and fixtures for system controlled stop contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){auto p=system_fixture();R3Supervisor f(p);enter_active(f);
  assert(f.RemoteTestCommand({.1,0,0},time_at(6)).success);
  assert(f.Dispatch(SystemEvent::REQUEST_X,time_at(6)).success);

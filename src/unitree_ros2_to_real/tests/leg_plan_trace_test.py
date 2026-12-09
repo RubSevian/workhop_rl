@@ -1,3 +1,5 @@
+## @file leg_plan_trace_test.py
+# @brief Diagnostic trace only; no ROS or physical device.
 """Diagnostic trace only; no ROS or physical device."""
 import json
 from pathlib import Path
@@ -9,7 +11,11 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from mission.leg_plan_trace import LegPlanTrace
 
 
+## @brief Check leg plan trace contracts, including frozen baseline signed delta execution and next
+#   operation, ik details survive removal from periodic status, original candidates written off callback and
+#   audit survives status removal.
 class Tests(unittest.TestCase):
+    ## @brief Verify that frozen baseline signed delta execution and next operation.
     def test_frozen_baseline_signed_delta_execution_and_next_operation(self):
         with tempfile.TemporaryDirectory() as root:
             trace=LegPlanTrace(root)
@@ -44,6 +50,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(rows[-1]['record_type'],'compute_result')
             self.assertEqual(len(rows[-1]['trajectory']['points']),2)
 
+    ## @brief Verify that ik details survive removal from periodic status.
     def test_ik_details_survive_removal_from_periodic_status(self):
         with tempfile.TemporaryDirectory() as root:
             trace=LegPlanTrace(root)
@@ -58,6 +65,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(row['operation_id'],7)
             self.assertEqual(trace.error,'')
 
+    ## @brief Verify that original candidates written off callback and audit survives status removal.
     def test_original_candidates_written_off_callback_and_audit_survives_status_removal(self):
         import numpy as np
         with tempfile.TemporaryDirectory() as root:
@@ -75,6 +83,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(rows[0]['filter_counts']['after_depth'],2)
             self.assertEqual(rows[1]['metrics']['grasp_candidate_audit']['after_nms'],1)
 
+    ## @brief Verify that file error is diagnostic only.
     def test_file_error_is_diagnostic_only(self):
         with tempfile.TemporaryDirectory() as root:
             blocker=Path(root)/'file';blocker.write_text('not a directory')

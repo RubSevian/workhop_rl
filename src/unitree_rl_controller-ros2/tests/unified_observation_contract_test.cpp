@@ -1,3 +1,7 @@
+/**
+ * @file unified_observation_contract_test.cpp
+ * @brief Unified observation contract test assertion fixtures and regression contracts.
+ */
 #include "unified_observation_contract.hpp"
 
 #include <cmath>
@@ -14,10 +18,24 @@ using go2_rars01::UnifiedObservationState;
 
 namespace {
 
+/**
+ * @brief Throw the supplied regression diagnostic when the expected condition is false.
+ * @param[in] condition Whether condition is selected for this operation.
+ * @param[in] message Diagnostic text or incoming middleware message handled by this interface.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 void Expect(bool condition, const std::string& message) {
   if (!condition) throw std::runtime_error(message);
 }
 
+/**
+ * @brief Require two floating-point fixture values to agree within the implemented absolute
+ *   tolerance.
+ * @param[in] actual Actual value in the representation given by `float actual`.
+ * @param[in] expected Expected value in the representation given by `float expected`.
+ * @param[in] message Diagnostic text or incoming middleware message handled by this interface.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 void ExpectClose(float actual, float expected, const std::string& message) {
   if (std::abs(actual - expected) > 1.0e-6F) {
     throw std::runtime_error(message + ": expected " + std::to_string(expected) +
@@ -25,10 +43,20 @@ void ExpectClose(float actual, float expected, const std::string& message) {
   }
 }
 
+/**
+ * @brief Create a contiguous float32 tensor containing consecutive marked fixture values.
+ * @param[in] start Start value in the representation given by `float start`.
+ * @param[in] count Count value in the representation given by `int count`.
+ * @return The result of `torch::arange(start, start + count, 1.0F, torch::kFloat32)`.
+ */
 torch::Tensor Range(float start, int count) {
   return torch::arange(start, start + count, 1.0F, torch::kFloat32);
 }
 
+/**
+ * @brief Create distinct observation-field values so layout and scaling errors can be detected.
+ * @return Current `state` value.
+ */
 UnifiedObservationState MarkedState() {
   UnifiedObservationState state;
   state.ang_vel = torch::tensor({4.0F, 8.0F, 12.0F});
@@ -43,6 +71,9 @@ UnifiedObservationState MarkedState() {
   return state;
 }
 
+/**
+ * @brief Verify frame layout.
+ */
 void TestFrameLayout() {
   UnifiedObservationContract contract;
   auto state = MarkedState();
@@ -69,6 +100,9 @@ void TestFrameLayout() {
          "default leg pose must produce zero leg error");
 }
 
+/**
+ * @brief Verify named policy order and excluded terms.
+ */
 void TestNamedPolicyOrderAndExcludedTerms() {
   Expect(go2_rars01::LegPolicyIndex("FL_hip_joint") == 0, "front-left hip index");
   Expect(go2_rars01::LegPolicyIndex("RR_calf_joint") == 11, "rear-right calf index");
@@ -90,6 +124,9 @@ void TestNamedPolicyOrderAndExcludedTerms() {
          "excluded legacy terms must not enter the unified frame");
 }
 
+/**
+ * @brief Verify projected gravity.
+ */
 void TestProjectedGravity() {
   UnifiedObservationContract contract;
   auto state = MarkedState();
@@ -111,6 +148,9 @@ void TestProjectedGravity() {
   Expect(rejected, "zero quaternion must fail clearly");
 }
 
+/**
+ * @brief Verify history and action timing.
+ */
 void TestHistoryAndActionTiming() {
   UnifiedObservationContract contract;
   auto frame0 = torch::full({Dimensions::ActorFrame}, 0.0F);
@@ -137,6 +177,9 @@ void TestHistoryAndActionTiming() {
   ExpectClose(after_action.index({33}).item<float>(), 7.0F, "previous action next frame");
 }
 
+/**
+ * @brief Verify clipping and dimensions.
+ */
 void TestClippingAndDimensions() {
   UnifiedObservationContract contract;
   auto state = MarkedState();
@@ -148,6 +191,9 @@ void TestClippingAndDimensions() {
   Expect(rejected, "wrong arm dimension must fail");
 }
 
+/**
+ * @brief Verify dump parity fixture with the assertions in this regression fixture.
+ */
 void DumpParityFixture() {
   UnifiedObservationContract contract;
   auto state = MarkedState();
@@ -163,6 +209,9 @@ void DumpParityFixture() {
   std::cout << std::endl;
 }
 
+/**
+ * @brief Verify inference cpu parity.
+ */
 void TestInferenceCpuParity() {
   torch::manual_seed(17);
   UnifiedObservationContract contract;
@@ -198,6 +247,13 @@ void TestInferenceCpuParity() {
 
 }  // namespace
 
+/**
+ * @brief Run the assertions and fixtures for unified observation contract contracts.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc, char** argv) {
   try {
     at::set_num_threads(1);at::set_num_interop_threads(1);

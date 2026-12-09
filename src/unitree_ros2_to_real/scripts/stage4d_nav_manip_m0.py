@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file stage4d_nav_manip_m0.py
+# @brief Simulation-only Stage4D NAV to RARS01 manipulation M0.
 """Simulation-only Stage4D NAV to RARS01 manipulation M0.
 
 Uses transport-free RARS01 kinematics and trajectory helpers. No real
@@ -36,6 +38,9 @@ GRIPPER_CLOSED_M = 0.005
 TARGET_RATE_HZ = 20.0
 
 
+## @brief Compute yaw in radians from the supplied quaternion components.
+# @param quaternion Orientation quaternion in the message/helper coordinate convention.
+# @return The result produced by `math.atan2` after the preceding validation/projection steps.
 def yaw_from_quaternion(quaternion):
     return math.atan2(
         2 * (quaternion.w * quaternion.z + quaternion.x * quaternion.y),
@@ -43,6 +48,9 @@ def yaw_from_quaternion(quaternion):
     )
 
 
+## @brief Project a measured transform into a bounded diagnostic pose mapping.
+# @param transform Stamped rigid transform whose original measurement identity is retained.
+# @return Mapping containing `xyz_m`, `rotation_matrix`.
 def pose_summary(transform):
     return {
         "xyz_m": transform[:3, 3].astype(float).tolist(),
@@ -50,9 +58,18 @@ def pose_summary(transform):
     }
 
 
+## @brief Sequential base settle, measured arm homing, Cartesian motion and return.
 class NavManipM0(Node):
     """Sequential base settle, measured arm homing, Cartesian motion and return."""
 
+    ## @brief Compose the simulation-only NAV-to-manipulation sequence with precomputed arm geometry.
+    # @details Uses existing ROS endpoints `/goal_point`, `/rars01/arm_target`,
+    #   `/stage4d/nav_manip_m0_status`, `/stage4d/navigation_ready`, `/far_reach_goal_status`,
+    #   `/navigation_active`, `/state_estimation`, `/go2/motor_state`.
+    # @param args Parsed command-line or fixture options containing `base_x`, `base_y`, `base_yaw_deg`.
+    # @param kinematics Read-only arm kinematics adapter providing the configured FK/IK mathematics.
+    # @param trajectory Ordered checked joint-motion samples and their original request/scene provenance.
+    # @param target_pose Explicit configured target pose used by the simulation-only manipulation sequence.
     def __init__(self, args, kinematics, trajectory, target_pose):
         super().__init__("stage4d_nav_manip_m0")
         self.args = args
@@ -110,6 +127,9 @@ class NavManipM0(Node):
         }
         self.transition("NAV_TO_BASE_GOAL")
 
+    ## @brief Record the requested component-state change and associated diagnostic details.
+    # @param new_state Requested next simulation-adapter state identifier.
+    # @param details Additional named values forwarded unchanged or attached to the diagnostic record.
     def transition(self, new_state, **details):
         previous = self.state
         self.state = new_state
@@ -122,6 +142,8 @@ class NavManipM0(Node):
         })
         self.publish_status(new_state)
 
+    ## @brief Publish the current retained diagnostic state using this component existing topic.
+    # @param event Observed event or retained journal-event identifier.
     def publish_status(self, event):
         message = String()
         message.data = json.dumps({
@@ -132,9 +154,13 @@ class NavManipM0(Node):
         })
         self.status_publisher.publish(message)
 
+    ## @brief Retain the navigation readiness flag used to admit the Stage4D simulation sequence.
+    # @param message Received message or diagnostic text consumed by this adapter. Reads `data`.
     def on_ready(self, message):
         self.navigation_ready = bool(message.data)
 
+    ## @brief Track arrival only after a goal was sent and capture the first reported arrival pose.
+    # @param message Received message or diagnostic text consumed by this adapter. Reads `data`.
     def on_goal_reached(self, message):
         if self.goal_sent and message.data and not self.goal_reached:
             self.goal_reached = True
@@ -142,9 +168,14 @@ class NavManipM0(Node):
         elif self.goal_sent:
             self.goal_reached = bool(message.data)
 
+    ## @brief Retain the navigation-active flag for the simulation sequence interlocks.
+    # @param message Received message or diagnostic text consumed by this adapter. Reads `data`.
     def on_navigation_active(self, message):
         self.navigation_active = bool(message.data)
 
+    ## @brief Timestamp measured base motion, update the settle interval and accumulate anchor drift during
+    #   the simulation sequence.
+    # @param message Received message or diagnostic text consumed by this adapter. Reads `twist`.
     def on_odometry(self, message):
         self.odometry = message
         self.odometry_at = time.monotonic()
@@ -170,10 +201,16 @@ class NavManipM0(Node):
             )
             self.max_anchor_yaw_rad = max(self.max_anchor_yaw_rad, abs(yaw_delta))
 
+    ## @brief Retain measured named arm joints with the host-monotonic receipt timestamp used for freshness
+    #   checks.
+    # @param message Received message or diagnostic text consumed by this adapter. Reads `name`,
+    #   `position`.
     def on_arm_state(self, message):
         self.arm_measurements = dict(zip(message.name, message.position))
         self.arm_measurements_at = time.monotonic()
 
+    ## @brief Serialize the available measured base pose as planar metres and yaw degrees, or return None.
+    # @return Mapping with x/y in metres and yaw_deg, or None before odometry is available.
     def pose_record(self):
         pose = self.base_pose()
         if pose is None:
@@ -181,6 +218,8 @@ class NavManipM0(Node):
         x, y, heading = pose
         return {"x": x, "y": y, "yaw_deg": math.degrees(heading)}
 
+    ## @brief Read the currently retained measured body pose.
+    # @return Measured (X metres, Y metres, yaw radians), or None before any base odometry is available.
     def base_pose(self):
         if self.odometry is None:
             return None
@@ -191,6 +230,9 @@ class NavManipM0(Node):
             yaw_from_quaternion(self.odometry.pose.pose.orientation),
         )
 
+    ## @brief Read the currently retained measured arm-joint snapshot.
+    # @return Named arm-joint vector in radians, or None for feedback older than 250 milliseconds, missing
+    #   names or nonfinite values.
     def measured_arm(self):
         if time.monotonic() - self.arm_measurements_at > 0.25:
             return None
@@ -201,6 +243,7 @@ class NavManipM0(Node):
             return None
         return measured
 
+    ## @brief Publish the explicitly selected navigation goal with the adapter existing frame/time contract.
     def publish_goal(self):
         message = PointStamped()
         message.header.stamp = self.get_clock().now().to_msg()
@@ -211,6 +254,9 @@ class NavManipM0(Node):
         self.goal_sent = True
         self.result["goal_sent_at_s"] = round(time.monotonic() - self.started_at, 3)
 
+    ## @brief Publish the explicitly selected arm target through the existing adapter interface.
+    # @param joints Joint-coordinate angles in radians in the configured arm order.
+    # @param gripper Existing gripper geometry/configuration adapter; no new motor owner is created.
     def publish_arm_target(self, joints, gripper):
         message = JointState()
         message.header.stamp = self.get_clock().now().to_msg()
@@ -220,6 +266,8 @@ class NavManipM0(Node):
         self.last_arm_target = np.asarray(joints, dtype=float)
         self.last_gripper_target = gripper
 
+    ## @brief Build the configured checked sample paths before stage streaming begins.
+    # @return Boolean predicate result for the acceptance/matching conditions stated above.
     def precompute_paths(self):
         current = self.measured_arm()
         if current is None:
@@ -277,6 +325,8 @@ class NavManipM0(Node):
             return False
         return True
 
+    ## @brief Select the next precomputed stage and record its original start time.
+    # @param stage Planning/health stage label retained in diagnostics.
     def begin_stage(self, stage):
         self.stage = stage
         self.samples = deque(self.plan[stage])
@@ -286,6 +336,8 @@ class NavManipM0(Node):
             "stage": stage,
         })
 
+    ## @brief Publish the next sample from the current precomputed stage.
+    # @return Boolean predicate result for the acceptance/matching conditions stated above.
     def stream_stage(self):
         if self.navigation_active:
             self.abort("SIMULTANEOUS_NAVIGATION_AND_MANIPULATION")
@@ -306,6 +358,7 @@ class NavManipM0(Node):
             self.abort("ARM_TRACKING_TIMEOUT:" + self.stage)
         return False
 
+    ## @brief Persist the retained run result and its original evidence.
     def save_result(self):
         self.result["duration_s"] = round(time.monotonic() - self.started_at, 3)
         output = Path(self.args.output)
@@ -313,6 +366,8 @@ class NavManipM0(Node):
         output.write_text(json.dumps(self.result, indent=2, sort_keys=True) + "\n")
         self.get_logger().info("M0 %s: %s" % (self.state, output))
 
+    ## @brief Record the rejection reason and execute this adapter existing cancellation path.
+    # @param reason Retained diagnostic/rejection reason code.
     def abort(self, reason):
         if self.state in ("ABORT", "COMPLETE"):
             return
@@ -321,6 +376,7 @@ class NavManipM0(Node):
         self.transition("ABORT", reason=reason)
         self.save_result()
 
+    ## @brief Record successful completion of the adapter existing state sequence.
     def complete(self):
         pose = self.base_pose()
         if pose is not None:
@@ -345,6 +401,8 @@ class NavManipM0(Node):
         self.transition("COMPLETE")
         self.save_result()
 
+    ## @brief Advance the simulation-only navigation/manipulation phases under their original time and pose
+    #   checks.
     def tick(self):
         now = time.monotonic()
         if self.state in ("COMPLETE", "ABORT"):
@@ -427,6 +485,8 @@ class NavManipM0(Node):
                 self.complete()
 
 
+## @brief Parse and validate the explicitly supplied command-line options.
+# @return The result produced by `parser.parse_args` after the preceding validation/projection steps.
 def parse_arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-x", type=float, required=True)
@@ -457,6 +517,10 @@ def parse_arguments():
     return parser.parse_args()
 
 
+## @brief Validate the kinematics package and URDF, then run the simulation-only navigation/manipulation
+#   sequence.
+# @return The selected success/available result or the explicit fallback from the conditional branch.
+# @throws SystemExit when the explicit error branch is reached.
 def main():
     args = parse_arguments()
     root = Path(args.graspnet_root)

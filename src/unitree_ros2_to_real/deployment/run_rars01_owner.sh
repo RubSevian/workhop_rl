@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+## @file run_rars01_owner.sh
+# @brief Resolve the deployed arm settings and run the existing arm-owner executable.
 set -eo pipefail
 : "${SIM2REAL_ROOT:?Set SIM2REAL_ROOT}"
 : "${RARS_SDK_CONFIG_PATH:?Set the existing SDK configuration}"

@@ -1,3 +1,5 @@
+## @file short_journal.py
+# @brief Bounded event-only journal. No measurements, image arrays or control decisions.
 """Bounded event-only journal. No measurements, image arrays or control decisions."""
 import copy
 import os
@@ -10,6 +12,10 @@ import time
 from .terminal_status import terminal_lines
 
 
+## @brief Replace nonfinite numeric diagnostic values with a JSON-safe representation recursively.
+# @param value Measured/configured value checked or projected by this helper. Reads `items`.
+# @return Recursively sanitized dictionary/list/scalar; nonfinite float values become None, and other
+#   scalar values remain unchanged.
 def finite(value):
     if isinstance(value,dict):return {key:finite(item) for key,item in value.items()}
     if isinstance(value,(tuple,list)):return [finite(item) for item in value]
@@ -17,6 +23,15 @@ def finite(value):
     return value
 
 
+## @brief Extract bounded request-result metrics without logging images, full plans or solver histories.
+# @param metrics Bounded planning/callback measurements used only for diagnostics.
+# @return New dictionary with `target_center`, `target_shape`, `collision_profile`, `request_to_worker_s`,
+#   `live_validation_elapsed_s`, `trajectory_build_elapsed_s`, `elapsed_s`, `ik_summary`, `scheduling`,
+#   `camera_resume_elapsed_s`, `frame_capture_wait_s`, `camera_timing`, `frame_scene_wait_s`,
+#   `frame_scene_rejections`, `target_view`, `refinement`, `grasp_generations`, `rrt_connect`,
+#   `refinement_path_attempts`, `generation_novel_candidates`, `last_scene_rejection`, `yolo_elapsed_s`,
+#   `yolo_worker_timing`, `stages`, `filter_counts`, `target_binding`, `graspnet_target_roi`,
+#   `failed_ik_count`, `failed_ik`, `failed_ik_omitted`, `grasp_rejections`, `collision_rejections` fields.
 def compute_summary(metrics):
     failed=[]
     calls=metrics.get('ik_calls',[])
@@ -61,7 +76,15 @@ def compute_summary(metrics):
         collision_rejections=metrics.get('collision_rejections',[])[:32])
 
 
+## @brief Write bounded event-only diagnostic records independently of mission authority and measurements.
 class ShortJournal:
+    ## @brief Create the bounded asynchronous event writer and optional terminal renderer.
+    # @param directory Directory for bounded asynchronous diagnostics or cached geometry.
+    # @param component Diagnostic component identity written to the event journal.
+    # @param session Identity of this component execution session.
+    # @param max_bytes Maximum persisted event-journal size in bytes.
+    # @param terminal Optional terminal stream; reporting failures must not grant or revoke control
+    #   authority.
     def __init__(self,directory,component,session,max_bytes=10*1024*1024,terminal=None):
         self.path=Path(directory)/(component+'_'+str(session)+'.jsonl')
         self.component=component;self.session=session;self.max_bytes=max_bytes
@@ -72,6 +95,9 @@ class ShortJournal:
         self.thread=threading.Thread(target=self._write,daemon=True,name='short-journal')
         self.thread.start()
 
+    ## @brief Queue one event without blocking the caller or exceeding the configured journal limit.
+    # @param event Observed event or retained journal-event identifier.
+    # @param details Additional named values forwarded unchanged or attached to the diagnostic record.
     def put(self,event,**details):
         if self.stop.is_set():return
         if self.limit_reached:self.dropped+=1;return
@@ -80,6 +106,10 @@ class ShortJournal:
         try:self.queue.put_nowait(row)
         except queue.Full:self.dropped+=1
 
+    ## @brief Record meaningful mission/operation changes while retaining original phase timing.
+    # @param engine Pure mission engine whose accepted samples and queued effects are inspected.
+    # @param now Current host-monotonic time in seconds, unless the surrounding simulation callback
+    #   supplies its own clock.
     def transition(self,engine,now):
         pending=engine.pending or {};owner=engine.inputs.get('owner',{})
         assessment=owner.get('grasp_assessment','UNKNOWN')
@@ -108,6 +138,10 @@ class ShortJournal:
             camera={key:runtime.get(key) for key in ('ready','reason','color_age_s','depth_age_s',
                 'ipc_health_age_s','ipc_timing','acquisition','scheduling')})
 
+    ## @brief Record one identified compute completion using its bounded metrics summary.
+    # @param request Identified compute/service request for the current operation.
+    # @param result Completed planning or diagnostic result to validate, project or record.
+    # @param metrics Bounded planning/callback measurements used only for diagnostics.
     def compute(self,request,result,metrics):
         self.put('compute_result',request_id=request['id'],
             mission_session_id=request.get('session_id'),operation=request['operation'],
@@ -116,15 +150,23 @@ class ShortJournal:
             found=result.get('found',(result.get('observation') or {}).get('found')),
             reason=result.get('reason',''),summary=compute_summary(metrics))
 
+    ## @brief Record a planning-stage boundary for the exact request identity.
+    # @param request Identified compute/service request for the current operation.
+    # @param stage Planning/health stage label retained in diagnostics.
     def stage(self,request,stage):
         self.put('planning_stage',request_id=request['id'],mission_session_id=request.get('session_id'),
             operation=request['operation'],**{key:stage.get(key) for key in
             ('stage','status','elapsed_s','reason','candidate_cost','input_points')})
 
+    ## @brief Project the currently retained state and diagnostic counters without performing a new
+    #   measurement.
+    # @return New dictionary with `path`, `written`, `dropped`, `error`, `terminal_error`, `limit_reached`
+    #   fields.
     def status(self):
         return dict(path=str(self.path),written=self.written,dropped=self.dropped,
                     error=self.error,terminal_error=self.terminal_error,limit_reached=self.limit_reached)
 
+    ## @brief Write queued event lines and terminal messages while isolating diagnostic I/O failures.
     def _write(self):
         try:
             self.path.parent.mkdir(parents=True,exist_ok=True)
@@ -150,11 +192,20 @@ class ShortJournal:
                 output.flush()
         except Exception as error:self.error=str(error)
 
+    ## @brief Release the resources owned by this component and stop its background work.
     def close(self):
         self.stop.set();self.thread.join(timeout=2.)
         if self.thread.is_alive():self.error=self.error or 'SHORT_JOURNAL_CLOSE_TIMEOUT'
 
 
+## @brief Resolve the selected bounded journal path and enablement from mission configuration.
+# @param cfg Validated mission configuration containing the limits and operation settings used here. Reads
+#   `execution`.
+# @param workspace Workspace root used to resolve configured relative paths.
+# @param component Diagnostic component identity written to the event journal.
+# @param session Identity of this component execution session.
+# @return Configured event journal initialized with startup context, or None when short-journal recording
+#   is disabled.
 def make_short_journal(cfg,workspace,component,session):
     import sys
     if not cfg['execution']['short_journal_enabled']:return None

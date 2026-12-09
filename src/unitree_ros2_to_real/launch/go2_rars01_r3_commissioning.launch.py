@@ -1,3 +1,5 @@
+## @file go2_rars01_r3_commissioning.launch.py
+# @brief ROS launch composition for go2 rars01 r3 commissioning.
 import yaml
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
@@ -7,11 +9,26 @@ from launch_ros.substitutions import FindPackageShare, FindPackagePrefix
 
 PROFILES = ('remote_rl', 'full_navigation_mission')
 
+## @brief Interpret the supported launch boolean spellings true/1 without accepting arbitrary truthy
+#   strings.
+# @param value Measured/configured value checked or projected by this helper. Reads `lower`.
+# @return Boolean result of the stated validation predicate.
+# @throws ValueError when the explicit error branch is reached.
 def _boolean(value):
     if value.lower() not in ('true', 'false', '1', '0'):
         raise ValueError('Expected explicit boolean, got ' + value)
     return value.lower() in ('true', '1')
 
+## @brief Build the native controller launch with explicit deployment and read-only/physical settings.
+# @param context Measured planning context or launch context consumed by this adapter.
+# @return Ordered list of `Node(package='unitree_legged_real', executable='go2_r3_commissioning',
+#   prefix=prefix, output='screen', parameters=[parameters],
+#   sigterm_timeout=str(runtime['launch_sigterm_timeout_s']),
+#   sigkill_timeout=str(runtime['launch_sigkill_timeout_s']), additional_env={'OMP_NUM_THREADS': '1',
+#   'R3_RT_CONFIG_PATH': get('config_path')})`.
+# @throws ValueError when the explicit error branch is reached.
+# @throws ValueError when `policy_scheduler must be fifo20 or other`.
+# @throws ValueError when `OTHER is available only for explicit read_only inspection`.
 def _controller(context):
     get = lambda name: LaunchConfiguration(name).perform(context)
     for obsolete in ('control_mode','motion_commands_enabled','remote_test_mode','remote_rl_mode'):
@@ -23,6 +40,11 @@ def _controller(context):
     with open(get('config_path')) as stream:
         config = yaml.safe_load(stream)['real_deployment']['r3_commissioning']
     runtime, trace = config['runtime'], config['motion_diagnostics']
+    ## @brief Resolve one launch override against its named configuration section and key.
+    # @param name Source, topic, operation or field identifier selecting the retained state entry.
+    # @param section Named configuration section from which the selected field is resolved.
+    # @param key Retained field or transform-sample identity selecting the requested evidence.
+    # @return The selected success/available result or the explicit fallback from the conditional branch.
     def configured(name, section, key):
         value = get(name)
         return value if value else section[key]
@@ -55,6 +77,8 @@ def _controller(context):
                  sigterm_timeout=str(runtime['launch_sigterm_timeout_s']), sigkill_timeout=str(runtime['launch_sigkill_timeout_s']),
                  additional_env={'OMP_NUM_THREADS': '1', 'R3_RT_CONFIG_PATH': get('config_path')})]
 
+## @brief Build the configured ROS launch description without executing it in this function.
+# @return The result produced by `LaunchDescription` after the preceding validation/projection steps.
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('arm_state_transport', default_value='yaml'),

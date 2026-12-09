@@ -1,3 +1,5 @@
+## @file solid.py
+# @brief Triangle-surface components and parity containment, without AABB admission.
 """Triangle-surface components and parity containment, without AABB admission.
 
 Only watertight components define a solid. Open components retain surface
@@ -12,7 +14,20 @@ import zipfile
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
+## @brief Cache immutable triangle topology and test closed-mesh containment by parity rays.
 class MeshSolid:
+    ## @brief Reuse immutable mesh topology metadata without caching a pose-dependent collision decision.
+    # @param shape Mesh or collision shape whose immutable geometry is inspected.
+    # @param directory Directory for bounded asynchronous diagnostics or cached geometry.
+    # @param mesh_path Original collision-mesh source path used to identify immutable topology cache
+    #   entries.
+    # @param scale Fixed mesh scaling included in the immutable geometry-cache identity.
+    # @param version Geometry/topology cache format version.
+    # @return Tuple of `cls(shape)`, `False`. Tuple of `result`, `True`. Tuple of `result`, `False`.
+    # @throws ValueError when `cache counts`.
+    # @throws ValueError when `cache representatives`.
+    # @throws ValueError when `cache finite`.
+    # @throws ValueError when `cache triangles`.
     @classmethod
     def cached(cls, shape, directory, mesh_path, scale, version):
         """Cache immutable topology only; never cache a collision decision.
@@ -59,6 +74,9 @@ class MeshSolid:
             if temporary and os.path.exists(temporary):os.unlink(temporary)
         return result,False
 
+    ## @brief Validate triangle components and prepare immutable containment topology.
+    # @param shape Mesh or collision shape whose immutable geometry is inspected.
+    # @throws ValueError when `SOLID_MESH_INVALID`.
     def __init__(self,shape):
         vertices=np.asarray(shape.vertices(),dtype=float)
         if not shape.num_tris or vertices.ndim!=2 or vertices.shape[1]!=3 or not np.isfinite(vertices).all():
@@ -83,6 +101,7 @@ class MeshSolid:
         self.representatives=np.asarray(self.representatives)
         self._prepare_rays()
 
+    ## @brief Prepare stable ray-test data from validated triangle components.
     def _prepare_rays(self):
         self.rays=[];bounds=[]
         for triangles in self.closed:
@@ -111,6 +130,10 @@ class MeshSolid:
 
         self.bounds=np.asarray(bounds).reshape(-1,2,3)
 
+    ## @brief Test point containment against the prepared closed mesh components.
+    # @param point Point coordinates in the same frame and length units as the tested mesh.
+    # @return The computed or retained `inside` value.
+    # @throws ValueError when `SOLID_RAY_CLASSIFICATION_UNRESOLVED`.
     def contains(self,point):
         # Even/odd occupancy across closed shells also preserves internal cavities.
         inside=False

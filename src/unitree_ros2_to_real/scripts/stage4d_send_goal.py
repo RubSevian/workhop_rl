@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
+## @file stage4d_send_goal.py
+# @brief Publish one Stage4D goal in the FAR/Point-LIO world frame.
 """Publish one Stage4D goal in the FAR/Point-LIO world frame."""
 import argparse, time, rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import PointStamped
 CASES={'D0':(1.0,0.0),'D1':(1.2,0.8),'D2':(1.8,-0.8),'D3':(0.6,1.0),'D4A':(1.0,0.0),'D4B':(0.6,0.9)}
+## @brief Resolve an explicit named or XY simulation goal, wait for a subscriber and publish the bounded
+#   goal burst.
+# @details Uses existing ROS endpoints `/goal_point`.
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--case',choices=CASES); p.add_argument('--x',type=float); p.add_argument('--y',type=float); p.add_argument('--frame',default='map'); p.add_argument('--duration',type=float,default=1.0); p.add_argument('--rate',type=float,default=10.0); a=p.parse_args()
     if a.case is None and (a.x is None or a.y is None): p.error('--case or --x/--y is required')

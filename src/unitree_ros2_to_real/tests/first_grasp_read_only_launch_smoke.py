@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file first_grasp_read_only_launch_smoke.py
+# @brief Installed Mission/Perception launch, physical=false; no models/camera/SDK IO.
 """Installed Mission/Perception launch, physical=false; no models/camera/SDK IO."""
 import argparse,json,os,signal,subprocess,tempfile,time
 from pathlib import Path

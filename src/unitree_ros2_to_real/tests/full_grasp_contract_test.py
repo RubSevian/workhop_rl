@@ -1,3 +1,5 @@
+## @file full_grasp_contract_test.py
+# @brief Full mission software contracts; no hardware, ROS graph, camera or SDK IO.
 """Full mission software contracts; no hardware, ROS graph, camera or SDK IO."""
 import copy,os,tempfile
 _launch_logs=tempfile.TemporaryDirectory(prefix="go2-full-launch-test-")
@@ -12,7 +14,11 @@ import architecture_mission_contract_test as architecture
 from mission.approved_motion import release_for_retry
 from mission.config import blockers,load
 
+## @brief Check full grasp contract contracts, including full preflight retains clearance without claiming
+#   hardware cap, contact yaml and invalid settings, full physical launch refuses before any node
+#   construction.
 class FullGraspContracts(unittest.TestCase):
+    ## @brief Verify that full preflight retains clearance without claiming hardware cap.
     def test_full_preflight_retains_clearance_without_claiming_hardware_cap(self):
         self.assertEqual(CFG['test_mode'],'full')
         self.assertEqual(CFG['grasp_assessment'],dict(contact_torque_nm=1.5,min_grasp_width_m=.02,confirmation_duration_s=2.))
@@ -26,6 +32,7 @@ class FullGraspContracts(unittest.TestCase):
         diagnostic=copy.deepcopy(CFG);diagnostic['test_mode']='ready_observe'
         self.assertFalse(blockers(diagnostic))
 
+    ## @brief Verify that contact yaml and invalid settings.
     def test_contact_yaml_and_invalid_settings(self):
         import yaml
         root=Path(__file__).resolve().parents[5]
@@ -45,6 +52,7 @@ class FullGraspContracts(unittest.TestCase):
             path=Path(tmp)/'mission.yaml';path.write_text(yaml.safe_dump(cfg))
             with self.assertRaisesRegex(ValueError,'deadband'):load(path,root)
 
+    ## @brief Verify that full physical launch refuses before any node construction.
     def test_full_physical_launch_refuses_before_any_node_construction(self):
         import importlib.util,tempfile
         from unittest.mock import patch
@@ -67,6 +75,7 @@ class FullGraspContracts(unittest.TestCase):
                     launch._launch(context)
                 node.assert_not_called()
 
+    ## @brief Verify that release uses cached approval and only changes gripper.
     def test_release_uses_cached_approval_and_only_changes_gripper(self):
         segment,current=architecture.ArchitectureMissionTests().reverse_fixture()
         segment['collision_gripper_reference']={'model':'open_gripper_approximation'}
@@ -83,12 +92,23 @@ class FullGraspContracts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'EMPTY_UNCONFIRMED'):
                 release_for_retry(segment,current,CFG,open_angle=1.,rate=100.,velocity=2.,owner=owner|dict(grasp_assessment=state))
 
+    ## @brief Verify that failed close retries only after home and stops after second.
     def test_failed_close_retries_only_after_home_and_stops_after_second(self):
+        ## @brief Inject failed close outcomes to verify HOME-gated retry limits in the full grasp sequence.
         class FailedCloses(Fixture):
+            ## @brief Supply the synthetic effect behavior used by this regression fixture; delegates to
+            #   `super().effect`.
+            # @param kind Trajectory/effect category selecting the existing validation or rendering path.
+            # @param data Status/measurement mapping accepted by the surrounding adapter. Reads `kind`.
             def effect(self,kind,data):
                 super().effect(kind,data)
                 if kind=='trajectory' and data['kind']=='close':self.mark_empty()
                 if kind=='trajectory' and data['kind']=='release':self.owner.update(gripper_command_active=False)
+            ## @brief Compute compute using `super().compute` and the supplied data.
+            # @param data Status/measurement mapping accepted by the surrounding adapter. Reads
+            #   `operation`, `owner`.
+            # @return The computed or retained `result` value. The result produced by `super().compute`
+            #   after the preceding validation/projection steps.
             def compute(self,data):
                 if data['operation']=='retry_open':
                     result={k:data[k] for k in ('id','session_id','navigation_session_id','owner_session_id','goal_revision')}
@@ -106,8 +126,15 @@ class FullGraspContracts(unittest.TestCase):
         self.assertEqual(operations[-2: ],['retreat','home'])
         self.assertEqual(operations[-1],'home')
 
+    ## @brief Verify that unknown never releases or retries.
     def test_unknown_never_releases_or_retries(self):
+        ## @brief Inject unknown grasp feedback and retain fixture effects for release/retry rejection
+        #   assertions.
         class Unknown(Fixture):
+            ## @brief Supply the synthetic effect behavior used by this regression fixture; delegates to
+            #   `super().effect`.
+            # @param kind Trajectory/effect category selecting the existing validation or rendering path.
+            # @param data Status/measurement mapping accepted by the surrounding adapter. Reads `kind`.
             def effect(self,kind,data):
                 super().effect(kind,data)
                 if kind=='trajectory' and data['kind']=='close':self.owner['grasp_assessment']='UNKNOWN'

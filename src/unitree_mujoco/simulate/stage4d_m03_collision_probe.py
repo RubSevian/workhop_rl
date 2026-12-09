@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file stage4d_m03_collision_probe.py
+# @brief Offline pinned-URDF triangle BVH versus MuJoCo mesh distance probe.
 """Offline pinned-URDF triangle BVH versus MuJoCo mesh distance probe.
 
 Read-only diagnostic: no ROS publishers, arm commands, serial, or model edits.
@@ -30,6 +32,11 @@ PAIRS = (
 )
 
 
+## @brief Require the pinned robot-description commit and load independent Pinocchio collision and MuJoCo
+#   models.
+# @return Tuple (Pinocchio kinematic model, Pinocchio collision GeometryModel, MuJoCo model) after the
+#   description-commit check.
+# @throws RuntimeError when the explicit error branch is reached.
 def models():
     head = subprocess.check_output(
         ["git", "-C", str(DESCRIPTION), "rev-parse", "HEAD"], text=True
@@ -46,6 +53,14 @@ def models():
     return model, geometry, mj_model
 
 
+## @brief Build a Pinocchio free-flyer configuration with the selected arm joints and matching MuJoCo reset
+#   leg coordinates.
+# @param model Pinocchio floating-base kinematic model.
+# @param mj_model MuJoCo model supplying reset coordinates for the non-arm joints.
+# @param arm Six arm revolute joint angles in radians; each gripper slide is fixed at 0.04 metres.
+# @return Pinocchio configuration vector with a 0.42-metre base height, arm radians and 0.04-metre gripper
+#   slides.
+# @throws RuntimeError when the explicit error branch is reached.
 def pin_state(model, mj_model, arm):
     q = pin.neutral(model)
     q[:3] = [0.0, 0.0, 0.42]
@@ -68,6 +83,12 @@ def pin_state(model, mj_model, arm):
     return q
 
 
+## @brief Set the matching floating-base, arm and gripper configuration and evaluate MuJoCo forward
+#   geometry.
+# @param mj_model Compiled MuJoCo model used to allocate and evaluate a fresh data instance.
+# @param arm Six arm revolute joint angles in radians; gripper slides are fixed at 0.04 metres.
+# @return New MuJoCo data with matching joint positions and evaluated forward geometry.
+# @throws RuntimeError when the explicit error branch is reached.
 def mujoco_state(mj_model, arm):
     data = mujoco.MjData(mj_model)
     data.qpos[:] = mj_model.qpos0
@@ -83,6 +104,14 @@ def mujoco_state(mj_model, arm):
     return data
 
 
+## @brief Compare exact triangle-BVH and MuJoCo mesh separation for the configured robot link pairs at one
+#   arm pose.
+# @param model Pinocchio floating-base kinematic model.
+# @param geometry Pinocchio collision GeometryModel with exact triangle geometries.
+# @param mj_model Matching MuJoCo model with named link-body collision geometry.
+# @param arm Six selected arm joint angles in radians for both model configurations.
+# @return Per-link-pair records of exact triangle separation, MuJoCo mesh separation and their difference,
+#   all in metres.
 def compare(model, geometry, mj_model, arm):
     data = model.createData()
     geometry_data = pin.GeometryData(geometry)
@@ -119,6 +148,9 @@ def compare(model, geometry, mj_model, arm):
 
 
 
+## @brief Compare a sphere in an empty U-shaped cavity against triangle-BVH and MuJoCo mesh distance
+#   calculations.
+# @return Mapping with Coal triangle and MuJoCo mesh separation in the synthetic geometry's length units.
 def concavity_probe():
     """A sphere sits in an empty U-cavity, but inside its convex hull."""
     import struct
@@ -166,6 +198,8 @@ def concavity_probe():
     mujoco.mj_forward(model, data)
     old = mujoco.mj_geomDistance(model, data, 0, 1, 2.0, None)
     return {"coal_triangle_m": exact, "mujoco_mesh_m": old}
+## @brief Print the pinned-description collision comparison for HOME, approximate READY and the synthetic
+#   concavity probe.
 def main():
     model, geometry, mj_model = models()
     configurations = {

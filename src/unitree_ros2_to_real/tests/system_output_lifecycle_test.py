@@ -1,3 +1,5 @@
+## @file system_output_lifecycle_test.py
+# @brief Check actual node transport wiring; never creates a ROS or LowCmd publisher.
 """Check actual node transport wiring; never creates a ROS or LowCmd publisher."""
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]

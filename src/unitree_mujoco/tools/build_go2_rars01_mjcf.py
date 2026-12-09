@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file build_go2_rars01_mjcf.py
+# @brief Reproducibly build the training-parity Go2+RARS01 MuJoCo model.
 """Reproducibly build the training-parity Go2+RARS01 MuJoCo model."""
 
 from __future__ import annotations
@@ -28,6 +30,9 @@ ARM = tuple(f"joint{index}" for index in range(1, 7))
 GRIPPER = ("gripper_left_joint", "gripper_right_joint")
 
 
+## @brief Hash the complete file contents in bounded binary chunks for the generated source manifest.
+# @param path File whose binary contents contribute to the source manifest hash.
+# @return Lowercase hexadecimal SHA-256 digest of the complete file.
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -36,16 +41,30 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+## @brief Read selected Git metadata from an explicitly identified repository using an argument-list
+#   subprocess.
+# @param repository Repository directory passed to git -C.
+# @param arguments Git subcommand and arguments supplied as individual subprocess arguments.
+# @return Stripped text output of the requested Git command; a failing subprocess propagates its error.
 def git_value(repository: Path, *arguments: str) -> str:
     return subprocess.check_output(
         ["git", "-C", str(repository), *arguments], text=True
     ).strip()
 
 
+## @brief Index direct URDF joint elements by their declared names.
+# @param root Parsed URDF robot element; only its direct joint children are indexed.
+# @return Mapping from joint name to the original XML element, with later duplicate names replacing earlier
+#   entries.
 def joint_map(root: ET.Element) -> dict[str, ET.Element]:
     return {joint.get("name", ""): joint for joint in root.findall("joint")}
 
 
+## @brief Read a required URDF actuator effort limit and reject missing limit data.
+# @param joint Movable URDF joint element with a required limit/effort value, in N or N*m for its joint
+#   type.
+# @return Floating-point effort limit in the original URDF joint units.
+# @throws ValueError when the explicit error branch is reached.
 def joint_effort(joint: ET.Element) -> float:
     limit = joint.find("limit")
     if limit is None or limit.get("effort") is None:
@@ -53,6 +72,12 @@ def joint_effort(joint: ET.Element) -> float:
     return float(limit.get("effort", "nan"))
 
 
+## @brief Write a MuJoCo-import URDF derivative after validating movable arm joints and removing exactly 17
+#   Go2 DAE visuals.
+# @param train_obj Validated training URDF derivative referencing OBJ meshes.
+# @param output Generated MuJoCo-import URDF destination; its parent directory is created when needed.
+# @return Name-indexed joint XML elements from the generated training derivative.
+# @throws ValueError when the explicit error branch is reached.
 def generate_compile_urdf(train_obj: Path, output: Path) -> dict[str, ET.Element]:
     tree = ET.parse(train_obj)
     root = tree.getroot()
@@ -95,6 +120,11 @@ def generate_compile_urdf(train_obj: Path, output: Path) -> dict[str, ET.Element
     return joints
 
 
+## @brief Copy stock Go2 mesh/material visuals into matching generated bodies, with the quadruped shell
+#   attached to base.
+# @param root Generated MJCF root mutated in place with stock visual assets/geometries.
+# @param stock_path Stock Go2 MJCF supplying material and mesh visuals.
+# @throws ValueError when the explicit error branch is reached.
 def add_stock_go2_visuals(root: ET.Element, stock_path: Path) -> None:
     stock_root = ET.parse(stock_path).getroot()
     asset = root.find("asset")
@@ -135,6 +165,9 @@ def add_stock_go2_visuals(root: ET.Element, stock_path: Path) -> None:
             target.append(visual)
 
 
+## @brief Map canonical leg, arm and gripper joint names to the deployed 12/6/2 actuator naming convention.
+# @param joint_name Canonical movable joint name from the leg, arm or gripper ordering.
+# @return Stable actuator name for the selected leg, arm or gripper joint.
 def _actuator_name(joint_name: str) -> str:
     if joint_name in LEG_DDS:
         return joint_name[: -len("_joint")]
@@ -143,6 +176,15 @@ def _actuator_name(joint_name: str) -> str:
     return f"{joint_name}_motor"
 
 
+## @brief Write the 2-millisecond model runtime layers, ordered actuators/sensors, reset keyframe and
+#   initially inactive payload weld.
+# @param raw_xml Raw MuJoCo XML produced by URDF compilation.
+# @param final_xml Destination for the runtime MJCF derivative.
+# @param joints Original URDF joint elements indexed by name, supplying unchanged effort limits.
+# @param stock_go2 Stock Go2 MJCF supplying quadruped visuals.
+# @throws ValueError when `compiled URDF has no mesh asset section`.
+# @throws ValueError when `compiled URDF has no Go2 base body named 'base'`.
+# @throws ValueError when the explicit error branch is reached.
 def add_runtime_layers(
     raw_xml: Path, final_xml: Path, joints: dict[str, ET.Element], stock_go2: Path
 ) -> None:
@@ -312,6 +354,11 @@ def add_runtime_layers(
     tree.write(final_xml, encoding="utf-8", xml_declaration=True)
 
 
+## @brief Write the portable combined-model scene with explicit floor group and without the stock demo
+#   obstacle/heightfield.
+# @param output_root Generated model directory receiving scene.xml.
+# @param stock_scene Stock terrain-scene XML used as the lighting/skybox/floor template.
+# @throws ValueError when `expected stock plinth/cylinder obstacle was not found`.
 def write_scene(output_root: Path, stock_scene: Path) -> None:
     text = stock_scene.read_text(encoding="utf-8")
     text = text.replace('file="go2.xml"', 'file="go2_rars01.xml"')
@@ -334,6 +381,14 @@ def write_scene(output_root: Path, stock_scene: Path) -> None:
     (output_root / "scene.xml").write_text(text, encoding="utf-8")
 
 
+## @brief Write source repository identities and input/output hashes alongside the generated model.
+# @param output_root Generated model directory receiving SOURCE_MANIFEST.yaml.
+# @param description_root Source robot-description repository used for branch/commit identity.
+# @param workhop_root Source integration repository used for stock-visual branch identity.
+# @param train_urdf Canonical training URDF whose contents are hashed.
+# @param base_urdf Canonical base URDF whose contents are hashed.
+# @param stock_go2 Stock Go2 visual model whose contents are hashed.
+# @param final_xml Generated runtime MJCF whose contents are hashed.
 def write_manifest(
     output_root: Path,
     description_root: Path,
@@ -382,6 +437,13 @@ generated:
     (output_root / "SOURCE_MANIFEST.yaml").write_text(text, encoding="utf-8")
 
 
+## @brief Run mesh conversion in a disposable fork child when supported and reject an unsuccessful child
+#   exit.
+# @param urdf Canonical source URDF to convert without changing its source meshes.
+# @param description_root RARS01 description package root resolving package mesh references.
+# @param output_root Destination for derivative URDFs, OBJ assets and conversion records.
+# @param profile Supported derivative profile, train_obj or base_obj.
+# @throws RuntimeError when the explicit error branch is reached.
 def run_conversion_isolated(
     urdf: Path, description_root: Path, output_root: Path, profile: str
 ) -> None:
@@ -399,11 +461,18 @@ def run_conversion_isolated(
         raise RuntimeError(f"{profile} converter exited with status {process.exitcode}")
 
 
+## @brief Compile the selected URDF and save MuJoCo's resulting XML to the requested output path.
+# @param urdf Generated MuJoCo-import URDF path.
+# @param output Destination for the compiled raw MJCF XML.
 def compile_urdf_to_mjcf(urdf: Path, output: Path) -> None:
     model = mujoco.MjModel.from_xml_path(str(urdf))
     mujoco.mj_saveLastXML(str(output), model)
 
 
+## @brief Compile URDF in a disposable fork child when supported, propagating a failed compiler exit.
+# @param urdf Generated MuJoCo-import URDF path.
+# @param output Destination written by the compiler or its disposable child process.
+# @throws RuntimeError when the explicit error branch is reached.
 def compile_urdf_isolated(urdf: Path, output: Path) -> None:
     if "fork" not in multiprocessing.get_all_start_methods():
         compile_urdf_to_mjcf(urdf, output)
@@ -417,6 +486,11 @@ def compile_urdf_isolated(urdf: Path, output: Path) -> None:
         raise RuntimeError(f"MuJoCo URDF compiler exited with status {process.exitcode}")
 
 
+## @brief Generate checked OBJ derivatives, compile the training URDF, add runtime layers and write the
+#   scene/source manifest.
+# @param description_root Source RARS01 description repository with canonical training/base URDFs.
+# @param output_root Model output directory receiving generated assets, URDFs, MJCF, scene and manifest.
+# @return Compiled final MuJoCo model after model, asset, scene and manifest generation succeeds.
 def build(description_root: Path, output_root: Path) -> mujoco.MjModel:
     description_root = description_root.resolve()
     output_root = output_root.resolve()
@@ -461,6 +535,8 @@ def build(description_root: Path, output_root: Path) -> mujoco.MjModel:
     return final_model
 
 
+## @brief Build the explicitly selected Go2/RARS01 model output and print compiled model dimensions.
+# @return Zero after successful model generation and dimension reporting; generation failures propagate.
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--description-root", type=Path, required=True)

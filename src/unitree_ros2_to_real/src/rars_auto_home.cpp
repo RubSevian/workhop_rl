@@ -1,3 +1,7 @@
+/**
+ * @file rars_auto_home.cpp
+ * @brief Rars auto home component implementation and executable support.
+ */
 #include "rars_auto_home.hpp"
 #include <cmath>
 #include <algorithm>
@@ -8,14 +12,41 @@
 #include <unistd.h>
 namespace sim2real {
 namespace {
+/**
+ * @brief Compute signed elapsed seconds between two arm steady-clock instants.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @param[in] then Steady-clock instant; compare only with timestamps from the same clock domain.
+ * @return The result of `std::chrono::duration<double>(now-then).count()`.
+ */
 double Seconds(ArmTime now,ArmTime then){return std::chrono::duration<double>(now-then).count();}
+/**
+ * @brief Convert floating-point seconds into the arm steady-clock duration type.
+ * @param[in] s S value in the representation given by `double s`.
+ * @return The result of
+ *   `std::chrono::duration_cast<ArmClock::duration>(std::chrono::duration<double>(s))`.
+ */
 ArmClock::duration Duration(double s){return std::chrono::duration_cast<ArmClock::duration>(std::chrono::duration<double>(s));}
 }
+/**
+ * @brief Construct FileAutoHomeJournal from the supplied dependencies and initial configuration.
+ * @param[in] path Path geometry or filesystem path handled by this operation, as identified by its
+ *   declared type.
+ * @param[in] boot_id Unused by this implementation; retained by the declared interface.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 FileAutoHomeJournal::FileAutoHomeJournal(std::string path,std::string boot_id):path_(std::move(path)),boot_id_(std::move(boot_id)) {
  if(path_.empty()||boot_id_.empty())throw std::invalid_argument("Persistent journal path and boot ID required");
  if(std::filesystem::is_symlink(path_))throw std::runtime_error("Journal cannot be a symlink");
 
 }
+/**
+ * @brief Atomically replace the arm journal with file/directory fsync and clean up failed temporary
+ *   writes.
+ * @param[in] value Value text used by this operation.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool FileAutoHomeJournal::Save(const std::string& value) {
  // Atomic replace + file and directory fsync. Journal is outside /run.
  const std::string temporary=path_+".tmp";
@@ -28,13 +59,37 @@ bool FileAutoHomeJournal::Save(const std::string& value) {
  if(ok){const auto parent=std::filesystem::path(path_).parent_path();int directory=open(parent.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC);if(directory<0)ok=false;else {ok=fsync(directory)==0;close(directory);}}
  if(!ok)unlink(temporary.c_str());return ok;
 }
+/**
+ * @brief Read record enable attempt from the current stored state.
+ * @return The result of `Save("ENABLE_ATTEMPT\n"+boot_id_+"\n")`.
+ */
 bool FileAutoHomeJournal::RecordEnableAttempt(){return Save("ENABLE_ATTEMPT\n"+boot_id_+"\n");}
+/**
+ * @brief Record fault.
+ * @param[in] reason Diagnostic reason identifying why the operation is rejected, stopped or
+ *   invalidated.
+ * @return The result of `Save("FAULT\n"+boot_id_+"\n"+reason+"\n")`.
+ */
 bool FileAutoHomeJournal::RecordFault(const std::string& reason){return Save("FAULT\n"+boot_id_+"\n"+reason+"\n");}
+/**
+ * @brief Return a stable arm HOME/disable state label, or UNKNOWN for an unrecognized value.
+ * @param[in] s S value in the representation given by `AutoHomeState s`.
+ * @return The formatted or selected text value defined by this operation.
+ */
 const char* AutoHomeStateName(AutoHomeState s){switch(s){
  case AutoHomeState::READ_ONLY:return "READ_ONLY";case AutoHomeState::WAIT_DEVICE:return "WAIT_DEVICE";
  case AutoHomeState::WAIT_COMMUNICATION:return "WAIT_COMMUNICATION";case AutoHomeState::STARTUP_DELAY:return "STARTUP_DELAY";
  case AutoHomeState::PLANNED_DISABLED:return "PLANNED_DISABLED";case AutoHomeState::PLANNED_DISABLE_FAILED:return "PLANNED_DISABLE_FAILED";
  case AutoHomeState::HOLD_HOME:return "HOLD_HOME";case AutoHomeState::FAULT_LATCHED:return "FAULT_LATCHED";}return "UNKNOWN";}
+/**
+ * @brief Construct AutoHomeController from the supplied dependencies and initial configuration.
+ * @param[in] config Unused by this implementation; retained by the declared interface.
+ * @param transport Unused by this implementation; retained by the declared interface.
+ * @param journal Unused by this implementation; retained by the declared interface.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ */
 AutoHomeController::AutoHomeController(AutoHomeConfig config,AutoHomeTransport& transport,AutoHomeJournal& journal)
  :config_(std::move(config)),transport_(transport),journal_(journal) {
  for(double v:{config_.command_rate_hz,config_.feedback_timeout_s,config_.target_timeout_s,config_.home_tolerance_rad,config_.connect_retry_s,config_.enable_feedback_grace_s})
@@ -45,16 +100,35 @@ AutoHomeController::AutoHomeController(AutoHomeConfig config,AutoHomeTransport& 
  status_.state=config_.enabled?AutoHomeState::WAIT_DEVICE:AutoHomeState::READ_ONLY;
 
 }
+/**
+ * @brief Latch the supplied failure and revoke the affected control authority.
+ * @param[in] reason Diagnostic reason identifying why the operation is rejected, stopped or
+ *   invalidated.
+ */
 void AutoHomeController::Fault(const std::string& reason) {
  status_.state=AutoHomeState::FAULT_LATCHED;status_.last_error=reason;status_.arm_home_ready=false;status_.target_fresh=false;
  if(!journal_.RecordFault(reason))status_.last_error+="; journal_write_failed";
 }
+/**
+ * @brief Request measured HOME through the existing arm owner without resetting calibration.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool AutoHomeController::ReturnHome(ArmTime now) {
  // Same owner/100Hz stream. Acceptance does not manufacture measured HOME.
  Observe(now);
  return config_.enabled&&status_.state==AutoHomeState::HOLD_HOME&&status_.communication.enabled&&
   UsableFeedback()&&status_.motors_enabled&&status_.target_fresh;
 }
+/**
+ * @brief Attempt planned motor disable only with explicit stop authorization.
+ * @param[in] stop_authorized Explicit authorization from the coordinated stop path to attempt motor
+ *   disable.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool AutoHomeController::PlannedDisable(bool stop_authorized,ArmTime now) {
  if(!stop_authorized||!config_.enabled||status_.state==AutoHomeState::FAULT_LATCHED)return false;
  if(planned_disable_attempted_)return planned_disable_accepted_;
@@ -73,6 +147,10 @@ bool AutoHomeController::PlannedDisable(bool stop_authorized,ArmTime now) {
  status_.last_error=planned_disable_accepted_?"planned_disable_sent_not_physically_confirmed":"planned_disable_send_failed: "+transport_.Error();
  return planned_disable_accepted_;
 }
+/**
+ * @brief Check fresh motor feedback for physical confirmation of planned disable.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool AutoHomeController::planned_disable_physically_confirmed() const {
  if(status_.state!=AutoHomeState::PLANNED_DISABLED||status_.communication.enabled||
     !planned_disable_accepted_||!planned_disable_at_||!status_.feedback_ready||
@@ -81,6 +159,10 @@ bool AutoHomeController::planned_disable_physically_confirmed() const {
  for(auto code:status_.joints.error)if(code!=0)return false;
  return true;
 }
+/**
+ * @brief Attempt the configured, validated emergency-disable path at most once.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool AutoHomeController::EmergencyDisable() {
  if(!config_.enabled||!config_.emergency_disable_enabled)return false;
  if(emergency_disable_attempted_)return emergency_disable_accepted_;
@@ -91,17 +173,28 @@ bool AutoHomeController::EmergencyDisable() {
  if(!emergency_disable_accepted_)status_.last_error+="; sdk_disable_failed: "+transport_.Error();
  return emergency_disable_accepted_;
 }
+/**
+ * @brief Check the accepted arm feedback for identity, motor-state and communication validity.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool AutoHomeController::UsableFeedback() const {
  if(!status_.feedback_ready)return false;
  for(auto motor_status:status_.joints.error)if(motor_status!=0&&motor_status!=1)return false;
  return true;
 }
+/**
+ * @brief Clear feedback readiness and its retained measurement evidence.
+ */
 void AutoHomeController::ClearFeedback() {
  status_.feedback_stamp.reset();
  status_.feedback_sequence=0;
  status_.feedback_age_s=-1;
  status_.feedback_ready=false;
 }
+/**
+ * @brief Update cached input evidence without granting authority from an old receipt.
+ * @param now Current control time; use the same monotonic clock domain as the retained timestamps.
+ */
 void AutoHomeController::Observe(ArmTime& now) {
  rars_arm::JointFeedback feedback;
  if(transport_.Read(feedback,status_.communication,now)) {
@@ -125,6 +218,15 @@ void AutoHomeController::Observe(ArmTime& now) {
  status_.target_fresh=status_.accepted_stamp&&status_.target_age_s>=0&&status_.target_age_s<=config_.target_timeout_s;
  status_.arm_home_ready=status_.state==AutoHomeState::HOLD_HOME&&comm.enabled&&status_.feedback_ready&&status_.motors_enabled&&status_.target_fresh&&at_home;
 }
+/**
+ * @brief Advance the current control state using the supplied time and accepted input evidence.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @param[in] connect_allowed Whether this caller currently permits opening or retrying the device
+ *   connection.
+ * @param[in] command_timer_tick True only for a tick from the configured command-rate timer; missed
+ *   slots are not replayed.
+ */
 void AutoHomeController::Tick(ArmTime now,bool connect_allowed,bool command_timer_tick) {
  Observe(now);
  if(status_.state==AutoHomeState::FAULT_LATCHED||planned_disable_attempted_){status_.arm_home_ready=false;status_.target_fresh=false;return;}

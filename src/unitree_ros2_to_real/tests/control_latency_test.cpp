@@ -1,3 +1,7 @@
+/**
+ * @file control_latency_test.cpp
+ * @brief Control latency test assertion fixtures and regression contracts.
+ */
 #include "control_latency.hpp"
 #include <cassert>
 #include <chrono>
@@ -8,6 +12,10 @@
 #include <unistd.h>
 using namespace sim2real;
 using namespace std::chrono_literals;
+/**
+ * @brief Run the assertions and fixtures for control latency contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){
  const auto path="/tmp/control_latency_test_"+std::to_string(getpid())+".csv";
  PriorityMutex mutex;

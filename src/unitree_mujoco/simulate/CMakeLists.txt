@@ -1,3 +1,5 @@
+## @file CMakeLists.txt
+# @brief Build and install the MuJoCo simulation, arm shadow checker and optional payload regression.
 cmake_minimum_required(VERSION 3.16)
 project(unitree_mujoco)
 

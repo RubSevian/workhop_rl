@@ -1,3 +1,5 @@
+## @file rigid_validation_parity_test.py
+# @brief Preserve transform acceptance and errors at the original tolerance boundaries.
 """Preserve transform acceptance and errors at the original tolerance boundaries."""
 from pathlib import Path
 import sys
@@ -10,6 +12,12 @@ sys.path.insert(0,str(Path(__file__).parents[1]/'scripts'))
 from mission.transforms import rigid
 
 
+## @brief Supply the synthetic reference behavior used by this regression fixture; delegates to
+#   `np.asarray`.
+# @param value Measured/configured value checked or projected by this helper.
+# @return The computed or retained `matrix` value.
+# @throws ValueError when `INVALID_TRANSFORM`.
+# @throws ValueError when `INVALID_ROTATION`.
 def reference(value):
     matrix=np.asarray(value,dtype=float)
     if (matrix.shape!=(4,4) or not np.isfinite(matrix).all()
@@ -22,6 +30,11 @@ def reference(value):
     return matrix
 
 
+## @brief Supply the synthetic result behavior used by this regression fixture; delegates to
+#   `check(value).tolist`.
+# @param check Synthetic check used to exercise this fixture specified acceptance/rejection branch.
+# @param value Measured/configured value checked or projected by this helper.
+# @return Tuple of `'accepted'`, `check(value).tolist()`. Tuple of `'rejected'`, `str(error)`.
 def result(check,value):
     try:
         return ('accepted',check(value).tolist())
@@ -29,7 +42,10 @@ def result(check,value):
         return ('rejected',str(error))
 
 
+## @brief Check rigid validation parity contracts, including boundary and nonfinite inputs match original
+#   checks, rotated and perturbed matrices match original checks.
 class ValidationParityTests(unittest.TestCase):
+    ## @brief Verify that boundary and nonfinite inputs match original checks.
     def test_boundary_and_nonfinite_inputs_match_original_checks(self):
         values=[np.zeros((3,3)),np.zeros((4,5)),np.eye(4).tolist()]
         for row in range(4):
@@ -46,6 +62,7 @@ class ValidationParityTests(unittest.TestCase):
             for index,value in enumerate(values):
                 self.assertEqual(result(rigid,value),result(reference,value),index)
 
+    ## @brief Verify that rotated and perturbed matrices match original checks.
     def test_rotated_and_perturbed_matrices_match_original_checks(self):
         rng=np.random.default_rng(20261208)
         for index in range(1000):

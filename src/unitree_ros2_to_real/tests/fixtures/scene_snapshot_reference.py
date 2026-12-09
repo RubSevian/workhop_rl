@@ -1,6 +1,19 @@
+## @file scene_snapshot_reference.py
+# @brief Frozen pre-optimization scene selection for behavioral parity tests.
 """Frozen pre-optimization scene selection for behavioral parity tests."""
 from mission.scene import SceneBuffer, SceneSnapshot
+## @brief Retain the historical snapshot-selection algorithm as an executable parity reference.
 class ReferenceSceneBuffer(SceneBuffer):
+    ## @brief Copy the currently retained evidence for the requesting diagnostic/planning operation.
+    # @param now_ns Current host MONOTONIC time in nanoseconds.
+    # @param capture_ns Fixed camera exposure timestamp in ROS nanoseconds; waiting must not move this
+    #   timestamp.
+    # @return The result produced by `SceneSnapshot` after the preceding validation/projection steps.
+    # @throws ValueError when `RGBD_STALE_OR_REPEATED`.
+    # @throws ValueError when the explicit error branch is reached.
+    # @throws ValueError when `SCENE_SNAPSHOT_EPOCH_CHANGED`.
+    # @throws ValueError when `SCENE_SNAPSHOT_STALE:future`.
+    # @throws ValueError when `RGBD_SCENE_UNMATCHABLE`.
     def snapshot(self,now_ns,capture_ns=None):
         historical=capture_ns is not None and capture_ns!=now_ns
         live=None

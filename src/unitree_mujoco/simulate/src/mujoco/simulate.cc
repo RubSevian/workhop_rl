@@ -1,3 +1,7 @@
+/**
+ * @file simulate.cc
+ * @brief Simulate component implementation and executable support.
+ */
 // Copyright 2021 DeepMind Technologies Limited
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -43,8 +47,18 @@
 // Since the dialog box logic needs to be written in Objective-C, we separate it into a different
 // source file.
 #ifdef __APPLE__
+/**
+ * @brief Read the current save path.
+ * @param[in] filename Filesystem path read or written by this operation.
+ * @return Current `filename` value.
+ */
 std::string GetSavePath(const char *filename);
 #else
+/**
+ * @brief Read the current save path.
+ * @param[in] filename Filesystem path read or written by this operation.
+ * @return Current `filename` value.
+ */
 static std::string GetSavePath(const char *filename)
 {
   return filename;
@@ -59,6 +73,12 @@ namespace
   using Seconds = std::chrono::duration<double>;
   using Milliseconds = std::chrono::duration<double, std::milli>;
 
+  /**
+   * @brief Compare UI scalar/array representations using the specialized equality rules.
+   * @param[in] a A value checked against `b`.
+   * @param[in] b B value in the representation given by `const T &b`.
+   * @return True when the documented check or admission condition holds; false otherwise.
+   */
   template <typename T>
   inline bool IsDifferent(const T &a, const T &b)
   {
@@ -80,12 +100,22 @@ namespace
     }
   }
 
+  /**
+   * @brief Copy scalar.
+   * @param[in,out] dst Dst value in the representation given by `T &dst`.
+   * @param[in] src Src value in the representation given by `const T &src`.
+   */
   template <typename T>
   inline void CopyScalar(T &dst, const T &src)
   {
     dst = src;
   }
 
+  /**
+   * @brief Copy array.
+   * @param[in,out] dst Dst value in the representation given by `T (&dst)[N]`.
+   * @param[in] src Src value in the representation given by `const T (&src)[N]`.
+   */
   template <typename T, int N>
   inline void CopyArray(T (&dst)[N], const T (&src)[N])
   {
@@ -95,6 +125,12 @@ namespace
     }
   }
 
+  /**
+   * @brief Copy scalar or fixed-array UI values using the overload selected by their declared
+   *   types.
+   * @param dst Dst value in the representation given by `T &dst`.
+   * @param[in] src Src value in the representation given by `const T &src`.
+   */
   template <typename T>
   inline void Copy(T &dst, const T &src)
   {
@@ -199,6 +235,10 @@ namespace
   static constexpr int kCostNum = 3;
 
   // init profiler figures
+  /**
+   * @brief init profiler figures.
+   * @param[in,out] sim Sim exposing `figconstraint`, `figcost`, `figtimer`, `figsize`.
+   */
   void InitializeProfiler(mj::Simulate *sim)
   {
     // set figures to default
@@ -312,6 +352,12 @@ namespace
   }
 
   // update profiler figures
+  /**
+   * @brief update profiler figures.
+   * @param[in,out] sim Sim exposing `figconstraint`, `figcost`, `figtimer`, `figsize`.
+   * @param[in] m M exposing `opt`, `nv`, `nbody`.
+   * @param[in] d D exposing `solver_nisland`, `solver_niter`, `nefc`, `island_efcnum`, `solver`.
+   */
   void UpdateProfiler(mj::Simulate *sim, const mjModel *m, const mjData *d)
   {
     // reset lines in Constraint and Cost figures
@@ -465,6 +511,11 @@ namespace
   }
 
   // show profiler figures
+  /**
+   * @brief show profiler figures.
+   * @param sim Sim exposing `figtimer`, `platform_ui`, `figsize`, `figcost`, `figconstraint`.
+   * @param[in] rect Rect exposing `left`, `width`, `bottom`, `height`.
+   */
   void ShowProfiler(mj::Simulate *sim, mjrRect rect)
   {
     mjrRect viewport = {
@@ -482,6 +533,10 @@ namespace
   }
 
   // init sensor figure
+  /**
+   * @brief init sensor figure.
+   * @param sim Sim exposing `figsensor`.
+   */
   void InitializeSensor(mj::Simulate *sim)
   {
     mjvFigure &figsensor = sim->figsensor;
@@ -513,6 +568,12 @@ namespace
   }
 
   // update sensor figure
+  /**
+   * @brief update sensor figure.
+   * @param sim Sim exposing `figsensor`.
+   * @param[in] m M exposing `nsensor`, `sensor_type`, `sensor_cutoff`, `sensor_adr`, `sensor_dim`.
+   * @param[in] d D exposing `sensordata`.
+   */
   void UpdateSensor(mj::Simulate *sim, const mjModel *m, const mjData *d)
   {
     mjvFigure &figsensor = sim->figsensor;
@@ -568,6 +629,11 @@ namespace
   }
 
   // show sensor figure
+  /**
+   * @brief show sensor figure.
+   * @param sim Sim exposing `profiler`, `figsensor`, `platform_ui`.
+   * @param[in] rect Rect exposing `width`, `left`, `bottom`, `height`.
+   */
   void ShowSensor(mj::Simulate *sim, mjrRect rect)
   {
     // constant width with and without profiler
@@ -583,6 +649,11 @@ namespace
   }
 
   // load state from history buffer
+  /**
+   * @brief load state from history buffer.
+   * @param sim Sim exposing `scrub_index`, `history_cursor_`, `nhistory_`, `history_`,
+   *   `state_size_`.
+   */
   static void LoadScrubState(mj::Simulate *sim)
   {
     // get index into circular buffer
@@ -598,12 +669,25 @@ namespace
   }
 
   // update an entire section of ui0
+  /**
+   * @brief update an entire section of ui0.
+   * @param sim Sim exposing `ui0`, `uistate`, `platform_ui`.
+   * @param[in] section Section value in the representation given by `int section`.
+   */
   static void mjui0_update_section(mj::Simulate *sim, int section)
   {
     mjui_update(section, -1, &sim->ui0, &sim->uistate, &sim->platform_ui->mjr_context());
   }
 
   // prepare info text
+  /**
+   * @brief prepare info text.
+   * @param sim Sim exposing `fps_`, `run`.
+   * @param[in] m Unused by this implementation; retained by the declared interface.
+   * @param[in] d D exposing `solver_nisland`, `solver_niter`, `solver`, `time`, `nefc`.
+   * @param title Title text used by this operation.
+   * @param content Content text used by this operation.
+   */
   void UpdateInfoText(mj::Simulate *sim, const mjModel *m, const mjData *d,
                       char (&title)[mj::Simulate::kMaxFilenameLength],
                       char (&content)[mj::Simulate::kMaxFilenameLength])
@@ -692,12 +776,23 @@ namespace
   }
 
   // sprintf forwarding, to avoid compiler warning in x-macro
+  /**
+   * @brief sprintf forwarding, to avoid compiler warning in x-macro.
+   * @param str Str text used by this operation.
+   * @param ptr Ptr value in the representation given by `void *ptr`.
+   */
   void PrintField(char (&str)[mjMAXUINAME], void *ptr)
   {
     mju::sprintf_arr(str, "%g", *static_cast<mjtNum *>(ptr));
   }
 
   // update watch
+  /**
+   * @brief update watch.
+   * @param[in,out] sim Sim exposing `ui0`, `field`, `index`.
+   * @param[in] m M exposing `NR`.
+   * @param[in] d D exposing `NAME`.
+   */
   void UpdateWatch(mj::Simulate *sim, const mjModel *m, const mjData *d)
   {
     // clear
@@ -730,6 +825,10 @@ namespace
   //---------------------------------- UI construction -----------------------------------------------
 
   // make physics section of UI
+  /**
+   * @brief UI construction   make physics section of UI.
+   * @param sim Sim exposing `is_passive_`, `scnstate_`, `m_`, `enableactuator`, `ui0`.
+   */
   void MakePhysicsSection(mj::Simulate *sim)
   {
     mjOption *opt = sim->is_passive_ ? &sim->scnstate_.model.opt : &sim->m_->opt;
@@ -826,6 +925,11 @@ namespace
   }
 
   // make rendering section of UI
+  /**
+   * @brief make rendering section of UI.
+   * @param sim Sim exposing `camera`, `opt`, `ui0`, `scn`.
+   * @param[in] m M exposing `ncam`, `names`, `name_camadr`.
+   */
   void MakeRenderingSection(mj::Simulate *sim, const mjModel *m)
   {
     mjuiDef defRendering[] = {
@@ -921,6 +1025,11 @@ namespace
   }
 
   // make visualization section of UI
+  /**
+   * @brief make visualization section of UI.
+   * @param sim Sim exposing `is_passive_`, `scnstate_`, `m_`, `ui0`.
+   * @param[in] m Unused by this implementation; retained by the declared interface.
+   */
   void MakeVisualizationSection(mj::Simulate *sim, const mjModel *m)
   {
     mjStatistic *stat = sim->is_passive_ ? &sim->scnstate_.model.stat : &sim->m_->stat;
@@ -1008,6 +1117,10 @@ namespace
   }
 
   // make group section of UI
+  /**
+   * @brief make group section of UI.
+   * @param sim Sim exposing `opt`, `ui0`.
+   */
   void MakeGroupSection(mj::Simulate *sim)
   {
     mjuiDef defGroup[] = {
@@ -1068,6 +1181,10 @@ namespace
   }
 
   // make joint section of UI
+  /**
+   * @brief make joint section of UI.
+   * @param sim Sim exposing `ui1`, `jnt_type_`, `opt`, `jnt_group_`, `is_passive_`.
+   */
   void MakeJointSection(mj::Simulate *sim)
   {
     mjuiDef defJoint[] = {
@@ -1132,6 +1249,10 @@ namespace
   }
 
   // make control section of UI
+  /**
+   * @brief make control section of UI.
+   * @param sim Sim exposing `ui1`, `actuator_ctrlrange_`, `actuator_group_`, `opt`, `m_`.
+   */
   void MakeControlSection(mj::Simulate *sim)
   {
     mjuiDef defControl[] = {
@@ -1199,6 +1320,12 @@ namespace
   }
 
   // make model-dependent UI sections
+  /**
+   * @brief make model-dependent UI sections.
+   * @param[in,out] sim Sim exposing `ui0`, `ui1`.
+   * @param[in] m M value in the representation given by `const mjModel *m`.
+   * @param[in] d Unused by this implementation; retained by the declared interface.
+   */
   void MakeUiSections(mj::Simulate *sim, const mjModel *m, const mjData *d)
   {
     // clear model-dependent sections of UI
@@ -1217,6 +1344,11 @@ namespace
   //---------------------------------- utility functions ---------------------------------------------
 
   // align and scale view
+  /**
+   * @brief utility functions   align and scale view.
+   * @param sim Sim exposing `cam`.
+   * @param[in] m M value in the representation given by `const mjModel *m`.
+   */
   void AlignAndScaleView(mj::Simulate *sim, const mjModel *m)
   {
     // use default free camera parameters
@@ -1224,6 +1356,12 @@ namespace
   }
 
   // copy qpos to clipboard as key
+  /**
+   * @brief copy qpos to clipboard as key.
+   * @param sim Sim exposing `platform_ui`.
+   * @param[in] m M exposing `nq`.
+   * @param[in] d D exposing `qpos`.
+   */
   void CopyPose(mj::Simulate *sim, const mjModel *m, const mjData *d)
   {
     char clipboard[5000] = "<key qpos='";
@@ -1242,6 +1380,10 @@ namespace
   }
 
   // millisecond timer, for MuJoCo built-in profiler
+  /**
+   * @brief millisecond timer, for MuJoCo built-in profiler.
+   * @return The result of `elapsed.count()`.
+   */
   mjtNum Timer()
   {
     static auto start = mj::Simulate::Clock::now();
@@ -1250,6 +1392,10 @@ namespace
   }
 
   // clear all times
+  /**
+   * @brief clear all times.
+   * @param[in,out] d D exposing `timer`.
+   */
   void ClearTimers(mjData *d)
   {
     for (int i = 0; i < mjNTIMER; i++)
@@ -1260,6 +1406,10 @@ namespace
   }
 
   // copy current camera to clipboard as MJCF specification
+  /**
+   * @brief copy current camera to clipboard as MJCF specification.
+   * @param sim Sim exposing `scn`, `platform_ui`.
+   */
   void CopyCamera(mj::Simulate *sim)
   {
     mjvGLCamera *camera = sim->scn.camera;
@@ -1288,6 +1438,11 @@ namespace
   }
 
   // update UI 0 when MuJoCo structures change (except for joint sliders)
+  /**
+   * @brief update UI 0 when MuJoCo structures change (except for joint sliders).
+   * @param[in,out] sim Sim exposing `disable`, `pending_`, `enable`, `enableactuator`, `camera`.
+   * @param[in] m M exposing `opt`.
+   */
   void UpdateSettings(mj::Simulate *sim, const mjModel *m)
   {
     // physics flags
@@ -1341,6 +1496,12 @@ namespace
   }
 
   // Compute suitable font scale.
+  /**
+   * @brief Compute suitable font scale.
+   * @param[in] platform_ui Platform ui exposing `GetFramebufferSize`, `GetWindowSize`,
+   *   `GetDisplayPixelsPerInch`.
+   * @return Current `fs` value.
+   */
   int ComputeFontScale(const mj::PlatformUIAdapter &platform_ui)
   {
     // compute framebuffer-to-window ratio
@@ -1374,6 +1535,12 @@ namespace
   //---------------------------------- UI handlers ---------------------------------------------------
 
   // determine enable/disable item state given category
+  /**
+   * @brief UI handlers   determine enable/disable item state given category.
+   * @param[in] category Category value in the representation given by `int category`.
+   * @param userdata Userdata value in the representation given by `void *userdata`.
+   * @return The `int` result computed from the accepted input values.
+   */
   int UiPredicate(int category, void *userdata)
   {
     mj::Simulate *sim = static_cast<mj::Simulate *>(userdata);
@@ -1398,6 +1565,11 @@ namespace
   }
 
   // set window layout
+  /**
+   * @brief set window layout.
+   * @param[in,out] state State snapshot consumed or populated by this operation; ownership is
+   *   determined by the parameter qualifiers.
+   */
   void UiLayout(mjuiState *state)
   {
     mj::Simulate *sim = static_cast<mj::Simulate *>(state->userdata);
@@ -1426,6 +1598,13 @@ namespace
   }
 
   // modify UI
+  /**
+   * @brief modify UI.
+   * @param ui Ui exposing `auxid`, `width`, `maxheight`, `spacing`.
+   * @param state State snapshot consumed or populated by this operation; ownership is determined by
+   *   the parameter qualifiers.
+   * @param con Con exposing `auxFBO`, `auxFBO_r`, `auxColor`, `auxColor_r`, `auxWidth`.
+   */
   void UiModify(mjUI *ui, mjuiState *state, mjrContext *con)
   {
     mjui_resize(ui, con);
@@ -1447,6 +1626,9 @@ namespace
     mjui_update(-1, -1, ui, state, con);
   }
 
+  /**
+   * @brief Scene selection state and value representation used by this component.
+   */
   struct SceneSelection
   {
     bool hit = false;
@@ -1461,6 +1643,16 @@ namespace
 
   // Keep all picking math in MuJoCo's native selector.  Both the stock
   // double-click selection and the optional scene-click callback use this.
+  /**
+   * @brief Keep all picking math in MuJoCo's native selector.
+   *
+   * @details Keep all picking math in MuJoCo's native selector.  Both the stock double-click
+   *   selection and the optional scene-click callback use this.
+   * @param sim Sim exposing `m_`, `d_`, `opt`, `scn`.
+   * @param[in] state State snapshot consumed or populated by this operation; ownership is
+   *   determined by the parameter qualifiers.
+   * @return Current `selection` value.
+   */
   SceneSelection SelectScene(mj::Simulate *sim, const mjuiState &state)
   {
     SceneSelection selection;
@@ -1496,6 +1688,11 @@ namespace
   }
 
   // handle UI event
+  /**
+   * @brief handle UI event.
+   * @param state State snapshot consumed or populated by this operation; ownership is determined by
+   *   the parameter qualifiers.
+   */
   void UiEvent(mjuiState *state)
   {
     mj::Simulate *sim = static_cast<mj::Simulate *>(state->userdata);
@@ -2118,6 +2315,14 @@ namespace mujoco
 {
   namespace mju = ::mujoco::sample_util;
 
+  /**
+   * @brief Construct Simulate from the supplied dependencies and initial configuration.
+   * @param[in] platform_ui Unused by this implementation; retained by the declared interface.
+   * @param cam Unused by this implementation; retained by the declared interface.
+   * @param opt Unused by this implementation; retained by the declared interface.
+   * @param pert Unused by this implementation; retained by the declared interface.
+   * @param[in] is_passive Unused by this implementation; retained by the declared interface.
+   */
   Simulate::Simulate(std::unique_ptr<PlatformUIAdapter> platform_ui,
                      mjvCamera *cam, mjvOption *opt, mjvPerturb *pert,
                      bool is_passive)
@@ -2132,22 +2337,42 @@ namespace mujoco
     mjv_defaultSceneState(&scnstate_);
   }
 
+  /**
+   * @brief Configure scene click.
+   * @param[in] enabled Whether the caller requests the feature or output path to be enabled.
+   * @param[in] drag_threshold_px Drag threshold px value in the representation given by `double
+   *   drag_threshold_px`.
+   */
   void Simulate::ConfigureSceneClick(bool enabled, double drag_threshold_px)
   {
     scene_click_enabled_ = enabled;
     scene_click_drag_threshold_px_ = std::max(0.0, drag_threshold_px);
   }
 
+  /**
+   * @brief Replace the callback invoked for admitted viewport scene gestures.
+   * @param[in] callback Callback value in the representation given by `SceneClickCallback
+   *   callback`.
+   */
   void Simulate::SetSceneClickCallback(SceneClickCallback callback)
   {
     scene_click_callback_ = std::move(callback);
   }
 
+  /**
+   * @brief Replace the callback that appends simulation visualization overlays.
+   * @param[in] callback Callback value in the representation given by `SceneOverlayCallback
+   *   callback`.
+   */
   void Simulate::SetSceneOverlayCallback(SceneOverlayCallback callback)
   {
     scene_overlay_callback_ = std::move(callback);
   }
 
+  /**
+   * @brief Replace the callback that draws the scene HUD in the rendering context.
+   * @param[in] callback Callback value in the representation given by `SceneHudCallback callback`.
+   */
   void Simulate::SetSceneHudCallback(SceneHudCallback callback)
   {
     scene_hud_callback_ = std::move(callback);
@@ -2155,6 +2380,10 @@ namespace mujoco
 
   // synchronize model and data
   // operations which require holding the mutex, prevents racing with physics thread
+  /**
+   * @brief synchronize model and data operations which require holding the mutex, prevents racing
+   *   with physics thread.
+   */
   void Simulate::Sync()
   {
     MutexLock lock(this->mtx);
@@ -2564,6 +2793,10 @@ namespace mujoco
   }
 
   //------------------------- Tell the render thread to load a file and wait -------------------------
+  /**
+   * @brief Tell the render thread to load a file and wait.
+   * @param[in] displayed_filename Displayed filename text used by this operation.
+   */
   void Simulate::LoadMessage(const char *displayed_filename)
   {
     mju::strcpy_arr(this->filename, displayed_filename);
@@ -2574,6 +2807,12 @@ namespace mujoco
     }
   }
 
+  /**
+   * @brief Load and validate the configured model or data before making it available for use.
+   * @param m M value in the representation given by `mjModel *m`.
+   * @param d D value in the representation given by `mjData *d`.
+   * @param[in] displayed_filename Displayed filename text used by this operation.
+   */
   void Simulate::Load(mjModel *m, mjData *d, const char *displayed_filename)
   {
     this->mnew_ = m;
@@ -2592,6 +2831,9 @@ namespace mujoco
     }
   }
 
+  /**
+   * @brief Load message clear.
+   */
   void Simulate::LoadMessageClear(void)
   {
     {
@@ -2601,6 +2843,9 @@ namespace mujoco
   }
 
   //------------------------------------- load mjb or xml model --------------------------------------
+  /**
+   * @brief load mjb or xml model.
+   */
   void Simulate::LoadOnRenderThread()
   {
     this->m_ = this->mnew_;
@@ -2808,6 +3053,9 @@ namespace mujoco
   //------------------------------------------- rendering --------------------------------------------
 
   // render the ui to the window
+  /**
+   * @brief rendering   render the ui to the window.
+   */
   void Simulate::Render()
   {
     // update rendering context buffer size if required
@@ -3105,6 +3353,9 @@ namespace mujoco
     this->platform_ui->SwapBuffers();
   }
 
+  /**
+   * @brief Run rendering and platform events on the UI-owning thread until an exit request.
+   */
   void Simulate::RenderLoop()
   {
     // Set timer callback (milliseconds)
@@ -3283,6 +3534,9 @@ namespace mujoco
   }
 
   // add state to history buffer
+  /**
+   * @brief add state to history buffer.
+   */
   void Simulate::AddToHistory()
   {
     if (history_.empty())
@@ -3299,6 +3553,9 @@ namespace mujoco
   }
 
   // inject Brownian noise
+  /**
+   * @brief inject Brownian noise.
+   */
   void Simulate::InjectNoise()
   {
     // no noise, return
@@ -3336,6 +3593,10 @@ namespace mujoco
     }
   }
 
+  /**
+   * @brief Update h field.
+   * @param[in] hfieldid Hfieldid value checked against `m_`.
+   */
   void Simulate::UpdateHField(int hfieldid)
   {
     MutexLock lock(this->mtx);
@@ -3348,6 +3609,10 @@ namespace mujoco
                       { return hfield_upload_ == -1; });
   }
 
+  /**
+   * @brief Update mesh.
+   * @param[in] meshid Meshid value checked against `m_`.
+   */
   void Simulate::UpdateMesh(int meshid)
   {
     MutexLock lock(this->mtx);
@@ -3360,6 +3625,10 @@ namespace mujoco
                       { return mesh_upload_ == -1; });
   }
 
+  /**
+   * @brief Update texture.
+   * @param[in] texid Texid value checked against `m_`.
+   */
   void Simulate::UpdateTexture(int texid)
   {
     MutexLock lock(this->mtx);
@@ -3371,9 +3640,21 @@ namespace mujoco
     cond_upload_.wait(lock, [this]()
                       { return texture_upload_ == -1; });
   }
+  /**
+   * @brief Construct ElasticBand from the supplied dependencies and initial configuration.
+   */
   ElasticBand::ElasticBand() {};
+  /**
+   * @brief Release the resources owned by this ElasticBand instance.
+   */
   ElasticBand::~ElasticBand() {};
 
+  /**
+   * @brief Update the simulated elastic-band force from the current body state and retained band
+   *   settings.
+   * @param[in] x X elements in the ordering required by the declared container type.
+   * @param[in] dx Dx elements in the ordering required by the declared container type.
+   */
   void ElasticBand::Advance(std::vector<double> x, std::vector<double> dx)
   {
     std::vector<double> delta_x = {0.0, 0.0, 0.0};

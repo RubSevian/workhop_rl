@@ -1,3 +1,7 @@
+/**
+ * @file runtime_inference_restart_test.cpp
+ * @brief Runtime inference restart test assertion fixtures and regression contracts.
+ */
 #include "real_controller_core.hpp"
 #include "policy_tensor_io.hpp"
 #include "policy_thread.hpp"
@@ -6,10 +10,30 @@
 #include <thread>
 #include <chrono>
 #include <stdexcept>
+/**
+ * @brief Throw the supplied validation diagnostic when its required condition is false.
+ * @param[in] v Whether v is selected for this operation.
+ * @param[in] why Why text used by this operation.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 static void require(bool v,const char* why){if(!v)throw std::runtime_error(why);}
+/**
+ * @brief Set deterministic leg feedback and varied velocity commands for restart-equivalence
+ *   checks.
+ * @param c C exposing `agent`.
+ * @param[in] n N value in the representation given by `int n`.
+ */
 static void feedback(sim2real::RealControllerCore& c,int n){auto& a=c.agent();
  a.obs.dof_pos=a.params.default_dof_pos.clone();a.obs.command=torch::tensor({float((n%3-1)*.5),float((n%5-2)*.25),float((n%3-1)*.5)});
 }
+/**
+ * @brief Run the assertions and fixtures for runtime inference restart contracts.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 int main(int argc,char** argv){try{
  require(argc==3,"config/model required");at::set_num_threads(1);at::set_num_interop_threads(1);
  sim2real::RealControllerCore before,after;before.Load(argv[1],argv[2]);after.Load(argv[1],argv[2]);

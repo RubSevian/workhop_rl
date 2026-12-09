@@ -1,3 +1,5 @@
+## @file compute_result_transport_test.py
+# @brief Large-plan receipt is not a heartbeat; no ROS or hardware needed.
 """Large-plan receipt is not a heartbeat; no ROS or hardware needed."""
 import copy
 import sys
@@ -6,6 +8,9 @@ sys.path.insert(0,str(Path(__file__).parent))
 from first_grasp_mission_test import Fixture
 
 
+## @brief Supply the synthetic pending behavior used by this regression fixture; delegates to `Fixture`.
+# @param operation Named compute or motion operation within the current mission phase.
+# @return Tuple of `f`, `result`.
 def pending(operation='grasp_plan'):
     f=Fixture();f.feed()
     f.m.nav_session='nav';f.m.owner_session='arm';f.m.r3_session='r3'
@@ -14,6 +19,7 @@ def pending(operation='grasp_plan'):
     return f,result
 
 
+## @brief Verify that large plan after transport delay advances to live pregrasp check.
 def test_large_plan_after_transport_delay_advances_to_live_pregrasp_check():
     for delay in (.251,1.5,5.):
         f,r=pending();assert f.m.result(r,f.now+delay)
@@ -23,6 +29,7 @@ def test_large_plan_after_transport_delay_advances_to_live_pregrasp_check():
         assert f.m.last_result_diagnostic['accepted']
 
 
+## @brief Verify that other request session and duplicate results cannot advance.
 def test_other_request_session_and_duplicate_results_cannot_advance():
     for key in ('id','session_id','navigation_session_id','owner_session_id','goal_revision'):
         f,r=pending();before=copy.deepcopy(f.m.pending)
@@ -35,12 +42,14 @@ def test_other_request_session_and_duplicate_results_cannot_advance():
     assert not f.m.result(r,f.now+1.1) and f.m.pending==before
 
 
+## @brief Verify that cancelled plan cannot be resurrected.
 def test_cancelled_plan_cannot_be_resurrected():
     f,r=pending();f.m.cancel(f.now,'OPERATOR_CANCEL')
     assert not f.m.result(r,f.now+1)
     assert f.m.state=='CANCELLED'
 
 
+## @brief Verify that stale observation and bad timestamps do not hang pending.
 def test_stale_observation_and_bad_timestamps_do_not_hang_pending():
     f,r=pending('detect')
     assert not f.m.result(r,f.now+f.m.cfg['execution']['detection_result_ttl_s']+.001)
@@ -52,6 +61,7 @@ def test_stale_observation_and_bad_timestamps_do_not_hang_pending():
         assert f.m.state=='BLOCKED' and f.m.reason=='INVALID_COMPUTE_TIMESTAMP'
 
 
+## @brief Verify that recovery timeout still blocks delayed plan.
 def test_recovery_timeout_still_blocks_delayed_plan():
     f,r=pending();f.m.recovery_since=f.now-31;f.m.recovery_reason='RGBD_STALE_OR_REPEATED'
     assert not f.m.result(r,f.now+1)
@@ -59,6 +69,11 @@ def test_recovery_timeout_still_blocks_delayed_plan():
     assert f.m.reason.startswith('OBSERVATION_RECOVERY_TIMEOUT')
 
 
+## @brief Supply the synthetic scan pose failure behavior used by this regression fixture; delegates to
+#   `Fixture`.
+# @param reason Retained diagnostic/rejection reason code.
+# @return Tuple of `f`, `request`, `result`.
+# @throws AssertionError when `scan pose computation was not requested`.
 def scan_pose_failure(reason='SCENE_SNAPSHOT_STALE:live_legs'):
     f=Fixture();f.start()
     for _ in range(600):
@@ -73,6 +88,7 @@ def scan_pose_failure(reason='SCENE_SNAPSHOT_STALE:live_legs'):
     raise AssertionError('scan pose computation was not requested')
 
 
+## @brief Verify that delayed scene refusal retries scan only after fresh scene.
 def test_delayed_scene_refusal_retries_scan_only_after_fresh_scene():
     f,original,result=scan_pose_failure()
     f.perception.update(ready=False,reason=result['reason'])
@@ -92,6 +108,7 @@ def test_delayed_scene_refusal_retries_scan_only_after_fresh_scene():
     assert [kind for kind,_ in f.m.drain()]==['trajectory']
 
 
+## @brief Verify that delayed scene refusal cannot extend deadline or retry in motion.
 def test_delayed_scene_refusal_cannot_extend_deadline_or_retry_in_motion():
     for case in ('hard_failure','expired','moving','foreign'):
         f,request,result=scan_pose_failure('IK_FAIL' if case=='hard_failure' else 'SCENE_SNAPSHOT_STALE:live_legs')
@@ -113,6 +130,7 @@ def test_delayed_scene_refusal_cannot_extend_deadline_or_retry_in_motion():
             if case=='hard_failure':assert f.m.reason=='COMPUTE_RESULT_STALE'
 
 
+## @brief Verify that repeated delayed scene refusals keep original recovery deadline.
 def test_repeated_delayed_scene_refusals_keep_original_recovery_deadline():
     f,original,result=scan_pose_failure()
     assert not f.m.result(result,f.now)
@@ -139,6 +157,7 @@ def test_repeated_delayed_scene_refusals_keep_original_recovery_deadline():
     assert not any(kind in ('compute','trajectory') for kind,_ in effects)
 
 
+## @brief Verify that scan retry continues full mission with camera phase contract.
 def test_scan_retry_continues_full_mission_with_camera_phase_contract():
     from mission.camera_intent import camera_requested
     f,_,result=scan_pose_failure()
@@ -162,6 +181,7 @@ def test_scan_retry_continues_full_mission_with_camera_phase_contract():
     assert not camera_requested(f.m.status(f.now))
 
 
+## @brief Verify that cancel after delayed scene refusal prevents retry and camera start.
 def test_cancel_after_delayed_scene_refusal_prevents_retry_and_camera_start():
     from mission.camera_intent import camera_requested
     f,_,result=scan_pose_failure()

@@ -1,9 +1,13 @@
+## @file control_diagnostics_capacity_test.py
+# @brief Keep the actual full probe status inside its bounded snapshot capacity.
 """Keep the actual full probe status inside its bounded snapshot capacity."""
 from pathlib import Path
 import re
 import unittest
 
+## @brief Check control diagnostics capacity contracts, including all capture fields fit and are unique.
 class CapacityTest(unittest.TestCase):
+    ## @brief Verify that all capture fields fit and are unique.
     def test_all_capture_fields_fit_and_are_unique(self):
         root=Path(__file__).resolve().parents[1]
         header=(root/'include/control_diagnostics.hpp').read_text()

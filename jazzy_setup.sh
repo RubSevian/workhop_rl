@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+## @file jazzy_setup.sh
+# @brief Source only the admitted Jazzy R1 overlay and its matching Torch environment.
 # Source from a clean shell; only the R1 Jazzy overlay is admitted.
 R1_WORKHOP_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 R1_ROOT_DIR="$(cd "$R1_WORKHOP_DIR/../.." && pwd)"

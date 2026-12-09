@@ -1,5 +1,13 @@
+/**
+ * @file system_runtime_readiness_test.cpp
+ * @brief System runtime readiness test assertion fixtures and regression contracts.
+ */
 #include "system_fsm_fixture.hpp"
 #include <iostream>
+/**
+ * @brief Run the assertions and fixtures for system runtime readiness contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){auto p=system_fixture();for(auto op:{OperationProfile::REMOTE_RL,OperationProfile::FULL_NAVIGATION_MISSION}){
  R3Supervisor f(p,op);auto i=system_facts(0);i.navigation_ready=i.perception_ready=i.arm_emergency_validated=true;
  f.Observe(i,time_at(0));assert(f.Takeover(time_at(0)).success);f.Observe(i,time_at(0));assert(f.EnableOutput(true,time_at(0)).success);

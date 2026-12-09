@@ -1,3 +1,5 @@
+## @file system_nav_contract_test.py
+# @brief Source wiring contract; gate/session/lifecycle behavior has numeric C++ tests.
 """Source wiring contract; gate/session/lifecycle behavior has numeric C++ tests."""
 from pathlib import Path
 s=(Path(__file__).resolve().parents[1]/'src/go2_r3_commissioning.cpp').read_text()

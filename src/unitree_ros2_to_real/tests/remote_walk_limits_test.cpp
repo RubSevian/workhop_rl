@@ -1,6 +1,14 @@
+/**
+ * @file remote_walk_limits_test.cpp
+ * @brief Remote walk limits test assertion fixtures and regression contracts.
+ */
 #include "system_fsm_fixture.hpp"
 #include <limits>
 #include <iostream>
+/**
+ * @brief Run the assertions and fixtures for remote walk limits contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){auto p=system_fixture();p.remote_stick_bounds=std::array<double,3>{.5,.5,.5};
  RemoteStatus remote;remote.remote_valid=true;remote.ly=1;remote.rx=-1;remote.lx=-1;
  assert((RemoteStickCommand(remote,p)==std::array<double,3>{.5,.5,.5}));

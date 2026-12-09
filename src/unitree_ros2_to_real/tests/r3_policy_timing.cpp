@@ -1,3 +1,7 @@
+/**
+ * @file r3_policy_timing.cpp
+ * @brief R3 policy timing assertion fixtures and regression contracts.
+ */
 #include "real_controller_core.hpp"
 #include "process_memory_lock.hpp"
 #include "policy_process.hpp"
@@ -12,6 +16,10 @@
 #include <thread>
 #include <cmath>
 #include <stdexcept>
+/**
+ * @brief Print current CPU frequencies and thermal readings with the measurement-stage label.
+ * @param[in] stage Stage text used by this operation.
+ */
 void Sensors(const char* stage) {
  namespace fs=std::filesystem;std::cout<<"sensors="<<stage<<'\n';
  for(const auto& e:fs::directory_iterator("/sys/devices/system/cpu")) {
@@ -22,6 +30,16 @@ void Sensors(const char* stage) {
   if(fs::exists(temp)&&fs::exists(type)){std::ifstream t(temp),n(type);std::string v,k;t>>v;n>>k;std::cout<<"temperature_mC["<<k<<"]="<<v<<'\n';}
  }
 }
+/**
+ * @brief Run the assertions and fixtures for r3 policy timing contracts.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ */
 int main(int argc,char** argv) {
  try {
   sim2real::InitializePolicyProcess(argv);

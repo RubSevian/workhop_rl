@@ -1,9 +1,24 @@
+## @file capture_scene.py
+# @brief Measured brackets for a camera pose; never extrapolate or renew raw stamps.
 """Measured brackets for a camera pose; never extrapolate or renew raw stamps."""
 import numpy as np
 from scipy.spatial.transform import Rotation,Slerp
 from .transforms import rigid
 
 
+## @brief Select measured body brackets supporting a camera exposure without extrapolating them.
+# @param bodies Measured body-pose history retaining original ROS and monotonic timestamps.
+# @param capture_ns Fixed camera exposure timestamp in ROS nanoseconds; waiting must not move this
+#   timestamp.
+# @param cfg Validated mission configuration containing the limits and operation settings used here. Reads
+#   `frames`, `limits`.
+# @param now_ns Current host MONOTONIC time in nanoseconds.
+# @return Tuple of `body`, `evidence`.
+# @throws ValueError when `INVALID_CAPTURE_SUPPORT`.
+# @throws ValueError when `BODY_CAPTURE_BEFORE_MISSING`.
+# @throws ValueError when `BODY_CAPTURE_AFTER_PENDING`.
+# @throws ValueError when `BODY_CAPTURE_BRACKET_TOO_WIDE`.
+# @throws ValueError when `SCENE_SNAPSHOT_STALE:body_support`.
 def body_at_capture(bodies,capture_ns,cfg,now_ns):
     from .scene import BodyPose,distance
     if type(capture_ns) is not int or capture_ns<=0:raise ValueError('INVALID_CAPTURE_SUPPORT')
@@ -41,6 +56,11 @@ def body_at_capture(bodies,capture_ns,cfg,now_ns):
     return body,evidence
 
 
+## @brief Require measured scene support for the requested camera capture time.
+# @param scene Coherent measured body, arm and leg geometry with original source stamps.
+# @param cfg Validated mission configuration containing the limits and operation settings used here.
+# @param now_ns Current host MONOTONIC time in nanoseconds.
+# @throws ValueError when `INVALID_CAPTURE_SUPPORT`.
 def validate_capture_support(scene,cfg,now_ns):
     from .scene import BodyPose
     try:

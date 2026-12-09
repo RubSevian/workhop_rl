@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file convert_urdf_meshes_to_obj.py
+# @brief Create lossless OBJ-backed derivatives of the canonical RARS01 URDFs.
 """Create lossless OBJ-backed derivatives of the canonical RARS01 URDFs.
 
 The source URDF and STL files are read-only inputs.  Conversion deliberately
@@ -40,6 +42,9 @@ BOUNDS_TOLERANCE = 1.0e-7
 AREA_RELATIVE_TOLERANCE = 1.0e-6
 
 
+## @brief Hash a source or exported mesh file in bounded binary chunks for the conversion report.
+# @param path Source or exported mesh file hashed without modifying its contents.
+# @return Lowercase hexadecimal SHA-256 digest of the complete file.
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -48,6 +53,11 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+## @brief Load one unprocessed triangular mesh and reject multi-geometry scenes or non-triangle data.
+# @param path Mesh resource loaded with Trimesh processing disabled.
+# @return One unprocessed trimesh.Trimesh with triangular faces.
+# @throws ValueError when the explicit error branch is reached.
+# @throws TypeError when the explicit error branch is reached.
 def _load_single_mesh(path: Path) -> "trimesh.Trimesh":
     loaded = trimesh.load_mesh(path, process=False)
     if isinstance(loaded, trimesh.Scene):
@@ -62,6 +72,9 @@ def _load_single_mesh(path: Path) -> "trimesh.Trimesh":
     return loaded
 
 
+## @brief Require finite vertices, face indices, bounds and surface area before accepting a mesh.
+# @param mesh Triangular mesh whose coordinate/index/bounds/area arrays are checked.
+# @return True only when all checked coordinate/index/bounds entries and surface area are finite.
 def _finite_mesh(mesh: "trimesh.Trimesh") -> bool:
     return bool(
         np.isfinite(mesh.vertices).all()
@@ -71,12 +84,24 @@ def _finite_mesh(mesh: "trimesh.Trimesh") -> bool:
     )
 
 
+## @brief Measure relative area change, treating a zero-area source as equal only to another zero-area mesh.
+# @param before Original mesh surface area in the square of the coordinate units.
+# @param after Reloaded output surface area in the same units.
+# @return Dimensionless absolute relative area error; zero for two zero areas and infinity for
+#   zero-to-nonzero change.
 def _relative_area_error(before: float, after: float) -> float:
     if before == 0.0:
         return 0.0 if after == 0.0 else math.inf
     return abs(after - before) / abs(before)
 
 
+## @brief Write an OBJ with exact-coordinate indexing and verify face, ordered-triangle, bounds, extents and
+#   area parity.
+# @param source Canonical input mesh, read with processing disabled.
+# @param output OBJ destination atomically replaced before the exported mesh parity checks run.
+# @return Passing conversion record with hashes, geometry counts/bounds/areas and parity checks; a failed
+#   check raises ValueError.
+# @throws ValueError when the explicit error branch is reached.
 def convert_and_validate(source: Path, output: Path) -> dict[str, Any]:
     source_mesh = _load_single_mesh(source)
     if not _finite_mesh(source_mesh):
@@ -169,6 +194,12 @@ def convert_and_validate(source: Path, output: Path) -> dict[str, Any]:
     return record
 
 
+## @brief Resolve only RARS01 package mesh references and reject a resolved path escaping the package root.
+# @param filename URDF mesh filename, optionally beginning with package://rars01_description/.
+# @param package_root Allowed RARS01 package root; resolved mesh paths must remain beneath it.
+# @return Resolved path beneath package_root, or None for a mesh URI outside the supported RARS01 package
+#   prefix.
+# @throws ValueError when the explicit error branch is reached.
 def resolve_package_mesh(filename: str, package_root: Path) -> Path | None:
     if not filename.startswith(PACKAGE_PREFIX):
         return None
@@ -180,6 +211,15 @@ def resolve_package_mesh(filename: str, package_root: Path) -> Path | None:
     return resolved
 
 
+## @brief Convert referenced RARS01 STL assets, rewrite a supported derivative URDF and publish its
+#   validated conversion report.
+# @param urdf Source canonical URDF; its original file is never rewritten.
+# @param package_root RARS01 description package resolving canonical mesh references.
+# @param output_root Directory receiving generated URDFs, indexed OBJ assets and JSON conversion report.
+# @param profile Supported output profile key from PROFILE_OUTPUTS.
+# @return Pair (generated derivative URDF path, validated per-mesh conversion records).
+# @throws ValueError when the explicit error branch is reached.
+# @throws FileNotFoundError when the explicit error branch is reached.
 def convert_urdf(
     urdf: Path, package_root: Path, output_root: Path, profile: str
 ) -> tuple[Path, list[dict[str, Any]]]:
@@ -251,6 +291,10 @@ def convert_urdf(
     return derivative, records
 
 
+## @brief Convert the selected URDF profile and require the high-detail arm-mount mesh in the validated
+#   output.
+# @return Zero after conversion and required arm-mount presence checks succeed.
+# @throws RuntimeError when `arm_mount_link STL was not part of the conversion`.
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--urdf", type=Path, required=True)

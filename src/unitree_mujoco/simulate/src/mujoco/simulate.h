@@ -1,3 +1,7 @@
+/**
+ * @file simulate.h
+ * @brief Simulate interfaces, state and value helpers.
+ */
 // Copyright 2021 DeepMind Technologies Limited
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -34,11 +38,26 @@
 
 namespace mujoco
 {
+  /**
+   * @brief Elastic band state and value representation used by this component.
+   */
   class ElasticBand
   {
   public:
+    /**
+     * @brief Construct ElasticBand from the supplied dependencies and initial configuration.
+     */
     ElasticBand();
+    /**
+     * @brief Release the resources owned by this ElasticBand instance.
+     */
     ~ElasticBand();
+    /**
+     * @brief Update the simulated elastic-band force from the current body state and retained band
+     *   settings.
+     * @param[in] x X elements in the ordering required by the declared container type.
+     * @param[in] dx Dx elements in the ordering required by the declared container type.
+     */
     void Advance(std::vector<double> x, std::vector<double> dx);
 
     double stiffness_ = 200;
@@ -53,12 +72,18 @@ namespace mujoco
   // (since sync is by far the most common operation), but that also won't
   // deadlock if called when a lock is already held by the user script on the
   // same thread.
+  /**
+   * @brief Simulate mutex state and value representation used by this component.
+   */
   class SimulateMutex : public std::recursive_mutex
   {
   };
   using MutexLock = std::unique_lock<std::recursive_mutex>;
 
   // Simulate states not contained in MuJoCo structures
+  /**
+   * @brief Simulate state and value representation used by this component.
+   */
   class Simulate
   {
   public:
@@ -69,8 +94,14 @@ namespace mujoco
 
     // Generic scene interaction payload.  It deliberately contains no ROS or
     // application-specific types so the viewer remains reusable outside ROS.
+    /**
+     * @brief Scene click event state and value representation used by this component.
+     */
     struct SceneClickEvent
     {
+      /**
+       * @brief Action states and diagnostic values.
+       */
       enum class Action { kPrimaryClick, kCtrlPrimaryClick, kAltPrimaryClick, kCancelManualTarget };
       Action action = Action::kPrimaryClick;
       bool hit = false;
@@ -86,52 +117,134 @@ namespace mujoco
     using SceneHudCallback = std::function<void(const mjrRect&, mjrContext&)>;
 
     // create object and initialize the simulate ui
+    /**
+     * @brief create object and initialize the simulate ui.
+     * @param[in] platform_ui_adapter Unused by this implementation; retained by the declared
+     *   interface.
+     * @param cam Unused by this implementation; retained by the declared interface.
+     * @param opt Unused by this implementation; retained by the declared interface.
+     * @param pert Unused by this implementation; retained by the declared interface.
+     * @param[in] is_passive Unused by this implementation; retained by the declared interface.
+     */
     Simulate(
         std::unique_ptr<PlatformUIAdapter> platform_ui_adapter,
         mjvCamera *cam, mjvOption *opt, mjvPerturb *pert, bool is_passive);
 
     // Synchronize mjModel and mjData state with UI inputs, and update
     // visualization.
+    /**
+     * @brief Synchronize mjModel and mjData state with UI inputs, and update visualization.
+     */
     void Sync();
 
     // Enable short left-button gestures in the 3D viewport.  The callback is
     // invoked from Sync only after release, never for a drag or a UI-panel
     // click.  With this disabled, stock MuJoCo viewer controls are unchanged.
+    /**
+     * @brief Enable short left-button gestures in the 3D viewport.
+     *
+     * @details Enable short left-button gestures in the 3D viewport.  The callback is invoked from
+     *   Sync only after release, never for a drag or a UI-panel click.  With this disabled, stock
+     *   MuJoCo viewer controls are unchanged.
+     * @param[in] enabled Whether the caller requests the feature or output path to be enabled.
+     * @param[in] drag_threshold_px Drag threshold px value in the representation given by `double
+     *   drag_threshold_px`.
+     */
     void ConfigureSceneClick(bool enabled, double drag_threshold_px);
+    /**
+     * @brief Replace the callback invoked for admitted viewport scene gestures.
+     * @param[in] callback Callback value in the representation given by `SceneClickCallback
+     *   callback`.
+     */
     void SetSceneClickCallback(SceneClickCallback callback);
+    /**
+     * @brief Replace the callback that appends simulation visualization overlays.
+     * @param[in] callback Callback value in the representation given by `SceneOverlayCallback
+     *   callback`.
+     */
     void SetSceneOverlayCallback(SceneOverlayCallback callback);
+    /**
+     * @brief Replace the callback that draws the scene HUD in the rendering context.
+     * @param[in] callback Callback value in the representation given by `SceneHudCallback
+     *   callback`.
+     */
     void SetSceneHudCallback(SceneHudCallback callback);
 
+    /**
+     * @brief Update h field.
+     * @param[in] hfieldid Hfieldid value checked against `m_`.
+     */
     void UpdateHField(int hfieldid);
+    /**
+     * @brief Update mesh.
+     * @param[in] meshid Meshid value checked against `m_`.
+     */
     void UpdateMesh(int meshid);
+    /**
+     * @brief Update texture.
+     * @param[in] texid Texid value checked against `m_`.
+     */
     void UpdateTexture(int texid);
 
     // Request that the Simulate UI display a "loading" message
     // Called prior to Load or LoadMessageClear
+    /**
+     * @brief Request that the Simulate UI display a "loading" message Called prior to Load or
+     *   LoadMessageClear.
+     * @param[in] displayed_filename Displayed filename text used by this operation.
+     */
     void LoadMessage(const char *displayed_filename);
 
     // Request that the Simulate UI thread render a new model
+    /**
+     * @brief Request that the Simulate UI thread render a new model.
+     * @param m M value in the representation given by `mjModel *m`.
+     * @param d D value in the representation given by `mjData *d`.
+     * @param[in] displayed_filename Displayed filename text used by this operation.
+     */
     void Load(mjModel *m, mjData *d, const char *displayed_filename);
 
     // Clear the loading message
     // Can be called instead of Load to clear the message without
     // requesting the UI load a model
+    /**
+     * @brief Clear the loading message Can be called instead of Load to clear the message without
+     *   requesting the UI load a model.
+     */
     void LoadMessageClear(void);
 
     // functions below are used by the renderthread
     // load mjb or xml model that has been requested by load()
+    /**
+     * @brief functions below are used by the renderthread load mjb or xml model that has been
+     *   requested by load().
+     */
     void LoadOnRenderThread();
 
     // render the ui to the window
+    /**
+     * @brief render the ui to the window.
+     */
     void Render();
 
     // loop to render the UI (must be called from main thread because of MacOS)
+    /**
+     * @brief Run rendering and platform events on the UI-owning thread until an exit request.
+     *
+     * @details loop to render the UI (must be called from main thread because of MacOS)
+     */
     void RenderLoop();
 
     // add state to history buffer
+    /**
+     * @brief add state to history buffer.
+     */
     void AddToHistory();
 
     // inject control noise
+    /**
+     * @brief inject control noise.
+     */
     void InjectNoise();
 
     // constants

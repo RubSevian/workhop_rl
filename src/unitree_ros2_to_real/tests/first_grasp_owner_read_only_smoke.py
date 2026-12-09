@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file first_grasp_owner_read_only_smoke.py
+# @brief Actual owner services/lease in READ_ONLY. Never connects serial or enables.
 """Actual owner services/lease in READ_ONLY. Never connects serial or enables."""
 import os
 from pathlib import Path
@@ -13,6 +15,9 @@ import rclpy
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
+## @brief Parse the command-line options and run the explicitly invoked component entry point.
+# @details Uses existing ROS endpoints `/rars01/commissioning/state`,
+#   `/rars01/mission/cancel_manipulation`.
 def main():
     binary=Path(sys.argv[1])
     with tempfile.TemporaryDirectory(prefix='grasp-owner-read-only-') as temporary:

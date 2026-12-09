@@ -1,3 +1,5 @@
+## @file sequence_readiness_wait_test.py
+# @brief Exercise actual orchestration with mocked output; no ROS, SDK or actuators.
 """Exercise actual orchestration with mocked output; no ROS, SDK or actuators."""
 import os
 from pathlib import Path
@@ -6,6 +8,7 @@ import shlex
 import tempfile
 
 
+## @brief Verify that actual sequence tick keeps discovery parallel and resets quiet time.
 def test_actual_sequence_tick_keeps_discovery_parallel_and_resets_quiet_time():
     package=Path(__file__).resolve().parents[1]
     root=package.parents[3]

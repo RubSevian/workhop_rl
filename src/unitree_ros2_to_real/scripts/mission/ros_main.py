@@ -1,3 +1,5 @@
+## @file ros_main.py
+# @brief Bounded shutdown of non-actuator Python nodes under ROS launch signals.
 """Bounded shutdown of non-actuator Python nodes under ROS launch signals."""
 import signal
 import threading
@@ -7,9 +9,16 @@ import rclpy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 
+## @brief Create and spin the configured mission ROS node with bounded health scheduling and explicit
+#   shutdown handling.
+# @param node_type ROS node class constructed only when this explicit spin entry point is called.
 def spin(node_type):
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     stopping=False
+    ## @brief Request shutdown from the signal handler without running ROS teardown inside the handler.
+    # @param unused Additional positional values forwarded to the existing callable or retained by this
+    #   fixture.
+    # @throws KeyboardInterrupt when the explicit error branch is reached.
     def interrupt(*unused):
         nonlocal stopping
         stopping=True
@@ -33,6 +42,8 @@ def spin(node_type):
     finally:
         signal.signal(signal.SIGINT,signal.SIG_IGN);signal.signal(signal.SIGTERM,signal.SIG_IGN)
         outcome=[]
+        ## @brief Release the node and executor in the bounded shutdown worker and record whether ROS
+        #   cleanup completed.
         def cleanup():
             try:
                 if executor is not None:

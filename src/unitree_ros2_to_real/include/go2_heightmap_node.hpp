@@ -1,3 +1,7 @@
+/**
+ * @file go2_heightmap_node.hpp
+ * @brief Go2 heightmap node interfaces, state and value helpers.
+ */
 #include <memory>
 #include <vector>
 #include <limits>
@@ -18,14 +22,35 @@
 #include <Eigen/Core>
 
 
+/**
+ * @brief ROS point-cloud to heightmap adapter for the policy observation input.
+ */
 class Go2HeightmapNode : public rclcpp::Node {
 
 public:
+  /**
+   * @brief Construct Go2HeightmapNode from the supplied dependencies and initial configuration.
+   */
   Go2HeightmapNode();
 
 private:
+  /**
+   * @brief Handle incoming cloud data and update the component state used by its processing loop.
+   * @param[in] msg Incoming middleware message or wire payload; fields are interpreted by this
+   *   callback.
+   */
   void cloudCallback(const sensor_msgs::msg::PointCloud2::SharedPtr msg);
+  /**
+   * @brief Publish image.
+   * @param[in] hm Hm elements in the ordering required by the declared container type.
+   * @param[in] stamp Stamp value in the representation given by `const rclcpp::Time& stamp`.
+   */
   void publishImage(const std::vector<float>& hm, const rclcpp::Time& stamp);
+  /**
+   * @brief Publish points3 d.
+   * @param[in] hm Hm elements in the ordering required by the declared container type.
+   * @param[in] stamp Stamp value in the representation given by `const rclcpp::Time& stamp`.
+   */
   void publishPoints3D(const std::vector<float>& hm, const rclcpp::Time& stamp);
 
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;

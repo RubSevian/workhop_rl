@@ -1,6 +1,14 @@
+/**
+ * @file system_x_policy_handoff_test.cpp
+ * @brief System x policy handoff test assertion fixtures and regression contracts.
+ */
 #include "system_fsm_fixture.hpp"
 #include <iostream>
 
+/**
+ * @brief Run the assertions and fixtures for system x policy handoff contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main() {
  // X at several offsets relative to the last accepted result and a running
  // worker. Policy jobs start only on 20ms ticks; IO runs every 2ms.
