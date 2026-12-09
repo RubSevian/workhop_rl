@@ -12,6 +12,17 @@ from mission.status_codec import decode_status
 
 
 class StatusCodecTests(unittest.TestCase):
+    def test_json_avoids_flow_token_conversion(self):
+        import json
+        payload=json.dumps({'ready':True,'age':.000001,'q':[0.0,1.2e-05],'reason':None})
+        expected=yaml.safe_load(payload)
+        with patch('mission.status_codec._flow_mapping',side_effect=AssertionError('slow flow path')):
+            self.same(expected,decode_status(payload))
+
+    def test_json_nonfinite_constants_keep_safe_yaml_string_types(self):
+        payload='{"a": NaN, "b": Infinity, "c": -Infinity, "d": 1e-06, "e": 1.0e-06}'
+        self.same(yaml.safe_load(payload),decode_status(payload))
+
     def same(self,a,b):
         self.assertIs(type(a),type(b))
         if isinstance(a,dict):

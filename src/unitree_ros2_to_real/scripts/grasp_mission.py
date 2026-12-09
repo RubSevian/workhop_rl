@@ -85,7 +85,7 @@ class Coordinator(Node):
             '/state_estimation','/go2/scene/leg_samples' if self.cfg['frames']['leg_state_transport']=='native_batch' else '/lowstate']
         self.publisher_cache=EndpointCache(graph_topics,self.cfg['execution']['coordinator_publisher_check_max_age_s'])
         self.refresh_publisher_cache()
-        self.create_timer(self.cfg['execution']['coordinator_publisher_check_period_s'],self.refresh_publisher_cache)
+        self.prioritized_graph_refresh=(self.cfg['execution']['coordinator_publisher_check_period_s'],self.refresh_publisher_cache)
         self.status_subscriptions={}
         for name,topic in self.topics.items():
             kind=String
@@ -107,7 +107,7 @@ class Coordinator(Node):
             self.create_subscription(LowState,'/lowstate',self.legs,qos_profile_sensor_data,raw=True)
         self.odometry_subscription=self.create_subscription(Odometry,'/state_estimation',self.base,
             QoSProfile(depth=self.cfg['frames']['scene_receive_depth'],reliability=ReliabilityPolicy.BEST_EFFORT))
-        self.create_timer(self.cfg['execution']['tick_s'],self.tick)
+        self.prioritized_tick_period_s=self.cfg['execution']['tick_s']
         self.get_logger().info('Mission preloaded DISARMED; physical blockers: '+', '.join(self.blockers))
 
     def get_publishers_info_by_topic(self,topic_name,no_mangle=False):
@@ -331,46 +331,15 @@ class Coordinator(Node):
                 else:self.get_logger().warning(text)
         except (ValueError,TypeError,KeyError):self.engine.cancel(time.monotonic(),'INVALID_COMPUTE_RESULT',True)
 
-    def tick(self):
-        timing=TickTiming(scheduling=getattr(self,'short_journal',None) is not None)
-        tick_started=time.monotonic();self.input_diagnostics.tick(tick_started)
-        # Drain bounded queued source samples, never relax a freshness limit.
-        for name,subscription in self.status_subscriptions.items():
-            dispatch_pending(subscription,lambda msg,n=name:self.observe(n,msg,None))
-            timing.mark("input_"+name)
-        # A ready answer must not sit behind scene/TF history work. Receipts
-        # and results retain their producer stamps and normal identity checks.
-        dispatch_pending(getattr(self,'compute_receipt_subscription',None),lambda msg:self.compute_receipt(msg))
-        dispatch_pending(getattr(self,'compute_result_subscription',None),lambda msg:self.result(msg))
-        timing.mark('compute_early')
-        if self.native_leg_input is not None:
-            dispatch_pending(self.native_leg_subscription,self.leg_batch)
-        timing.mark("legs")
-        dispatch_pending(self.odometry_subscription,self.base)
-        timing.mark("odometry")
-        dispatch_pending(self.body_source.listener.tf_sub,self.body_source.listener.callback)
-        timing.mark("tf")
-        self.refresh_scene()
-        timing.mark("scene")
-        # Scene/TF batch processing may outlast a status lease. Consume samples
-        # that actually arrived during that work before deciding freshness.
-        # Keep producer stamps, graph identity and the normal callback checks.
-        for name,subscription in self.status_subscriptions.items():
-            dispatch_pending(subscription,lambda msg,n=name:self.observe(n,msg,None))
-        dispatch_pending(getattr(self,'compute_receipt_subscription',None),lambda msg:self.compute_receipt(msg))
-        dispatch_pending(getattr(self,'compute_result_subscription',None),lambda msg:self.result(msg))
-        timing.mark("input_recheck")
-        now=time.monotonic();e=self.engine
-        effects=e.step(now,self.get_clock().now().nanoseconds) if self.physical and not self.blockers else e.drain()
-        timing.mark('engine_step')
-        journal=getattr(self,'short_journal',None)
-        if e.stale_input_diagnostic is not None and not self.stale_fault_reported:
-            detail=e.stale_input_diagnostic
-            detail['callbacks']=self.input_diagnostics.snapshot(now)
-            detail['scene_refresh_elapsed_s']=now-tick_started
-            detail['session_id']=e.session
-            self.get_logger().error('STALE_INPUT_DIAGNOSTIC '+json.dumps(detail,allow_nan=False))
-            self.stale_fault_reported=True
+    def publish_health(self,timing,stage=''):
+        """Publish a new readiness decision from the original source leases.
+
+        This does not step the FSM, dispatch motion or renew input timestamps.
+        The decision timestamp precedes checking/encoding/publishing, so work
+        or descheduling inside this method remains part of its age.
+        """
+        e=self.engine;journal=getattr(self,'short_journal',None)
+        prefix=(stage+'_') if stage else ''
         now=time.monotonic() # Readiness uses current time after engine/diagnostics work.
         r3=e.inputs.get('r3',{})
         stop_phase=(e.fresh('r3',now) and r3.get('state')=='CONTROLLED_STOP'
@@ -394,7 +363,7 @@ class Coordinator(Node):
             self.get_logger().info('MISSION_READINESS '+json.dumps(detail,ensure_ascii=False))
             if journal is not None:journal.put('readiness_change',**detail)
             self.last_readiness_blockers=list(readiness_blockers)
-        timing.mark('readiness')
+        timing.mark(prefix+'readiness')
         health=dict(observed_ns=int(now*1e9),session_id=e.session,
                     navigation_session_id=e.inputs.get('nav',{}).get('session_id',''),
                     goal_revision=e.revision,phase=e.state,ready=bool(ready),physical=bool(self.physical),base_locked=e.state in ARM_PHASES|TERMINAL,blockers=self.blockers,
@@ -406,9 +375,82 @@ class Coordinator(Node):
                       arm_home_ready=e.fresh('owner',now) and e.inputs.get('owner',{}).get('arm_home_ready') is True)
         timing.health_observed_ns=health['observed_ns']
         health_message=String(data=json.dumps(health))
-        timing.mark('health_encode')
+        timing.mark(prefix+'health_encode')
         self.health_pub.publish(health_message)
-        timing.mark('health_publish')
+        timing.mark(prefix+'health_publish')
+        self._last_health_decision_ns=health['observed_ns']
+        timing.health_samples.append(dict(observed_ns=health['observed_ns'],stage=stage or 'engine',ready=bool(ready)))
+        return now,ready
+
+    def health_checkpoint(self,timing,stage):
+        """Yield long non-RT work to fresh supervision on this same executor.
+
+        Check between bounded batches. Never run a background keepalive against
+        cached permission. Each due checkpoint consumes the ordinary callbacks,
+        refreshes a due graph observation, then reruns the same readiness gates.
+        A single blocking operation can still expire the independent watchdog.
+        """
+        now_ns=time.monotonic_ns()
+        period_ns=round(self.cfg['execution']['mission_health_ttl_s']*1e9/5)
+        previous=getattr(self,'_last_health_decision_ns',None)
+        if previous is not None and 0<=now_ns-previous<period_ns:return
+        graph=getattr(self,'prioritized_graph_refresh',None)
+        if graph is not None:
+            observation=self.publisher_cache.observation
+            if observation is None or now_ns-observation[0]>=round(graph[0]*1e9):graph[1]()
+        for name,subscription in self.status_subscriptions.items():
+            dispatch_pending(subscription,lambda msg,n=name:self.observe(n,msg,None))
+        timing.mark(stage+'_health_inputs')
+        self.publish_health(timing,stage)
+
+    def tick(self):
+        timing=TickTiming(scheduling=getattr(self,'short_journal',None) is not None)
+        tick_started=time.monotonic();self.input_diagnostics.tick(tick_started)
+        # Drain bounded queued source samples, never relax a freshness limit.
+        for name,subscription in self.status_subscriptions.items():
+            dispatch_pending(subscription,lambda msg,n=name:self.observe(n,msg,None))
+            timing.mark("input_"+name)
+        self.health_checkpoint(timing,'after_inputs')
+        # A ready answer must not sit behind scene/TF history work. Receipts
+        # and results retain their producer stamps and normal identity checks.
+        dispatch_pending(getattr(self,'compute_receipt_subscription',None),lambda msg:self.compute_receipt(msg))
+        dispatch_pending(getattr(self,'compute_result_subscription',None),lambda msg:self.result(msg))
+        timing.mark('compute_early')
+        self.health_checkpoint(timing,'after_compute_early')
+        if self.native_leg_input is not None:
+            dispatch_pending(self.native_leg_subscription,self.leg_batch)
+        timing.mark("legs")
+        self.health_checkpoint(timing,'after_legs')
+        dispatch_pending(self.odometry_subscription,self.base)
+        timing.mark("odometry")
+        self.health_checkpoint(timing,'after_odometry')
+        dispatch_pending(self.body_source.listener.tf_sub,self.body_source.listener.callback)
+        timing.mark("tf")
+        self.health_checkpoint(timing,'after_tf')
+        self.refresh_scene()
+        timing.mark("scene")
+        self.health_checkpoint(timing,'after_scene')
+        # Scene/TF batch processing may outlast a status lease. Consume samples
+        # that actually arrived during that work before deciding freshness.
+        # Keep producer stamps, graph identity and the normal callback checks.
+        for name,subscription in self.status_subscriptions.items():
+            dispatch_pending(subscription,lambda msg,n=name:self.observe(n,msg,None))
+        dispatch_pending(getattr(self,'compute_receipt_subscription',None),lambda msg:self.compute_receipt(msg))
+        dispatch_pending(getattr(self,'compute_result_subscription',None),lambda msg:self.result(msg))
+        timing.mark("input_recheck")
+        self.health_checkpoint(timing,'after_input_recheck')
+        now=time.monotonic();e=self.engine
+        effects=e.step(now,self.get_clock().now().nanoseconds) if self.physical and not self.blockers else e.drain()
+        timing.mark('engine_step')
+        journal=getattr(self,'short_journal',None)
+        if e.stale_input_diagnostic is not None and not self.stale_fault_reported:
+            detail=e.stale_input_diagnostic
+            detail['callbacks']=self.input_diagnostics.snapshot(now)
+            detail['scene_refresh_elapsed_s']=now-tick_started
+            detail['session_id']=e.session
+            self.get_logger().error('STALE_INPUT_DIAGNOSTIC '+json.dumps(detail,allow_nan=False))
+            self.stale_fault_reported=True
+        now,ready=self.publish_health(timing)
         if journal is not None:journal.transition(e,now)
         # X uses checked HOME, or the measured confirmed-scan HOME policy.
         # Owner acknowledges the HOME request, while R3 still waits for measured
@@ -487,6 +529,8 @@ class Coordinator(Node):
                 elif kind=='trajectory':self.trajectory_pub.publish(String(data=encode_plan(data)))
             else:e.cancel(now,'MISSION_HEALTH_INVALID',True)
         timing.mark('effects_and_home')
+        self.health_checkpoint(timing,'after_effects_and_home')
+        now=time.monotonic()
         status=e.status(now)
         status['localization_diagnostics']=dict(tf_pair=dict(self.body_source.diagnostics),streams=self.scene_buffer.diagnostics(time.monotonic_ns()))
         status['callback_timing']=dict(tick_gap_s=self.input_diagnostics.tick_gap_s,
@@ -509,6 +553,7 @@ class Coordinator(Node):
         status_message=String(data=json.dumps(status))
         timing.mark('status_encode')
         self.status_pub.publish(status_message)
+        self.health_checkpoint(timing,'after_status')
         timing.finish(self)
 
 def main():

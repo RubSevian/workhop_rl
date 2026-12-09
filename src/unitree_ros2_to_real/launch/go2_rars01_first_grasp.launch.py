@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import subprocess
 import time
 import importlib.util
 import yaml
@@ -10,16 +11,22 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, OpaqueFunction, IncludeLaunchDescription, RegisterEventHandler, LogInfo
 from launch.event_handlers import OnProcessIO
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory, get_package_prefix
 
 def _launch(context):
     get=lambda key:LaunchConfiguration(key).perform(context)
+    workspace = Path(get('workspace')).expanduser().resolve()
+    mission_path = get('mission_config_path')
+    if not mission_path:
+        mission_path = subprocess.check_output(
+            ['/usr/bin/python3', str(workspace / 'tools/environment/deployment.py'),
+             '--root', str(workspace), 'render'], text=True).strip()
     share=Path(get_package_share_directory('unitree_legged_real'))
     spec=importlib.util.spec_from_file_location('mission_config',Path(get_package_prefix('unitree_legged_real'))/'lib/unitree_legged_real/mission/config.py')
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-    cfg=module.load(get('mission_config_path'),get('workspace'))
+    cfg=module.load(mission_path,workspace)
     if get('physical') not in ('true','false') or get('start_arm_owner') not in ('true','false'):raise ValueError('explicit true/false required')
     mode=get('test_mode')
     if mode not in ('','full','ready_observe'):raise ValueError('invalid test_mode')
@@ -34,10 +41,10 @@ def _launch(context):
     monitor_enabled=LaunchConfiguration('architecture_monitor',default='false').perform(context)
     if monitor_enabled not in ('true','false'):raise ValueError('architecture_monitor must be true/false')
     monitor_path=LaunchConfiguration('monitor_jsonl',default='').perform(context)
-    if not monitor_path:monitor_path=str(Path(os.environ.get('SIM2REAL_RUNTIME_DIR',str(Path(get('workspace'))/'.local/state')))/'architecture_monitor'/('snapshots_'+str(time.time_ns())+'.jsonl'))
+    if not monitor_path:monitor_path=str(Path(os.environ.get('SIM2REAL_RUNTIME_DIR',str(workspace/'.local/state')))/'architecture_monitor'/('snapshots_'+str(time.time_ns())+'.jsonl'))
     monitors=[Node(package='unitree_legged_real',executable='architecture_monitor.py',
                    arguments=['--jsonl',monitor_path],output='screen')] if monitor_enabled=='true' else []
-    params=dict(mission_config_path=get('mission_config_path'),workspace=get('workspace'),physical=physical,test_mode=mode,operator_trial=trial=='true',
+    params=dict(mission_config_path=mission_path,workspace=str(workspace),physical=physical,test_mode=mode,operator_trial=trial=='true',
                 arm_state_transport=cfg['execution'].get('arm_state_transport','yaml'))
     python = cfg['paths']['python']
     perception_prefix = shlex.quote(python)
@@ -71,12 +78,12 @@ def _launch(context):
     if get('start_arm_owner')=='true':
         owner=cfg['owner']
         actions.append(Node(package='unitree_legged_real',executable='rars_r3_owner',parameters=[dict(
-            mission_config_path=get('mission_config_path'),workspace=get('workspace'),test_mode=mode,operator_trial=trial=='true',
+            mission_config_path=mission_path,workspace=str(workspace),test_mode=mode,operator_trial=trial=='true',
             sdk_config_path=cfg['paths']['sdk_config'],config_path=cfg['paths']['deployment'],
             read_only=False,connect_serial=True,device_path=owner['device_path'],
             fast_state_enabled=cfg['execution'].get('arm_state_transport','yaml')=='typed',
-            lock_directory=str(Path(get('workspace'))/owner['lock_directory']),
-            journal_path=str(Path(get('workspace'))/owner['journal_path']))],output='screen'))
+            lock_directory=str(workspace/owner['lock_directory']),
+            journal_path=str(workspace/owner['journal_path']))],output='screen'))
     nav_share=Path(get_package_share_directory('go2_navigation_bridge'))
     navigation = IncludeLaunchDescription(PythonLaunchDescriptionSource(str(nav_share/'launch/real_navigation.launch.py')),
         launch_arguments=dict(stage='far',rviz='false',observe_only='false',profile_path=cfg['paths']['navigation']).items())
@@ -88,7 +95,7 @@ def _launch(context):
     actions.append(IncludeLaunchDescription(PythonLaunchDescriptionSource(str(share/'launch/go2_rars01_r3_commissioning.launch.py')),
         launch_arguments=dict(operation_profile='full_navigation_mission',config_path=cfg['paths']['deployment'],
             arm_state_transport=cfg['execution'].get('arm_state_transport','yaml'),navigation_state_transport='typed',
-            model_path=os.environ.get('SIM2REAL_POLICY_FILE',str(Path(get('workspace'))/'weights/policy_3.pt')),network_interface=get('network_interface'),controlled_stop_lie_down_trial=LaunchConfiguration('controlled_stop_lie_down_trial',default='').perform(context)).items()))
+            model_path=os.environ.get('SIM2REAL_POLICY_FILE',str(workspace/'weights/policy_3.pt')),network_interface=get('network_interface'),controlled_stop_lie_down_trial=LaunchConfiguration('controlled_stop_lie_down_trial',default='').perform(context)).items()))
     actions.append(Node(package='robot_state_publisher',executable='robot_state_publisher',name='rars01_state_publisher',
         parameters=[dict(robot_description=Path(cfg['paths']['arm_description']).read_text())],
         remappings=[('/joint_states','/rars01/joint_states')],output='screen'))
@@ -117,7 +124,8 @@ def _launch(context):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('workspace',default_value=os.environ.get('SIM2REAL_WORKSPACE',str(Path.home()/'go2_diploma/sim2real'))),
-        DeclareLaunchArgument('mission_config_path',default_value=PathJoinSubstitution([LaunchConfiguration('workspace'),'repos/rars01_graspnet/config/jetson_orin_nano.yaml'])),
+        DeclareLaunchArgument('mission_config_path',default_value='',
+                              description='Explicit mission YAML; empty renders the selected workspace deployment'),
         DeclareLaunchArgument('physical',default_value='false'),
         DeclareLaunchArgument('test_mode',default_value='',description='full or ready_observe diagnostic; empty uses YAML'),
         DeclareLaunchArgument('operator_trial',default_value='false',description='Commissioning retreat speed (25%); manual approval only when execution.automatic_retreat=false; no qualification flags changed'),

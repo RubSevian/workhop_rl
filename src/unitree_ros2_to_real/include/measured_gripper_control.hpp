@@ -28,9 +28,9 @@ class MeasuredGripperControl {
    failed_=true;active_=false;reason_=authority?guard_.reason():"AUTHORITY_REVOKED";return false;
   }
   // Updating the same received frame never integrates more closing motion.
-  if(s.communication.valid_frames<=frame_)return true;
+  if(s.feedback_sequence<=frame_)return true;
   const double dt=stamp_?std::clamp(std::chrono::duration<double>(*s.feedback_stamp-*stamp_).count(),0.,1./rate_):0.;
-  stamp_=s.feedback_stamp;frame_=s.communication.valid_frames;
+  stamp_=s.feedback_stamp;frame_=s.feedback_sequence;
   const double tau=*guard_.torque(),q=s.joints.position[6],direction=closed_<open_?-1.:1.;
   if(tau>=cfg_.contact_torque_nm)contact_=true;
   double speed=cfg_.close_speed_rad_s;

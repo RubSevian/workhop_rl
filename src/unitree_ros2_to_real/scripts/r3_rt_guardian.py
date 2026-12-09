@@ -163,7 +163,7 @@ def main():
         raise RuntimeError('FIFO20 unavailable: before launch run sudo prlimit --pid $$ --rtprio=20:20 in this terminal; no controller started')
     # Imports happen only after admission. rclpy never receives the child ROS args.
     import rclpy
-    from rclpy.node import Node
+    from mission.ros_node import ObserverNode as Node
     from rclpy.signals import SignalHandlerOptions
     from std_msgs.msg import String
     import yaml

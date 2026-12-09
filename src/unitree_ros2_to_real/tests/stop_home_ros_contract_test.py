@@ -1,5 +1,6 @@
 """Call real ROS callbacks with in-memory doubles; never create a node/ROS graph."""
 import json,queue,sys,time,unittest
+from types import MethodType
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
@@ -51,7 +52,9 @@ class ContractTests(unittest.TestCase):
             cancel_future=None,owner_cancel_ack=True,cancel_retry_at=0.,stop_home=None,stop_home_attempted=False,
             home_dispatch=HomeDispatch(),stop_home_status=None,stop_home_result='',
             get_logger=lambda:NS(info=lambda msg:None),grip_observer=None,grip_error='',grip_log=None,
-            cfg={'collision':{'payload_enabled':True,'environment_enabled':True}})
+            cfg={'execution':{'mission_health_ttl_s':.5},'collision':{'payload_enabled':True,'environment_enabled':True}})
+        s.publish_health=MethodType(gm.Coordinator.publish_health,s)
+        s.health_checkpoint=MethodType(gm.Coordinator.health_checkpoint,s)
         with patch.object(gm,'dispatch_pending',lambda *args:None):
             gm.Coordinator.tick(s)
             self.assertFalse(health[-1]['ready']);self.assertFalse(sent)

@@ -7,7 +7,7 @@ AutoHomeStatus sample(double seconds,float q,float tau,uint64_t frame){
  AutoHomeStatus s;s.state=AutoHomeState::HOLD_HOME;s.feedback_ready=s.motors_enabled=s.target_fresh=true;s.feedback_stamp=t(seconds);
  s.joints.position.fill(0);s.joints.velocity.fill(0);s.joints.torque.fill(0);s.joints.position[6]=q;s.joints.torque[6]=tau;s.joints.valid.fill(true);s.joints.error.fill(1);
  for(int i=0;i<7;++i)s.joints.motor_id[i]=i+1;
- s.communication.connected=s.communication.enabled=s.communication.feedback_received=true;s.communication.valid_frames=frame;return s;
+ s.communication.connected=s.communication.enabled=s.communication.feedback_received=true;s.feedback_sequence=frame;return s;
 }
 MissionStreamConfig config(){MissionStreamConfig c;c.lower.fill(-3);c.upper.fill(3);c.velocity.fill(1);c.assessment.enabled=true;return c;}
 int main(){

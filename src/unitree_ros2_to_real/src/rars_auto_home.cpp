@@ -96,13 +96,22 @@ bool AutoHomeController::UsableFeedback() const {
  for(auto motor_status:status_.joints.error)if(motor_status!=0&&motor_status!=1)return false;
  return true;
 }
-void AutoHomeController::Observe(ArmTime now) {
- rars_arm::JointState state;
- const bool fresh=transport_.Read(state);
- status_.communication=transport_.Status();const auto& comm=status_.communication;
- if(fresh){status_.joints=state;last_read_=now;age_at_read_s_=comm.feedback_age.count()/1000.;}
- status_.feedback_age_s=last_read_?std::max(comm.feedback_age.count()/1000.,age_at_read_s_+Seconds(now,*last_read_)):-1;
- status_.feedback_ready=last_read_.has_value()&&comm.connected&&comm.feedback_received&&!comm.watchdog_tripped&&!comm.stm32_watchdog_tripped&&
+void AutoHomeController::ClearFeedback() {
+ status_.feedback_stamp.reset();
+ status_.feedback_sequence=0;
+ status_.feedback_age_s=-1;
+ status_.feedback_ready=false;
+}
+void AutoHomeController::Observe(ArmTime& now) {
+ rars_arm::JointFeedback feedback;
+ if(transport_.Read(feedback,status_.communication,now)) {
+  status_.joints=feedback.joints;
+  status_.feedback_stamp=feedback.frame.received_at;
+  status_.feedback_sequence=feedback.frame.sequence;
+ }
+ const auto& comm=status_.communication;
+ status_.feedback_age_s=status_.feedback_stamp?Seconds(now,*status_.feedback_stamp):-1;
+ status_.feedback_ready=status_.feedback_sequence!=0&&comm.connected&&comm.feedback_received&&!comm.watchdog_tripped&&!comm.stm32_watchdog_tripped&&
   status_.feedback_age_s>=0&&status_.feedback_age_s<=config_.feedback_timeout_s;
  status_.motors_enabled=true;bool at_home=true;
  for(size_t i=0;i<7;++i){const auto& joints=status_.joints;
@@ -112,7 +121,6 @@ void AutoHomeController::Observe(ArmTime now) {
   status_.home_error[i]=joints.position[i]-config_.home_target[i];
   at_home=at_home&&std::isfinite(status_.home_error[i])&&std::abs(status_.home_error[i])<=config_.home_tolerance_rad;
  }
- status_.feedback_stamp=last_read_?std::optional<ArmTime>(now-Duration(status_.feedback_age_s)):std::nullopt;
  status_.target_age_s=status_.accepted_stamp?Seconds(now,*status_.accepted_stamp):-1;
  status_.target_fresh=status_.accepted_stamp&&status_.target_age_s>=0&&status_.target_age_s<=config_.target_timeout_s;
  status_.arm_home_ready=status_.state==AutoHomeState::HOLD_HOME&&comm.enabled&&status_.feedback_ready&&status_.motors_enabled&&status_.target_fresh&&at_home;
@@ -122,7 +130,7 @@ void AutoHomeController::Tick(ArmTime now,bool connect_allowed,bool command_time
  if(status_.state==AutoHomeState::FAULT_LATCHED||planned_disable_attempted_){status_.arm_home_ready=false;status_.target_fresh=false;return;}
  if(!status_.communication.connected){
   if(status_.enable_attempted){Fault("runtime_disconnected");return;}
-  countdown_.reset();last_read_.reset();status_.state=config_.enabled?AutoHomeState::WAIT_DEVICE:AutoHomeState::READ_ONLY;
+  countdown_.reset();ClearFeedback();status_.state=config_.enabled?AutoHomeState::WAIT_DEVICE:AutoHomeState::READ_ONLY;
   if(connect_allowed&&now>=next_connect_){next_connect_=now+Duration(config_.connect_retry_s);if(!transport_.Connect())status_.last_error="connect_failed: "+transport_.Error();}
   return;
  }
@@ -138,7 +146,7 @@ void AutoHomeController::Tick(ArmTime now,bool connect_allowed,bool command_time
   status_.enable_attempted=true;
   if(!transport_.Enable()){Fault("enable_failed: "+transport_.Error());return;}
   enabled_at_=now;status_.state=AutoHomeState::HOLD_HOME;next_send_=now;
-  last_read_.reset();have_usable_feedback_=false;status_.feedback_ready=false;status_.arm_home_ready=false;
+  ClearFeedback();have_usable_feedback_=false;status_.arm_home_ready=false;
   // SDK enable can block for its protocol delay. Next callback starts the HOME
   // stream immediately, with readiness false until real feedback arrives.
   return;
@@ -150,7 +158,7 @@ void AutoHomeController::Tick(ArmTime now,bool connect_allowed,bool command_time
  // Do not grant readiness, but permit zero streaming within initial grace.
  // A reported hardware fault, corrupt valid measurement or wrong nonzero ID
  // remains fatal immediately, even while waiting for the complete first frame.
- if(last_read_)for(size_t i=0;i<7;++i){
+ if(status_.feedback_stamp)for(size_t i=0;i<7;++i){
   const auto& j=status_.joints;
   if((j.motor_id[i]!=0&&j.motor_id[i]!=i+1)||
      (j.valid[i]&&(!std::isfinite(j.position[i])||!std::isfinite(j.velocity[i])||j.error[i]>1))){

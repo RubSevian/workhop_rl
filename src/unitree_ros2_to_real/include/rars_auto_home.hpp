@@ -27,7 +27,9 @@ class AutoHomeTransport {
  virtual bool SendConfigured(const rars_arm::RarsArm::MotorValues& q,
   const rars_arm::RarsArm::MotorValues&,const rars_arm::RarsArm::MotorValues&,
   const rars_arm::RarsArm::MotorValues&){return Send(q);}
- virtual bool Read(rars_arm::JointState& state)=0;
+ // Refresh communication even without a new frame and sample the clock after reading.
+ virtual bool Read(rars_arm::JointFeedback& feedback, rars_arm::CommunicationStatus& communication,
+                   ArmTime& observed_at)=0;
  virtual rars_arm::CommunicationStatus Status() const=0;
  virtual std::string Error() const=0;
 };
@@ -60,6 +62,7 @@ struct AutoHomeStatus {
  uint64_t successful_sends=0;double last_send_gap_ms=0,max_send_gap_ms=0;
  std::optional<ArmTime> first_accepted_stamp;
  std::optional<ArmTime> feedback_stamp,accepted_stamp;
+ uint64_t feedback_sequence=0;
  std::string last_error;
 };
 class AutoHomeController {
@@ -85,16 +88,16 @@ class AutoHomeController {
  void SetMissionProvider(Provider provider){provider_=std::move(provider);}
  const rars_arm::RarsArm::MotorValues& accepted_target()const{return accepted_target_;}
  private:
- void Observe(ArmTime now);
+ void Observe(ArmTime& now);
+ void ClearFeedback();
  bool UsableFeedback() const;
  AutoHomeConfig config_;AutoHomeTransport& transport_;AutoHomeJournal& journal_;
  AutoHomeStatus status_;
- std::optional<ArmTime> countdown_,enabled_at_,last_read_,next_send_;
+ std::optional<ArmTime> countdown_,enabled_at_,next_send_;
  ArmTime next_connect_{};
  bool have_usable_feedback_=false,emergency_disable_attempted_=false,emergency_disable_accepted_=false;
  bool planned_disable_attempted_=false,planned_disable_accepted_=false;
  std::optional<ArmTime> planned_disable_at_;
- double age_at_read_s_=0;
  Provider provider_;
  rars_arm::RarsArm::MotorValues accepted_target_{};
 };

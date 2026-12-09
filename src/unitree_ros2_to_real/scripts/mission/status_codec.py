@@ -55,6 +55,17 @@ def _flow_mapping(text):
 def decode_status(text):
     if len(text) > 2_000_000:
         raise ValueError('oversized input')
+    # JSON status producers need no Python token-by-token YAML conversion.
+    # Keep the existing YAML scalar types, including bare scientific strings.
+    if text.lstrip().startswith(('{"', '{}')):
+        try:
+            value = json.loads(text, parse_float=_json_float, parse_constant=str)
+        except (ValueError, OverflowError):
+            pass
+        else:
+            if not isinstance(value, dict):
+                raise ValueError('status must be a mapping')
+            return value
     try:
         value = _flow_mapping(text)
     except (ValueError,OverflowError):
@@ -62,3 +73,7 @@ def decode_status(text):
     if not isinstance(value, dict):
         raise ValueError('status must be a mapping')
     return value
+
+
+def _json_float(token):
+    return float(token) if _FLOAT.fullmatch(token) else token

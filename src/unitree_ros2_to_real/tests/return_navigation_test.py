@@ -154,7 +154,8 @@ class ReturnNavigationTests(unittest.TestCase):
             with self.subTest(enabled=enabled):
                 self.setUp();self.request();f=self.f;r=f.m.return_navigation
                 f.nav['goal'].update(state='SUCCEEDED',error_xy_m=.01)
-                r.reached_at=r.zero_since=f.now-10
+                f.tick(False)  # Enter real confirmation before testing its deadline.
+                f.now+=10
                 f.feed()
                 f.m.cfg['execution']['navigation_timeout_s']=f.now-r.request_ns/1e9 if enabled else None
                 f.m.step(f.now,int(f.now*1e9))
@@ -168,6 +169,117 @@ class ReturnNavigationTests(unittest.TestCase):
             if f.m.state=='ARM_SCAN_POSE':break
         f.m.cancel(f.now,'OPERATOR_CANCEL')
         self.assertIsNone(f.m.base_motion_window['home_completed_ns'])
+
+
+    def arrival(self, distance=.09641007643528582, quality='DESIRED'):
+        self.request()
+        self.f.nav['goal'].update(state='SUCCEEDED', error_xy_m=distance,
+            tolerance_m=.25 if quality=='ACCEPTABLE' else .1,
+            desired_tolerance_m=.1, acceptable_tolerance_m=.25, completion_quality=quality)
+        self.f.tick(False)
+
+    def test_recorded_boundary_restarts_confirmation_and_finishes_acceptable(self):
+        self.arrival();f=self.f;r=f.m.return_navigation;before=f.commands
+        f.now+=4.;f.tick(False)
+        f.nav['goal']['error_xy_m']=.10326161788772;effects=f.tick(False)
+        self.assertEqual(f.m.state,'RETURN_NAV_SETTLE')
+        self.assertEqual(r.settle_quality,'ACCEPTABLE')
+        self.assertIsNone(r.completion_quality)
+        self.assertGreaterEqual(r.zero_since,f.now-.02)
+        self.assertFalse(any(k in ('cancel','trajectory','return_navigation_goal') for k,_ in effects))
+        f.now+=4.9;f.tick(False)
+        self.assertEqual(f.m.state,'RETURN_NAV_SETTLE')
+        f.now+=.11;f.tick(False)
+        self.assertEqual((f.m.state,f.m.reason),('RETURNED_TO_START','RETURN_ARRIVED_ACCEPTABLE'))
+        self.assertEqual(r.completion_quality,'ACCEPTABLE')
+        self.assertEqual(f.commands,before)
+        self.assertEqual(r.status()['acceptable_tolerance_m'],.25)
+
+    def test_desired_return_keeps_exact_quality(self):
+        self.arrival();f=self.f
+        for _ in range(260):f.tick(False)
+        self.assertEqual(f.m.state,'RETURNED_TO_START')
+        self.assertEqual(f.m.return_navigation.completion_quality,'DESIRED')
+
+    def test_acceptable_arrival_does_not_upgrade_when_distance_improves(self):
+        self.arrival(.07,'ACCEPTABLE');f=self.f
+        for i in range(260):
+            f.nav['goal']['error_xy_m']=.099 if i%2 else .103
+            f.tick(False)
+        self.assertEqual(f.m.state,'RETURNED_TO_START')
+        self.assertEqual(f.m.return_navigation.completion_quality,'ACCEPTABLE')
+
+    def test_outer_radius_is_inclusive_and_exceeding_it_cancels(self):
+        for error,allowed in ((.25,True),(.250001,False)):
+            with self.subTest(error=error):
+                self.setUp();self.arrival();f=self.f
+                f.nav['goal']['error_xy_m']=error;effects=f.tick(False)
+                self.assertEqual(f.m.state,'RETURN_NAV_SETTLE' if allowed else 'BLOCKED')
+                self.assertEqual(any(k=='cancel' for k,_ in effects),not allowed)
+
+    def test_current_scene_cannot_be_outside_outer_radius(self):
+        self.arrival();f=self.f;f.base['pose'][0]+=.26
+        effects=f.tick(False)
+        self.assertEqual((f.m.state,f.m.reason),('BLOCKED','RETURN_LEFT_GOAL_TOLERANCE'))
+        self.assertTrue(any(k=='cancel' for k,_ in effects))
+
+    def test_current_scene_deviation_is_also_reported_acceptable(self):
+        self.arrival();f=self.f;f.base['pose'][0]+=.12
+        f.tick(False)
+        self.assertEqual(f.m.state,'RETURN_NAV_SETTLE')
+        self.assertEqual(f.m.return_navigation.settle_quality,'ACCEPTABLE')
+
+    def test_tolerances_cannot_expand_after_arrival(self):
+        self.arrival();f=self.f;f.nav['goal']['acceptable_tolerance_m']=.3
+        f.tick(False)
+        self.assertEqual((f.m.state,f.m.reason),('BLOCKED','RETURN_GOAL_TOLERANCE_CHANGED'))
+
+    def test_invalid_arrival_metadata_cannot_confirm_return(self):
+        for key,value in [('error_xy_m',float('nan')),('error_xy_m',-.01),
+                          ('acceptable_tolerance_m',True),('acceptable_tolerance_m',float('inf')),
+                          ('acceptable_tolerance_m',.05),('desired_tolerance_m',0),
+                          ('tolerance_m',.2),('completion_quality','UNKNOWN')]:
+            with self.subTest(key=key,value=value):
+                self.setUp();self.request();f=self.f
+                f.nav['goal'].update(state='SUCCEEDED',error_xy_m=.09,tolerance_m=.1,
+                    desired_tolerance_m=.1,acceptable_tolerance_m=.25,completion_quality='DESIRED')
+                f.nav['goal'][key]=value;f.tick(False)
+                self.assertEqual((f.m.state,f.m.reason),('BLOCKED','RETURN_ARRIVAL_EVIDENCE_INVALID'))
+
+    def test_outer_radius_does_not_finish_an_active_approach(self):
+        self.request();f=self.f;f.nav['goal'].update(error_xy_m=.15,
+            desired_tolerance_m=.1,acceptable_tolerance_m=.25)
+        for _ in range(260):f.tick(False)
+        self.assertEqual(f.m.state,'RETURN_NAVIGATING')
+        self.assertIsNone(f.m.return_navigation.finished_ns)
+
+    def test_quality_change_requires_a_new_zero_acknowledgment(self):
+        self.arrival();f=self.f;f.nav['goal']['error_xy_m']=.11;f.feed()
+        f.m.inputs['r3']['observed_ns']=int((f.now-.01)*1e9)
+        f.m.step(f.now,int(f.now*1e9))
+        self.assertIsNone(f.m.return_navigation.zero_since)
+        f.tick(False)
+        self.assertIsNotNone(f.m.return_navigation.zero_since)
+
+    def test_no_zero_does_not_complete_and_has_bounded_wait(self):
+        self.arrival();f=self.f;f.nav['goal']['error_xy_m']=.11
+        f.r3.update(phase='RL_ACTIVE',motion_command=[.01,0,0])
+        f.now+=6;f.tick(False)
+        self.assertEqual(f.m.state,'RETURN_NAV_SETTLE')
+        self.assertIsNone(f.m.return_navigation.finished_ns)
+        f.now+=10;f.tick(False)
+        self.assertEqual((f.m.state,f.m.reason),('BLOCKED','RETURN_SETTLE_TIMEOUT'))
+
+    def test_acceptable_confirmation_keeps_grasp_and_freshness_guards(self):
+        for failure in ('grasp','stale'):
+            self.setUp();self.arrival(.11);f=self.f
+            if failure=='grasp':
+                f.owner['grasp_assessment']='UNKNOWN';f.tick(False)
+                expected='RETURN_GRASP_NO_LONGER_CONFIRMED'
+            else:
+                f.now+=2;f.m.step(f.now,int(f.now*1e9));expected='RETURN_INPUT_STALE'
+            self.assertEqual((f.m.state,f.m.reason),('BLOCKED',expected))
+            self.assertIsNone(f.m.return_navigation.completion_quality)
 
 
 class ReturnLeaseTests(unittest.TestCase):

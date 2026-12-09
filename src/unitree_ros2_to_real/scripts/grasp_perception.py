@@ -101,13 +101,13 @@ class Perception(Node):
             self.native_leg_input=NativeLegInput(self.scene_buffer,self.cfg)
             self.native_leg_subscription=self.create_subscription(SceneLegBatch,'/go2/scene/leg_samples',self.leg_batch,32)
         else:
-            self.create_subscription(LowState,'/lowstate',self.lowstate,qos_profile_sensor_data,raw=True)
-        self.create_subscription(String,'/go2/navigation/status',self.nav_status,1)
-        self.create_subscription(String,'/rars01/mission/compute',self.request,1)
-        self.create_subscription(String,'/go2/locomotion_status',self.r3_status,1)
+            self.lowstate_subscription=self.create_subscription(LowState,'/lowstate',self.lowstate,qos_profile_sensor_data,raw=True)
+        self.nav_subscription=self.create_subscription(String,'/go2/navigation/status',self.nav_status,1)
+        self.request_subscription=self.create_subscription(String,'/rars01/mission/compute',self.request,1)
+        self.r3_subscription=self.create_subscription(String,'/go2/locomotion_status',self.r3_status,1)
         self.mission_status_subscription=self.create_subscription(String,'/go2/mission/status',self.mission_status,1)
-        self.create_timer(self.cfg['execution']['publisher_check_period_s'],self.refresh_publisher_cache)
-        self.create_timer(self.cfg['execution']['tick_s'],self.tick)
+        self.prioritized_graph_refresh=(self.cfg['execution']['publisher_check_period_s'],self.refresh_publisher_cache)
+        self.prioritized_tick_period_s=self.cfg['execution']['tick_s']
         if physical and self.cfg['physical_enabled'] and not blockers(self.cfg):
             self.reason='INITIALIZING'
             self.worker_thread=threading.Thread(target=self.work,daemon=True,name='mission-planning')
@@ -526,15 +526,21 @@ class Perception(Node):
         self.last_tick_started_ns=tick_started
         self.tick_gap_s=(tick_started-previous)/1e9
         self.max_tick_gap_s=max(getattr(self,'max_tick_gap_s',0.),self.tick_gap_s)
-        # A timer can be selected before ready subscriptions after a long callback.
+        # A long callback can leave current source messages queued.
         # Ingest already-received measurements BEFORE judging their real age.
         # Revoke cancelled work first, then deliver completed work before the
         # joint/odometry/TF batches. Completion timestamps remain unchanged.
+        if getattr(self,'r3_subscription',None) is not None:
+            dispatch_pending(self.r3_subscription,self.r3_status)
+        if getattr(self,'nav_subscription',None) is not None:
+            dispatch_pending(self.nav_subscription,self.nav_status)
         dispatch_pending(self.mission_status_subscription,self.mission_status)
         self.publish_completed()
         dispatch_pending(self.owner_subscription,self.owner)
         if self.native_leg_input is not None:
             dispatch_pending(self.native_leg_subscription,self.leg_batch)
+        elif getattr(self,'lowstate_subscription',None) is not None:
+            dispatch_pending(self.lowstate_subscription,self.lowstate)
         dispatch_pending(self.odometry_subscription,self.odom)
         dispatch_pending(self.body_source.listener.tf_sub,self.body_source.listener.callback)
         self.health_checkpoint('scene')
@@ -555,6 +561,8 @@ class Perception(Node):
             if latest is not None:
                 trace.observe(latest[1],latest[0],busy=self.busy,r3_phase=self.r3_phase,
                     owner_status=dict(self.trace_owner))
+        if getattr(self,'request_subscription',None) is not None:
+            dispatch_pending(self.request_subscription,self.request)
         now=time.monotonic()
         self.health_checkpoint('readiness')
         runtime_readiness=self.backend.readiness() if self.backend else dict(ready=False,reason='PERCEPTION_NOT_INITIALIZED')

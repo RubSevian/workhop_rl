@@ -74,4 +74,15 @@ class Tests(unittest.TestCase):
         lines=terminal_lines(dict(event='compute_result',operation='grasp_plan',ok=False,reason='IK_FAIL',summary=dict(elapsed_s=2.,filter_counts=dict(decoded=31,after_depth=6,after_nms=6,ik_feasible=3))))
         self.assertIn('IK не нашёл',lines[0]);self.assertIn('вариантов после IK: 3',lines[1])
 
+    def test_return_accuracy_is_a_warning_without_a_stop_message(self):
+        for state,reason in [('RETURN_NAV_SETTLE','RETURN_ACCEPTABLE_CONFIRMATION'),
+                             ('RETURNED_TO_START','RETURN_ARRIVED_ACCEPTABLE')]:
+            text=''.join(terminal_lines(dict(event='mission_state',state=state,reason=reason)))
+            self.assertIn('допустимым отклонением',text)
+            self.assertIn(reason,text)
+            self.assertNotIn('[ОСТАНОВКА]',text)
+        text=''.join(terminal_lines(dict(event='mission_state',state='BLOCKED',reason='RETURN_LEFT_GOAL_TOLERANCE')))
+        self.assertIn('[ОСТАНОВКА]',text)
+        self.assertIn('допустимый радиус',text)
+
 if __name__=='__main__':unittest.main()

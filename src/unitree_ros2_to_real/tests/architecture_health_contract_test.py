@@ -28,7 +28,7 @@ class HeartbeatContracts(unittest.TestCase):
         from unittest.mock import Mock
         tree=ast.parse((PACKAGE/'scripts/grasp_mission.py').read_text())
         cls=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='Coordinator')
-        tick=next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=='tick')
+        tick=next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=='publish_health')
         start=next(i for i,n in enumerate(tick.body) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='readiness_checks' for t in n.targets))
         end=next(i for i,n in enumerate(tick.body[start:],start) if isinstance(n,ast.Expr) and isinstance(n.value,ast.Call) and isinstance(n.value.func,ast.Attribute) and n.value.func.attr=='mark')
         code=compile(ast.Module(body=tick.body[start:end],type_ignores=[]),'actual-coordinator-readiness','exec')
@@ -38,7 +38,7 @@ class HeartbeatContracts(unittest.TestCase):
             publisher_cache=NS(reason=lambda _:''),topics={'owner':'/owner'},count_publishers=lambda _:1,get_logger=Mock(return_value=Mock()),scene_error='')
         engine=NS(fresh=lambda name,now:fresh[name],inputs={'perception':{'reason':'READY'}})
         journal=Mock()
-        scope=dict(self=node,e=engine,now=100.,owner=owner,perception_ready=True,journal=journal,json=json,
+        scope=dict(prefix='',self=node,e=engine,now=100.,owner=owner,perception_ready=True,journal=journal,json=json,
             time=NS(monotonic_ns=lambda:100_000_000_000))
         exec(code,scope);self.assertTrue(scope['ready']);self.assertEqual(scope['readiness_blockers'],[])
         exec(code,scope);self.assertEqual(journal.put.call_count,1)

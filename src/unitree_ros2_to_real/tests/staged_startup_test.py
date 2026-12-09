@@ -314,6 +314,16 @@ class StartupTests(unittest.TestCase):
         (package_lib/'mission').symlink_to(SCRIPTS/'mission',target_is_directory=True)
         with patch.object(module,'get_package_prefix',return_value=str(prefix)),patch.object(module,'get_package_share_directory',return_value=str(SCRIPTS.parent)):
             actions=module._launch(context)
+            inspection = LaunchContext()
+            inspection.launch_configurations.update(context.launch_configurations, physical='false',
+                                                     architecture_monitor='false', mission_config_path='')
+            expected_config = context.launch_configurations['mission_config_path']
+            with patch.object(module.subprocess, 'check_output', return_value=expected_config + '\n') as render, \
+                    patch.object(module, 'Node', side_effect=lambda **kwargs: kwargs):
+                inspection_actions = module._launch(inspection)
+            render.assert_called_once_with(['/usr/bin/python3', str(root / 'tools/environment/deployment.py'),
+                                            '--root', str(root), 'render'], text=True)
+            self.assertEqual(inspection_actions[-1]['parameters'][0]['mission_config_path'], expected_config)
             with patch.object(module.os, 'sched_getaffinity', return_value={0, 3, 5}), \
                     patch.object(module.shutil, 'which', return_value='/usr/bin/taskset'):
                 pinned_actions = module._launch(pinned_context)

@@ -19,3 +19,20 @@ class MissionNode(Node):
         if kwargs.get('event_callbacks') is None:
             kwargs['event_callbacks'] = SubscriptionEventCallbacks(use_default_callbacks=False)
         return super().create_subscription(*args, **kwargs)
+
+
+class ObserverNode(MissionNode):
+    """Keep custom ROS interfaces, without unused parameter/introspection RPCs.
+
+    This is for observers configured by their application. Local parameter
+    declarations and overrides remain available; parameter services can be
+    explicitly enabled by a caller. Existing MissionNode users are unaffected.
+    """
+    def __init__(self,*args,**kwargs):
+        from rclpy.parameter import Parameter
+        kwargs.setdefault('start_parameter_services',False)
+        overrides=list(kwargs.get('parameter_overrides') or ())
+        if not any(item.name=='start_type_description_service' for item in overrides):
+            overrides.append(Parameter('start_type_description_service',value=False))
+        kwargs['parameter_overrides']=overrides
+        super().__init__(*args,**kwargs)

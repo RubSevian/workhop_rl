@@ -31,7 +31,12 @@ class SdkHomeTransport final:public AutoHomeTransport {
  bool Disable() override{return sdk_.disable();}
  bool Send(const rars_arm::RarsArm::MotorValues& q) override{return sdk_.sendPositionTargets(q);}
  bool SendConfigured(const rars_arm::RarsArm::MotorValues& q,const rars_arm::RarsArm::MotorValues& kp,const rars_arm::RarsArm::MotorValues& kd,const rars_arm::RarsArm::MotorValues& tau) override{rars_arm::RarsArm::MotorValues zero{};return sdk_.sendConfigured(q,zero,kp,kd,tau);}
- bool Read(rars_arm::JointState& q) override{return sdk_.tryReadJointState(q);}
+ bool Read(rars_arm::JointFeedback& feedback,rars_arm::CommunicationStatus& communication,ArmTime& observed_at) override {
+  const bool received=sdk_.tryReadJointFeedback(feedback);
+  communication=sdk_.communicationStatus();
+  observed_at=ArmClock::now();
+  return received;
+ }
  rars_arm::CommunicationStatus Status() const override{return sdk_.communicationStatus();}
  std::string Error() const override{return sdk_.lastError();}
  private:rars_arm::RarsArm& sdk_;
@@ -431,6 +436,8 @@ class ArmOwner final:public rclcpp::Node {
   if(trial_pending_&&(!Authority(ArmClock::now())||(health_phase_!="WAIT_RETREAT_APPROVAL"&&health_phase_!="GRASP")))RevokeRetreatTrial("AUTHORITY_REVOKED");
   AdmitPlan();
   const bool gripper_active_before=gripper_was_active_||(mission_&&mission_->gripper_active());
+  const auto previous_feedback_sequence=home_->status().feedback_sequence;
+  const auto previous_feedback_stamp=home_->status().feedback_stamp;
   // ROS already schedules this callback at ArmConfiguration.command_rate_hz.
   // A second deadline gate would drop early callbacks under normal jitter.
   try{home_->Tick(ArmClock::now(),connect_,true);}catch(const std::exception& e){home_->Fault(std::string("owner_exception: ")+e.what());}
@@ -438,10 +445,13 @@ class ArmOwner final:public rclcpp::Node {
   const bool gripper_active=mission_&&mission_->gripper_active();
   if(gripper_active_before&&!gripper_active){
    // One edge event, using existing feedback. No extra serial reads or DDS queries.
-   RCLCPP_WARN(get_logger(),"GRIPPER_CONTROL_STOPPED plan=%llu operation=%s phase=%s reason=%s authority_reason=%s holding=%d q7=%.6f target7=%.6f torque7_nm=%.6f feedback_age_s=%.6f assessment=%s",
+   RCLCPP_WARN(get_logger(),"GRIPPER_CONTROL_STOPPED plan=%llu operation=%s phase=%s reason=%s authority_reason=%s holding=%d q7=%.6f target7=%.6f torque7_nm=%.6f feedback_age_s=%.6f feedback_sequence=%llu previous_feedback_sequence=%llu sdk_valid_frames=%llu feedback_received_ns=%lld previous_feedback_received_ns=%lld assessment=%s",
     static_cast<unsigned long long>(mission_->id()),mission_->operation().c_str(),health_phase_.c_str(),
     mission_->error().empty()?"PLANNED_RELEASE":mission_->error().c_str(),authority_reason_,int(mission_->holding()),
-    double(s.joints.position[6]),double(mission_->command().q[6]),double(s.joints.torque[6]),s.feedback_age_s,mission_->assessment().state().c_str());
+    double(s.joints.position[6]),double(mission_->command().q[6]),double(s.joints.torque[6]),s.feedback_age_s,
+    static_cast<unsigned long long>(s.feedback_sequence),static_cast<unsigned long long>(previous_feedback_sequence),
+    static_cast<unsigned long long>(s.communication.valid_frames),static_cast<long long>(s.feedback_stamp?Ns(*s.feedback_stamp):0),
+    static_cast<long long>(previous_feedback_stamp?Ns(*previous_feedback_stamp):0),mission_->assessment().state().c_str());
   }
   gripper_was_active_=gripper_active;
   // Diagnostic-only snapshot from the existing owner; no extra serial reads.

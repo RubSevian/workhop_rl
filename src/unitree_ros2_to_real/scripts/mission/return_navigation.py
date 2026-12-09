@@ -20,6 +20,11 @@ class ReturnNavigation:
         self.zero_since = None
         self.finished_ns = None
         self.closure = None
+        self.arrival_limits = None
+        self.error_xy_m = None
+        self.settle_quality = None
+        self.completion_quality = None
+        self.zero_after_ns = 0
 
     def observe_departure(self, mission, now, goal_stamp_ns=None):
         """Cache a recent zero-command pose BEFORE the outbound request stamp."""
@@ -97,6 +102,39 @@ class ReturnNavigation:
     def target(self):
         return [self.start['map_vehicle'][i][3] for i in range(3)] if self.start else None
 
+    def arrival_error(self, m, goal, now):
+        """Use this goal's declared radii and current measured return distance."""
+        desired = goal.get('desired_tolerance_m', goal.get('tolerance_m'))
+        acceptable = goal.get('acceptable_tolerance_m', desired)
+        active = goal.get('tolerance_m')
+        distance = goal.get('error_xy_m')
+        if (any(type(v) not in (int, float) or not math.isfinite(v)
+                for v in (desired, acceptable, active, distance))
+                or not 0 < desired <= acceptable or active not in (desired, acceptable)
+                or distance < 0 or goal.get('completion_quality') not in (None, 'DESIRED', 'ACCEPTABLE')):
+            return 'RETURN_ARRIVAL_EVIDENCE_INVALID'
+        limits = (desired, acceptable)
+        if self.arrival_limits is not None and limits != self.arrival_limits:
+            return 'RETURN_GOAL_TOLERANCE_CHANGED'
+        self.arrival_limits = limits
+        current = m.inputs['scene']['body']['map_vehicle']
+        target = self.target()
+        measured = math.hypot(current[0][3]-target[0], current[1][3]-target[1])
+        if not math.isfinite(measured):
+            return 'RETURN_ARRIVAL_EVIDENCE_INVALID'
+        self.error_xy_m = max(distance, measured)
+        if self.error_xy_m > acceptable:
+            return 'RETURN_LEFT_GOAL_TOLERANCE'
+        quality = ('ACCEPTABLE' if distance > desired or measured > desired
+                   or goal.get('completion_quality') == 'ACCEPTABLE' or active > desired else 'DESIRED')
+        # A recorded deviation is retained for the whole final confirmation.
+        # Crossing back into the desired radius must not erase the warning.
+        if self.settle_quality is None or self.settle_quality == 'DESIRED' and quality == 'ACCEPTABLE':
+            self.settle_quality = quality
+            self.zero_since = None
+            self.zero_after_ns = int(now*1e9)
+        return ''
+
     def step(self, m, now, ros_now_ns):
         error = self.blocker(m, now)
         if error:
@@ -127,14 +165,18 @@ class ReturnNavigation:
                 if self.reached_at is None:
                     self.reached_at = now
                     m.transition('RETURN_NAV_SETTLE', now)
+                error = self.arrival_error(m, goal, now)
+                if error:
+                    m.cancel(now, error, True)
+                    return m.drain()
+                if now-self.reached_at > m.cfg['settle']['timeout_s']:
+                    m.cancel(now, 'RETURN_SETTLE_TIMEOUT', True)
+                    return m.drain()
+                if self.settle_quality == 'ACCEPTABLE':
+                    m.reason = 'RETURN_ACCEPTABLE_CONFIRMATION'
                 r3 = m.inputs['r3']
                 zero = (r3.get('phase') == 'RL_ZERO' and r3.get('motion_command') == [0, 0, 0]
-                        and r3.get('observed_ns', 0) >= int(self.reached_at*1e9))
-                inside = (goal.get('error_xy_m') is not None and goal.get('tolerance_m') is not None
-                          and math.isfinite(goal['error_xy_m']) and goal['error_xy_m'] <= goal['tolerance_m'])
-                if not inside:
-                    m.cancel(now, 'RETURN_LEFT_GOAL_TOLERANCE', True)
-                    return m.drain()
+                        and r3.get('observed_ns', 0) >= self.zero_after_ns)
                 self.zero_since = (now if self.zero_since is None else self.zero_since) if zero else None
                 if self.zero_since is not None and now-self.zero_since >= m.cfg['settle']['min_stable_s']:
                     current = m.inputs['scene']['body']['map_vehicle']; start = self.start['map_vehicle']
@@ -144,7 +186,9 @@ class ReturnNavigation:
                         yaw_error_rad=math.remainder(yaw(current)-yaw(start), 2*math.pi),
                         orientation_restored=False, external_ground_truth=False)
                     self.finished_ns = int(now*1e9)
-                    m.transition('RETURNED_TO_START', now)
+                    self.completion_quality = self.settle_quality
+                    m.transition('RETURNED_TO_START', now,
+                                 'RETURN_ARRIVED_ACCEPTABLE' if self.completion_quality == 'ACCEPTABLE' else '')
             elif goal.get('state') not in ('REQUESTED', 'ACTIVE', 'REPLANNING', 'ARRIVAL_CONFIRMING'):
                 m.cancel(now, 'RETURN_NAV_'+str(goal.get('state')), True)
         return m.drain()
@@ -152,4 +196,7 @@ class ReturnNavigation:
     def status(self):
         return dict(start=self.start, request_ns=self.request_ns, goal_stamp_ns=self.goal_stamp_ns,
                     goal_revision=self.goal_revision, loaded=self.loaded, finished_ns=self.finished_ns,
-                    closure=self.closure)
+                    closure=self.closure, completion_quality=self.completion_quality,
+                    settle_quality=self.settle_quality, error_xy_m=self.error_xy_m,
+                    desired_tolerance_m=self.arrival_limits[0] if self.arrival_limits else None,
+                    acceptable_tolerance_m=self.arrival_limits[1] if self.arrival_limits else None)

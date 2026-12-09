@@ -5,7 +5,7 @@ import os
 import sys
 import rclpy
 from rclpy.signals import SignalHandlerOptions
-from rclpy.executors import ExternalShutdownException
+from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 
 def spin(node_type):
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
@@ -15,9 +15,16 @@ def spin(node_type):
         stopping=True
         raise KeyboardInterrupt
     signal.signal(signal.SIGINT,interrupt);signal.signal(signal.SIGTERM,interrupt)
-    node=None
+    node=None;executor=None
     try:
-        node=node_type();rclpy.spin(node)
+        node=node_type()
+        if getattr(node, 'prioritized_tick_period_s', None) is None:
+            rclpy.spin(node)
+        else:
+            from .tick_schedule import spin_with_tick
+            executor=SingleThreadedExecutor()
+            executor.add_node(node)
+            spin_with_tick(node, executor, rclpy.ok)
     except (KeyboardInterrupt,ExternalShutdownException):pass
     except RuntimeError:
         # Pybind can translate an interrupt inside take_message to RuntimeError.
@@ -28,6 +35,9 @@ def spin(node_type):
         outcome=[]
         def cleanup():
             try:
+                if executor is not None:
+                    executor.remove_node(node)
+                    executor.shutdown(timeout_sec=0)
                 if node is not None:node.destroy_node()
                 rclpy.try_shutdown();outcome.append(True)
             except Exception:outcome.append(False)

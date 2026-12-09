@@ -111,7 +111,7 @@ class Tests(unittest.TestCase):
                 node=NS(engine=f.m,cfg=f.m.cfg,physical=True,blockers=[],status_subscriptions=inboxes,
                     native_leg_input=None,odometry_subscription=None,base=None,refresh_scene=slow_scene,
                     body_source=NS(listener=NS(tf_sub=None,callback=None)),
-                    input_diagnostics=NS(tick=lambda _:None,callback=lambda *args:None),topics={'r3':'r3','nav':'nav'},
+                    health_checkpoint=lambda *args:None,input_diagnostics=NS(tick=lambda _:None,callback=lambda *args:None),topics={'r3':'r3','nav':'nav'},
                     gids={n:bytes([1]*16) for n in ('r3','nav')},gid_since={'r3':0,'nav':0})
                 count=2 if scenario=='duplicate_publisher' else 1
                 gid=[2 if scenario=='changed_publisher' else 1]*16
@@ -161,7 +161,7 @@ class Tests(unittest.TestCase):
                 node=NS(engine=f.m,cfg=f.m.cfg,physical=True,blockers=[],status_subscriptions={},
                     compute_result_subscription=inbox,result=receive,native_leg_input=None,
                     odometry_subscription=None,base=None,refresh_scene=slow_scene,
-                    body_source=NS(listener=NS(tf_sub=None,callback=None)),input_diagnostics=NS(tick=lambda _:None))
+                    body_source=NS(listener=NS(tf_sub=None,callback=None)),health_checkpoint=lambda *args:None,input_diagnostics=NS(tick=lambda _:None))
                 node.get_clock=lambda:NS(now=lambda:NS(nanoseconds=round(now[0]*1e9)))
                 effects=scope['tick'](node)
                 self.assertEqual(len(handled),1)

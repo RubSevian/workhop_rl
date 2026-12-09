@@ -9,7 +9,7 @@ ArmTime t(double s){return ArmTime{}+std::chrono::nanoseconds(std::llround(s*1e9
 GraspAssessmentConfig cfg(){GraspAssessmentConfig c;c.enabled=true;return c;}
 AutoHomeStatus sample(double seconds,float torque=1.6F,float q=.7F,uint64_t frame=1){
  AutoHomeStatus s;s.state=AutoHomeState::HOLD_HOME;s.feedback_ready=s.motors_enabled=true;s.feedback_stamp=t(seconds);
- s.communication.connected=s.communication.enabled=s.communication.feedback_received=true;s.communication.valid_frames=frame;
+ s.communication.connected=s.communication.enabled=s.communication.feedback_received=true;s.feedback_sequence=frame;
  s.joints.valid[6]=true;s.joints.motor_id[6]=7;s.joints.error[6]=1;s.joints.position[6]=q;s.joints.torque[6]=torque;return s;
 }
 void feed(GraspAssessment& a,double start,int count,float torque=1.6F,float q=.7F){for(int i=0;i<=count;++i)a.Observe(t(start+i*.01),sample(start+i*.01,torque,q,1+uint64_t(std::llround((start+i*.01)*1000))),true,false,.1);}
@@ -55,6 +55,11 @@ int main(int argc,char** argv){
  auto duplicate=sample(75.3995,1.6F,.7F,75401);cached_jitter.Observe(t(75.41),duplicate,true,false,.1);
  feed(cached_jitter,75.41,9);assert(cached_jitter.state()=="GRASPED");
  auto renewed=sample(75.7,1.6F,.7F,75501);cached_jitter.Observe(t(75.7),renewed,true,true,.1);assert(cached_jitter.state()=="UNKNOWN");
+ for(const auto& bad:{sample(76.02,1.6F,.7F,0),sample(76.02,1.6F,.7F,99),sample(75.99,1.6F,.7F,101)}){
+  GraspAssessment ordered(cfg());ordered.Observe(t(76),sample(76,1.6F,.7F,100),true,false,.1);
+  ordered.Observe(t(76.02),bad,true,false,.1);
+  assert(ordered.reason()=="FEEDBACK_EPOCH_OR_COUNTER_INVALID"&&!ordered.torque());
+ }
  GraspAssessment gap(cfg());feed(gap,80,40);feed(gap,80.6,49);assert(gap.state()=="UNKNOWN");feed(gap,81.1,0);assert(gap.state()=="GRASPED");gap.Reset();assert(gap.state()=="UNKNOWN");
  GraspAssessment preclose(cfg());preclose.Begin(t(100));preclose.Observe(t(100),sample(99.95,1.7F,.7,100000),true,false,.1);assert(preclose.state()=="UNKNOWN");feed(preclose,100,49);assert(preclose.state()=="UNKNOWN");feed(preclose,100.5,0);assert(preclose.state()=="GRASPED");
  GraspAssessment no_speed_gate(cfg());for(int n=0;n<=50;++n){auto s=sample(110+n*.01,1.7F,.7,110000+n);s.joints.velocity[6]=2.;no_speed_gate.Observe(t(110+n*.01),s,true,false,.1);}assert(no_speed_gate.state()=="GRASPED");

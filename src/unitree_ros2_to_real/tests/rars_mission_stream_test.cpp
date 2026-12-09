@@ -14,7 +14,7 @@ class FreshStream : public MissionStream {
   auto s=input;s.state=AutoHomeState::HOLD_HOME;s.feedback_stamp=now;
   s.joints.valid.fill(true);s.joints.error.fill(1);for(int i=0;i<7;++i)s.joints.motor_id[i]=i+1;
   s.joints.torque[6]=2.2F;s.communication.connected=s.communication.enabled=s.communication.feedback_received=true;
-  s.communication.valid_frames=++frames_;return s;
+  s.feedback_sequence=++frames_;return s;
  }
  AutoHomeController::Command Tick(ArmTime now,const AutoHomeStatus& input,bool authority){
   return MissionStream::Tick(now,Frame(now,input),authority);

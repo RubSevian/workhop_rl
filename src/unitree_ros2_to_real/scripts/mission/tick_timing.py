@@ -9,6 +9,7 @@ class TickTiming:
         self.started_cpu_ns = self.cpu = time.thread_time_ns()
         self.stages = {}
         self.health_observed_ns = None
+        self.health_samples = []
         self.scheduling_before = thread_counters(context_switches=True) if scheduling else None
 
     def mark(self, name):
@@ -23,6 +24,7 @@ class TickTiming:
         row = dict(started_ns=self.started_ns, finished_ns=self.wall,
                    finished_cpu_ns=self.cpu, stages=self.stages,
                    health_observed_ns=self.health_observed_ns,
+                   health_samples=list(self.health_samples),
                    wall_s=(self.wall-self.started_ns)/1e9,
                    thread_cpu_s=(self.cpu-self.started_cpu_ns)/1e9)
         gap = 0 if previous is None else (self.started_ns-previous['started_ns'])/1e9

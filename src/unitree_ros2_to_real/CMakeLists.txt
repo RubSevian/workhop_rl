@@ -124,6 +124,9 @@ install(DIRECTORY scripts/mission DESTINATION lib/${PROJECT_NAME} COMPONENT Miss
 install(PROGRAMS scripts/arm_plan_viewer.py scripts/grasp_viewer.py scripts/detection_viewer.py scripts/grasp_mission.py scripts/grasp_perception.py scripts/architecture_monitor.py scripts/physical_trial.py scripts/r3_status.py scripts/r3_manual_cmd.py scripts/r3_sport_monitor.py scripts/r3_rt_guardian.py DESTINATION lib/${PROJECT_NAME} COMPONENT MissionPython)
 install(FILES scripts/r3_manual_lib.py DESTINATION lib/${PROJECT_NAME} COMPONENT MissionPython)
 if(BUILD_TESTING)
+  add_test(NAME coordinator_health_checkpoint_test COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/coordinator_health_checkpoint_test.py)
+  add_test(NAME tick_schedule_test COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/tick_schedule_test.py)
+
   add_executable(process_memory_lock_test tests/process_memory_lock_test.cpp)
   target_include_directories(process_memory_lock_test PRIVATE include)
   target_compile_options(process_memory_lock_test PRIVATE -UNDEBUG)

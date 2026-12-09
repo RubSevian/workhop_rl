@@ -53,16 +53,15 @@ class GraspAssessment {
   if(earliest_&&*s.feedback_stamp<*earliest_){Invalidate("FEEDBACK_PREDATES_CLOSE");return;}
   try{width_=GripperInnerWidth(j.position[6],cfg_);}catch(const std::exception&){Invalidate("WIDTH_INVALID");return;}
   torque_=std::abs(j.torque[6]);
-  // A read/host timer is not a new measurement. Use real received frame count
-  // and source time; repeated snapshots never accumulate confirmation time.
-  // SDK age has millisecond precision: cached-frame reconstructed stamps can
-  // jitter backwards. Only a NEW frame can establish a source-time regression.
-  if(comm.valid_frames==0||comm.valid_frames<last_frame_||(comm.valid_frames>last_frame_&&last_stamp_&&*s.feedback_stamp<*last_stamp_)){Invalidate("FEEDBACK_EPOCH_OR_COUNTER_INVALID");return;}
+  // Use the sequence and receipt time attached to these joint measurements.
+  // Repeated snapshots never accumulate confirmation time.
+  const auto frame=s.feedback_sequence;
+  if(frame==0||frame<last_frame_||(frame>last_frame_&&last_stamp_&&*s.feedback_stamp<*last_stamp_)){Invalidate("FEEDBACK_EPOCH_OR_COUNTER_INVALID");return;}
   const bool satisfied=*torque_>cfg_.contact_torque_nm&&*width_>=cfg_.min_grasp_width_m;
   const bool at_closed_stop=GripperClosedZero(j.position[6],cfg_.negative_tolerance)==0.;
   if(!at_closed_stop)empty_since_.reset();
   if(!satisfied){since_.reset();state_=complete?"NOT_GRASPED":"UNKNOWN";reason_="TORQUE_OR_WIDTH_NOT_SATISFIED";}
-  const bool new_sample=comm.valid_frames>last_frame_&&(!last_stamp_||*s.feedback_stamp>*last_stamp_);
+  const bool new_sample=frame>last_frame_&&(!last_stamp_||*s.feedback_stamp>*last_stamp_);
   if(!new_sample){
    if(last_stamp_&&std::chrono::duration<double>(now-*last_stamp_).count()>ttl){Invalidate("NO_NEW_FEEDBACK_WITHIN_TTL");return;}
    if(complete&&state_!="GRASPED"){state_="NOT_GRASPED";reason_="CONFIRMATION_NOT_REACHED";}
@@ -72,7 +71,7 @@ class GraspAssessment {
   if(last_stamp_&&std::chrono::duration<double>(*s.feedback_stamp-*last_stamp_).count()>ttl){
    since_.reset();empty_since_.reset();
   }
-  last_stamp_=s.feedback_stamp;last_frame_=comm.valid_frames;
+  last_stamp_=s.feedback_stamp;last_frame_=frame;
   if(at_closed_stop&&!empty_since_)empty_since_=s.feedback_stamp;
   if(satisfied){
    if(!since_)since_=s.feedback_stamp;

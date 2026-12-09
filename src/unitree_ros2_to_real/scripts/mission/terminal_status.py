@@ -42,6 +42,12 @@ def reason_text(reason):
                   'DETECTION_RESULT_RECOVERY_TIMEOUT':'Истекло время восстановления доставки результата поиска',
                   'PERCEPTION_STATUS_STALE':'Просрочен статус Perception; возраст и операция записаны в STALE_INPUT_DIAGNOSTIC',
         'PHASE_TIMEOUT':'Истёк общий срок этапа',
+        'RETURN_LEFT_GOAL_TOLERANCE':'При возврате превышен допустимый радиус прибытия',
+        'RETURN_GOAL_TOLERANCE_CHANGED':'Допуски текущей цели изменились во время подтверждения возврата',
+        'RETURN_ARRIVAL_EVIDENCE_INVALID':'Некорректные данные расстояния или допусков возврата',
+        'RETURN_SETTLE_TIMEOUT':'Не подтверждена остановка при возврате за отведённое время',
+        'RETURN_ACCEPTABLE_CONFIRMATION':'Подтверждается возврат с допустимым отклонением от цели',
+        'RETURN_ARRIVED_ACCEPTABLE':'Возврат завершён с допустимым отклонением от цели',
         'CAMERA_FRAME_STALE':'Кадры камеры старше разрешённого возраста',
         'REFINE_PATH_REJECTED':'Коррекция обзора отклонена геометрией; поиск другого ракурса',
         'TARGET_VIEW_INCOMPLETE':'Объект не помещается в кадре с запасом; попытка отдалить камеру',
@@ -94,6 +100,8 @@ def terminal_lines(row):
                 fields.append('Этап длился: '+seconds(row['previous_phase_duration_s']))
             return block('['+label+']',*fields,'Код: '+reason)
         fields=['Статус: '+STATES.get(state,state or 'Состояние неизвестно')]
+        if reason in ('RETURN_ACCEPTABLE_CONFIRMATION', 'RETURN_ARRIVED_ACCEPTABLE'):
+            fields += ['Точность: '+reason_text(reason), 'Код: '+reason]
         if row.get('full_attempt') is not None:
             fields.append('Попытка: '+str(row['full_attempt'])+' / 2')
         if reason=='SECOND_ATTEMPT_AFTER_CONFIRMED_HOME':
