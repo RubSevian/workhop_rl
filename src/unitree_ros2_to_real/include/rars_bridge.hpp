@@ -57,7 +57,7 @@ class MockRarsTransport final : public RarsTransport {
  public:
  /**
   * @brief Construct MockRarsTransport from the supplied dependencies and initial configuration.
-  * @param[in] config Unused by this implementation; retained by the declared interface.
+  * @param[in] config Arm configuration moved into the synthetic transport. Initializes `config_`.
   */
  explicit MockRarsTransport(rars_arm::ArmConfiguration config):config_(std::move(config)){}
  std::deque<RarsFrame> frames;
@@ -162,7 +162,8 @@ class RarsBridge {
  public:
  /**
   * @brief Construct RarsBridge from the supplied dependencies and initial configuration.
-  * @param transport Unused by this implementation; retained by the declared interface.
+  * @param transport Transport interface retained by reference for bridge operations. Initializes
+  *   `transport_`.
   * @param[in] feedback_timeout_s Time value in seconds used for feedback timeout.
   * @param[in] target_timeout_s Time value in seconds used for target timeout.
   */

@@ -23,7 +23,8 @@ class AsyncModeWorker {
   using Request = std::function<ModeSessionResult(bool, int)>;
   /**
    * @brief Construct AsyncModeWorker from the supplied dependencies and initial configuration.
-   * @param[in] request Unused by this implementation; retained by the declared interface.
+   * @param[in] request Request callable retained for the asynchronous mode worker. Initializes
+   *   `request_`.
    */
   explicit AsyncModeWorker(Request request) : request_(std::move(request)),
       worker_([this] { Run(); }) {}

@@ -32,7 +32,8 @@ ArmClock::duration Duration(double s){return std::chrono::duration_cast<ArmClock
  * @brief Construct FileAutoHomeJournal from the supplied dependencies and initial configuration.
  * @param[in] path Path geometry or filesystem path handled by this operation, as identified by its
  *   declared type.
- * @param[in] boot_id Unused by this implementation; retained by the declared interface.
+ * @param[in] boot_id Boot identity retained with the file-backed AUTO HOME journal. Initializes
+ *   `boot_id_`.
  * @throws std::invalid_argument when its explicit validation or runtime guard fails.
  * @throws std::runtime_error when its explicit validation or runtime guard fails.
  */
@@ -83,9 +84,11 @@ const char* AutoHomeStateName(AutoHomeState s){switch(s){
  case AutoHomeState::HOLD_HOME:return "HOLD_HOME";case AutoHomeState::FAULT_LATCHED:return "FAULT_LATCHED";}return "UNKNOWN";}
 /**
  * @brief Construct AutoHomeController from the supplied dependencies and initial configuration.
- * @param[in] config Unused by this implementation; retained by the declared interface.
- * @param transport Unused by this implementation; retained by the declared interface.
- * @param journal Unused by this implementation; retained by the declared interface.
+ * @param[in] config AUTO HOME configuration moved into the controller. Initializes `config_`.
+ * @param transport Transport interface retained by reference for arm operations. Initializes
+ *   `transport_`.
+ * @param journal Journal interface retained by reference for AUTO HOME evidence. Initializes
+ *   `journal_`.
  * @throws std::invalid_argument when its explicit validation or runtime guard fails.
  * @throws std::invalid_argument when its explicit validation or runtime guard fails.
  * @throws std::invalid_argument when its explicit validation or runtime guard fails.

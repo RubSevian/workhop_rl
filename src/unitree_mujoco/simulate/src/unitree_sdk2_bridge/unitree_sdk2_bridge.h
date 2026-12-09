@@ -111,8 +111,8 @@ class UnitreeSdk2Bridge
 public:
     /**
      * @brief Construct UnitreeSdk2Bridge from the supplied dependencies and initial configuration.
-     * @param model Unused by this implementation; retained by the declared interface.
-     * @param data Unused by this implementation; retained by the declared interface.
+     * @param model MuJoCo model used by the SDK simulation bridge. Initializes `mj_model_`.
+     * @param data MuJoCo state used by the SDK simulation bridge. Initializes `mj_data_`.
      */
     UnitreeSdk2Bridge(mjModel *model, mjData *data);
     /**

@@ -26,7 +26,8 @@ public:
      *   type.
      * @param[in] history_length History length value in the representation given by `int
      *   history_length`.
-     * @param[in] priority Unused by this implementation; retained by the declared interface.
+     * @param[in] priority Priority policy retained for the observation-history buffer.
+     *   Initializes `priority`.
      */
     ObservationBuffer(int num_envs, const std::vector<int>& obs_dims, int history_length, const std::string& priority);
     /**

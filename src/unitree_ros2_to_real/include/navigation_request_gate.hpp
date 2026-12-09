@@ -17,9 +17,12 @@ class NavigationRequestGate {
  public:
  /**
   * @brief Construct NavigationRequestGate from the supplied dependencies and initial configuration.
-  * @param[in] bounds Unused by this implementation; retained by the declared interface.
-  * @param[in] timeout Unused by this implementation; retained by the declared interface.
-  * @param[in] readiness_timeout Unused by this implementation; retained by the declared interface.
+  * @param[in] bounds Per-axis velocity bounds retained for navigation command admission.
+  *   Initializes `bounds_`.
+  * @param[in] timeout Command freshness timeout retained by the navigation gate. Initializes
+  *   `timeout_`.
+  * @param[in] readiness_timeout Readiness freshness timeout retained by the navigation gate.
+  *   Initializes `readiness_timeout_`.
   */
  NavigationRequestGate(std::array<double,3> bounds,double timeout=.25,double readiness_timeout=.5)
  :bounds_(bounds),timeout_(timeout),readiness_timeout_(readiness_timeout){}

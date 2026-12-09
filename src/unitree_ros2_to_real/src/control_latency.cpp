@@ -142,7 +142,8 @@ void ControlLatency::Write() {
 }
 /**
  * @brief Construct ControlScope from the supplied dependencies and initial configuration.
- * @param trace Unused by this implementation; retained by the declared interface.
+ * @param trace Optional latency recorder; a disabled recorder is replaced with null. Initializes
+ *   `trace_`.
  * @param[in] kind Kind value in the representation given by `int kind`.
  * @param[in] site Site value in the representation given by `int site`.
  * @param[in] expected Expected value in the representation given by `int64_t expected`.
@@ -158,8 +159,9 @@ ControlScope::ControlScope(ControlLatency* trace,int kind,int site,int64_t expec
 ControlScope::~ControlScope(){if(trace_){sample_.end=ControlMonotonicNs();sample_.cpu_ns=ControlCpuNs()-cpu_;trace_->Submit(sample_);}}
 /**
  * @brief Construct ControlLock from the supplied dependencies and initial configuration.
- * @param mutex Unused by this implementation; retained by the declared interface.
- * @param trace Unused by this implementation; retained by the declared interface.
+ * @param mutex Control mutex referenced by this scoped lock. Initializes `mutex_`.
+ * @param trace Optional latency recorder; a disabled recorder is replaced with null. Initializes
+ *   `trace_`.
  * @param[in] site Site value in the representation given by `int site`.
  */
 ControlLock::ControlLock(PriorityMutex& mutex,ControlLatency* trace,int site)

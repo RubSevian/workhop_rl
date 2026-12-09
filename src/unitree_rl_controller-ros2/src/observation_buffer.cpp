@@ -20,7 +20,8 @@ ObservationBuffer::ObservationBuffer() {}
  * @param[in] obs_dims Obs dims elements in the ordering required by the declared container type.
  * @param[in] history_length History length value in the representation given by `int
  *   history_length`.
- * @param[in] priority Unused by this implementation; retained by the declared interface.
+ * @param[in] priority Priority policy retained for the observation-history buffer. Initializes
+ *   `priority`.
  * @throws std::invalid_argument when its explicit validation or runtime guard fails.
  * @throws std::invalid_argument when its explicit validation or runtime guard fails.
  * @throws std::runtime_error when its explicit validation or runtime guard fails.

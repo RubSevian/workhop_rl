@@ -361,7 +361,7 @@ class UnitreeLowCmdTransport final : public ActuatorTransport {
  /**
   * @brief Construct UnitreeLowCmdTransport from the supplied dependencies and initial
   *   configuration.
-  * @param[in] sink Unused by this implementation; retained by the declared interface.
+  * @param[in] sink Packet sink callable moved into the LowCmd transport. Initializes `sink_`.
   */
  explicit UnitreeLowCmdTransport(Sink sink) : sink_(std::move(sink)) {}
  /**

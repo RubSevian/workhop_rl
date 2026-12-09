@@ -119,12 +119,13 @@ namespace mujoco
     // create object and initialize the simulate ui
     /**
      * @brief create object and initialize the simulate ui.
-     * @param[in] platform_ui_adapter Unused by this implementation; retained by the declared
-     *   interface.
-     * @param cam Unused by this implementation; retained by the declared interface.
-     * @param opt Unused by this implementation; retained by the declared interface.
-     * @param pert Unused by this implementation; retained by the declared interface.
-     * @param[in] is_passive Unused by this implementation; retained by the declared interface.
+     * @param[in] platform_ui_adapter Platform UI adapter transferred to the simulator.
+     *   Initializes `platform_ui`.
+     * @param cam Camera state used by the simulation viewer. Initializes `cam`.
+     * @param opt Visualization options used by the simulation viewer. Initializes `opt`.
+     * @param pert Perturbation state used by the simulation viewer. Initializes `pert`.
+     * @param[in] is_passive Passive-viewer mode selected at construction. Initializes
+     *   `is_passive_`.
      */
     Simulate(
         std::unique_ptr<PlatformUIAdapter> platform_ui_adapter,

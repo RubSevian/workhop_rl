@@ -16,7 +16,8 @@ class LatestLowStateControl {
   /**
    * @brief Construct LatestLowStateControl from the supplied dependencies and initial
    *   configuration.
-   * @param[in] remote_timeout Unused by this implementation; retained by the declared interface.
+   * @param[in] remote_timeout Remote-input freshness timeout retained for display and control
+   *   evidence. Initializes `display_`, `remote_timeout_`.
    */
   explicit LatestLowStateControl(double remote_timeout) : display_(.75,remote_timeout),remote_timeout_(remote_timeout) {}
   /**

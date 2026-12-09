@@ -166,7 +166,8 @@ class R3Supervisor {
  /**
   * @brief Construct R3Supervisor from the supplied dependencies and initial configuration.
   * @param[in] profile Profile value in the representation given by `R3Profile profile`.
-  * @param[in] operation Unused by this implementation; retained by the declared interface.
+  * @param[in] operation Selected operation profile used to derive the retained capabilities.
+  *   Initializes `operation_`, `capabilities_`.
   */
  explicit R3Supervisor(R3Profile profile,OperationProfile operation=OperationProfile::REMOTE_RL);
  /**
@@ -822,8 +823,10 @@ class R3RemoteCommands {
   *   type.
   * @param[in] emergency_chord Emergency chord elements in the ordering required by the declared
   *   container type.
-  * @param[in] hold_s Unused by this implementation; retained by the declared interface.
-  * @param[in] stale_s Unused by this implementation; retained by the declared interface.
+  * @param[in] hold_s Required chord-hold duration retained by the remote-command tracker.
+  *   Initializes `remote_`, `hold_s_`.
+  * @param[in] stale_s Remote-input freshness timeout retained by the tracker. Initializes
+  *   `remote_`, `stale_s_`.
   */
  R3RemoteCommands(std::vector<std::string> abort_chord,std::vector<std::string> emergency_chord,
                   double hold_s=.75,double stale_s=.25);

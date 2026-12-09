@@ -50,7 +50,8 @@ class SdkHomeTransport final:public AutoHomeTransport {
  public:
  /**
   * @brief Construct SdkHomeTransport from the supplied dependencies and initial configuration.
-  * @param sdk Unused by this implementation; retained by the declared interface.
+  * @param sdk Arm SDK interface retained by reference for transport operations. Initializes
+  *   `sdk_`.
   */
  explicit SdkHomeTransport(rars_arm::RarsArm& sdk):sdk_(sdk){}
  /**

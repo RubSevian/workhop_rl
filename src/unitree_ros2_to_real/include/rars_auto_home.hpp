@@ -116,7 +116,8 @@ class FileAutoHomeJournal final:public AutoHomeJournal {
   * @brief Construct FileAutoHomeJournal from the supplied dependencies and initial configuration.
   * @param[in] path Path geometry or filesystem path handled by this operation, as identified by its
   *   declared type.
-  * @param[in] boot_id Unused by this implementation; retained by the declared interface.
+  * @param[in] boot_id Boot identity retained with the file-backed AUTO HOME journal. Initializes
+  *   `boot_id_`.
   */
  FileAutoHomeJournal(std::string path,std::string boot_id);
  /**
@@ -179,9 +180,11 @@ class AutoHomeController {
  public:
  /**
   * @brief Construct AutoHomeController from the supplied dependencies and initial configuration.
-  * @param[in] config Unused by this implementation; retained by the declared interface.
-  * @param transport Unused by this implementation; retained by the declared interface.
-  * @param journal Unused by this implementation; retained by the declared interface.
+  * @param[in] config AUTO HOME configuration moved into the controller. Initializes `config_`.
+  * @param transport Transport interface retained by reference for arm operations. Initializes
+  *   `transport_`.
+  * @param journal Journal interface retained by reference for AUTO HOME evidence. Initializes
+  *   `journal_`.
   */
  AutoHomeController(AutoHomeConfig config,AutoHomeTransport& transport,AutoHomeJournal& journal);
  // command_timer_tick is true only for the external configured-rate timer.

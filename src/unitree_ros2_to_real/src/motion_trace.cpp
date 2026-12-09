@@ -50,7 +50,7 @@ bool MotionTrace::Submit(const MotionTraceSample& sample) {
  struct Active {std::atomic<size_t>& n;
  /**
   * @brief Construct Active from the supplied dependencies and initial configuration.
-  * @param v Unused by this implementation; retained by the declared interface.
+  * @param v Counter incremented while a motion-trace submission is active. Initializes `n`.
   */
  Active(std::atomic<size_t>& v):n(v){n.fetch_add(1);}
  /**

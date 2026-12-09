@@ -36,11 +36,16 @@ class LatestLowStateChannel {
   /**
    * @brief Construct LatestLowStateChannel from the supplied dependencies and initial
    *   configuration.
-   * @param[in] timeout Unused by this implementation; retained by the declared interface.
-   * @param[in] abort Unused by this implementation; retained by the declared interface.
-   * @param[in] emergency Unused by this implementation; retained by the declared interface.
-   * @param[in] hold Unused by this implementation; retained by the declared interface.
-   * @param[in] stale Unused by this implementation; retained by the declared interface.
+   * @param[in] timeout Low-state freshness timeout forwarded to the retained reader. Initializes
+   *   `reader_`.
+   * @param[in] abort Controlled-abort chord names moved into the remote-input tracker.
+   *   Initializes `remote_`.
+   * @param[in] emergency Emergency chord names moved into the remote-input tracker. Initializes
+   *   `remote_`.
+   * @param[in] hold Required chord-hold duration forwarded to the remote-input tracker.
+   *   Initializes `remote_`.
+   * @param[in] stale Remote-input freshness timeout retained for subsequent checks. Initializes
+   *   `remote_`, `stale_s_`.
    */
   LatestLowStateChannel(double timeout, std::vector<std::string> abort,
                        std::vector<std::string> emergency, double hold=.75,double stale=.25)

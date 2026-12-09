@@ -36,9 +36,12 @@ class ModeSessionProcess final {
  public:
  /**
   * @brief Construct ModeSessionProcess from the supplied dependencies and initial configuration.
-  * @param[in] executable Unused by this implementation; retained by the declared interface.
-  * @param[in] interface Unused by this implementation; retained by the declared interface.
-  * @param[in] config Unused by this implementation; retained by the declared interface.
+  * @param[in] executable Executable path retained for the mode-session child. Initializes
+  *   `executable_`.
+  * @param[in] interface Network-interface name retained for the mode-session child. Initializes
+  *   `interface_`.
+  * @param[in] config Configuration path retained for the mode-session child. Initializes
+  *   `config_`.
   */
  ModeSessionProcess(std::string executable,std::string interface,std::string config={})
    :executable_(std::move(executable)),interface_(std::move(interface)),config_(std::move(config)){}

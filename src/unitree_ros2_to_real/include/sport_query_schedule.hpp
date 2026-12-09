@@ -15,8 +15,10 @@ class SportQuerySchedule {
  public:
  /**
   * @brief Construct SportQuerySchedule from the supplied dependencies and initial configuration.
-  * @param[in] startup_only Unused by this implementation; retained by the declared interface.
-  * @param[in] period_ms Unused by this implementation; retained by the declared interface.
+  * @param[in] startup_only Whether Sport queries are restricted to startup. Initializes
+  *   `startup_only_`.
+  * @param[in] period_ms Query period in milliseconds retained by the schedule. Initializes
+  *   `period_`.
   */
  SportQuerySchedule(bool startup_only,int period_ms):startup_only_(startup_only),period_(period_ms){}
  /**

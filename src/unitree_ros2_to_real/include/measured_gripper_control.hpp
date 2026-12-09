@@ -23,7 +23,8 @@ class MeasuredGripperControl {
   *   configuration.
   * @param[in] c C exposing `kp`, `kd`, `close_speed_rad_s`, `contact_torque_nm`,
   *   `hold_gain_rad_s_per_nm`.
-  * @param[in] geometry Unused by this implementation; retained by the declared interface.
+  * @param[in] geometry Grasp-assessment geometry used to construct the gripper guard. Initializes
+  *   `guard_`.
   * @param[in] closed Closed value checked against `open`.
   * @param[in] open Open value in the representation given by `double open`.
   * @param[in] rate Rate value in the representation given by `double rate`.

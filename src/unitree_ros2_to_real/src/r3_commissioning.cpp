@@ -172,8 +172,9 @@ LowCmdWaitResult LowCmdDiscoveryWait::Update(SafetyTime now,bool sport_released,
 }
 /**
  * @brief Construct R3Supervisor from the supplied dependencies and initial configuration.
- * @param[in] p Unused by this implementation; retained by the declared interface.
- * @param[in] operation Unused by this implementation; retained by the declared interface.
+ * @param[in] p Controller profile moved into the supervisor. Initializes `profile_`.
+ * @param[in] operation Selected operation profile used to derive the retained capabilities.
+ *   Initializes `operation_`, `capabilities_`.
  * @throws std::invalid_argument when its explicit validation or runtime guard fails.
  * @throws std::invalid_argument when its explicit validation or runtime guard fails.
  * @throws std::invalid_argument when its explicit validation or runtime guard fails.
@@ -1226,8 +1227,10 @@ void R3Supervisor::ConfirmStockObserved(SafetyTime now) {
  * @brief Construct R3RemoteCommands from the supplied dependencies and initial configuration.
  * @param[in] abort Abort elements in the ordering required by the declared container type.
  * @param[in] emergency Emergency elements in the ordering required by the declared container type.
- * @param[in] hold Unused by this implementation; retained by the declared interface.
- * @param[in] stale Unused by this implementation; retained by the declared interface.
+ * @param[in] hold Required chord-hold duration retained by the remote-command tracker.
+ *   Initializes `remote_`, `hold_s_`.
+ * @param[in] stale Remote-input freshness timeout retained by the tracker. Initializes `remote_`,
+ *   `stale_s_`.
  * @throws std::invalid_argument when its explicit validation or runtime guard fails.
  */
 R3RemoteCommands::R3RemoteCommands(std::vector<std::string> abort,std::vector<std::string> emergency,double hold,double stale)

@@ -207,7 +207,8 @@ class PolicyStateTransaction {
     /**
      * @brief Construct PolicyStateTransaction from the supplied dependencies and initial
      *   configuration.
-     * @param agent Unused by this implementation; retained by the declared interface.
+     * @param agent Agent whose policy state is retained by this transaction. Initializes
+     *   `agent_`, `before_`.
      */
     explicit PolicyStateTransaction(Agent& agent)
         : agent_(agent), before_(agent.CapturePolicyState()) {}

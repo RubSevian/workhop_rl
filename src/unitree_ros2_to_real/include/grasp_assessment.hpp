@@ -98,7 +98,8 @@ class GraspAssessment {
  public:
  /**
   * @brief Construct GraspAssessment from the supplied dependencies and initial configuration.
-  * @param[in] cfg Unused by this implementation; retained by the declared interface.
+  * @param[in] cfg Configuration retained by the grasp-assessment state machine. Initializes
+  *   `cfg_`.
   * @throws std::invalid_argument when its explicit validation or runtime guard fails.
   * @throws std::invalid_argument when its explicit validation or runtime guard fails.
   */

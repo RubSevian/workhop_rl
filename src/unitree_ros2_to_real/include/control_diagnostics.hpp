@@ -30,10 +30,10 @@ class ControlDiagnostics {
   static constexpr size_t capacity = 192;
 
   /**
-   * @brief Accumulate one wall-time/CPU-time diagnostic sample.
-   * @param[in] key Key text used by this operation.
-   * @param[in,out] value Value value in the representation given by `T&& value`.
-   * @throws std::length_error when its explicit validation or runtime guard fails.
+   * @brief Capture one named diagnostic value in the bounded, owned snapshot.
+   * @param[in] key Stable diagnostic key whose character storage outlives the snapshot.
+   * @param value Value copied or moved into snapshot storage; live-state references are not retained.
+   * @throws std::length_error If the snapshot capacity has been reached.
    */
   template<class T> void Add(const char* key, T&& value) {
     if (size_ == capacity) throw std::length_error("control diagnostic capacity exceeded");

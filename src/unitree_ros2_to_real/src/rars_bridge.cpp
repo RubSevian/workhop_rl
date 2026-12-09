@@ -26,7 +26,8 @@ bool age_valid(SafetyTime now,SafetyTime then,double timeout) {
 }
 /**
  * @brief Construct RarsBridge from the supplied dependencies and initial configuration.
- * @param transport Unused by this implementation; retained by the declared interface.
+ * @param transport Transport interface retained by reference for bridge operations. Initializes
+ *   `transport_`.
  * @param[in] feedback_timeout Feedback timeout value in the representation given by `double
  *   feedback_timeout`.
  * @param[in] target_timeout Target timeout value in the representation given by `double

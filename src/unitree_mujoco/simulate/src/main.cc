@@ -201,7 +201,8 @@ namespace
     /**
      * @brief Construct MujocoNavigationGoalBridge from the supplied dependencies and initial
      *   configuration.
-     * @param[in] config Unused by this implementation; retained by the declared interface.
+     * @param[in] config Simulation/navigation bridge configuration retained for the node.
+     *   Initializes `world_frame_`, `walkable_geoms_`.
      */
     explicit MujocoNavigationGoalBridge(const SimulationConfig& config)
         : world_frame_(config.world_frame), walkable_geoms_(config.goal_click_walkable_geoms),
@@ -366,7 +367,8 @@ namespace
     /**
      * @brief Construct MujocoManualManipTargetBridge from the supplied dependencies and initial
      *   configuration.
-     * @param[in] config Unused by this implementation; retained by the declared interface.
+     * @param[in] config Manual simulation target-bridge configuration retained for the node.
+     *   Initializes `world_frame_`, `hud_enabled_`, `allow_during_navigation_`.
      */
     explicit MujocoManualManipTargetBridge(const SimulationConfig& config)
         : world_frame_(config.world_frame), hud_enabled_(config.enable_mujoco_hud != 0),
@@ -1115,7 +1117,9 @@ namespace
     /**
      * @brief Construct MujocoPointLioSensorBridge from the supplied dependencies and initial
      *   configuration.
-     * @param[in] cfg Unused by this implementation; retained by the declared interface.
+     * @param[in] cfg Simulation sensor-bridge configuration retained for the node. Initializes
+     *   `lidar_rate_`, `horizontal_samples_`, `vertical_lines_`, `min_range_`, `max_range_`,
+     *   `sensor_start_delay_`.
      */
     explicit MujocoPointLioSensorBridge(const SimulationConfig& cfg)
         : node_(std::make_shared<rclcpp::Node>("mujoco_pointlio_sensor_bridge")),

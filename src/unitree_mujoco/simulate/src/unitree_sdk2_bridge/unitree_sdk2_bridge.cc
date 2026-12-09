@@ -41,8 +41,8 @@ int SensorAddress(const mjModel* model, const std::string& name, int expected_di
 
 /**
  * @brief Construct UnitreeSdk2Bridge from the supplied dependencies and initial configuration.
- * @param model Unused by this implementation; retained by the declared interface.
- * @param data Unused by this implementation; retained by the declared interface.
+ * @param model MuJoCo model used by the SDK simulation bridge. Initializes `mj_model_`.
+ * @param data MuJoCo state used by the SDK simulation bridge. Initializes `mj_data_`.
  */
 UnitreeSdk2Bridge::UnitreeSdk2Bridge(mjModel *model, mjData *data) : mj_model_(model), mj_data_(data)
 {
