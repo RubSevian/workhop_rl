@@ -1,4 +1,10 @@
-"""One operator-requested return after measured HOME, within one localization epoch."""
+"""!
+@brief Track one explicitly requested return to the saved start pose within the same localization
+    epoch.
+
+@details Pure mission logic: effects are returned to the ROS adapter. It does not own motor output
+    or invoke hardware APIs.
+"""
 import copy
 import math
 
@@ -8,7 +14,13 @@ HOME_RESULTS = frozenset(('GRASP_PRESUMED_SUCCESS', 'TARGET_NOT_GRASPED',
 
 
 class ReturnNavigation:
+    """!
+    @brief Keep the saved start, return goal identity and final arrival-quality confirmation.
+    """
     def __init__(self):
+        """!
+        @brief Initialize an unrequested return with no saved departure or arrival evidence.
+        """
         self.candidate = None
         self.start = None
         self.request_ns = 0
@@ -27,7 +39,16 @@ class ReturnNavigation:
         self.zero_after_ns = 0
 
     def observe_departure(self, mission, now, goal_stamp_ns=None):
-        """Cache a recent zero-command pose BEFORE the outbound request stamp."""
+        """!
+        @brief Cache a fresh stopped pose preceding the outbound operator goal.
+
+        @details The candidate is copied only with RL_ZERO and a zero movement command. ROS capture
+            time and host receipt time keep their separate clock domains.
+        @param mission Mission engine supplying current scene, authority and freshness checks.
+        @param now Current host MONOTONIC time in seconds.
+        @param goal_stamp_ns Optional outbound ROS goal timestamp in nanoseconds; freezes an
+            eligible preceding pose.
+        """
         scene = mission.inputs.get('scene', {})
         r3 = mission.inputs.get('r3', {})
         body = scene.get('body', {})
@@ -44,6 +65,18 @@ class ReturnNavigation:
                 self.start = None
 
     def blocker(self, m, now, *, admission=False):
+        """!
+        @brief Check whether this return still has fresh, same-session authority and geometry.
+
+        @details Loaded returns require continuing GRASPED evidence. Only the matching
+            already-completed goal may pass normal FAR cleanup; cancellation and stale data remain
+            blockers.
+        @param m Mission engine containing accepted input snapshots and their original timestamps.
+        @param now Current host MONOTONIC time in seconds.
+        @param admission True for an initial request; additionally requires completed HOME and a
+            stopped base.
+        @return An empty string when allowed, otherwise the first rejection reason code.
+        """
         if self.start is None:
             return 'RETURN_START_POSE_UNAVAILABLE'
         if admission and (m.state not in HOME_RESULTS or not m.base_motion_window['home_completed_ns']):
@@ -87,6 +120,13 @@ class ReturnNavigation:
         return ''
 
     def request(self, m, now):
+        """!
+        @brief Admit one operator-requested return after measured arm HOME.
+        @param m Mission engine whose state and input ownership are checked.
+        @param now Current host MONOTONIC time in seconds.
+        @return A pair (accepted, reason); acceptance enters preparation and does not directly move
+            the base.
+        """
         if self.request_ns:
             return False, 'RETURN_ALREADY_REQUESTED'
         error = self.blocker(m, now, admission=True)
@@ -100,10 +140,26 @@ class ReturnNavigation:
         return True, 'RETURN_ACCEPTED_WAITING_FOR_NAV_HANDSHAKE'
 
     def target(self):
+        """!
+        @brief Read the saved original start position in map coordinates.
+        @return The XYZ target in metres, or None when no valid departure pose was saved.
+        """
         return [self.start['map_vehicle'][i][3] for i in range(3)] if self.start else None
 
     def arrival_error(self, m, goal, now):
-        """Use this goal's declared radii and current measured return distance."""
+        """!
+        @brief Validate pinned goal radii and classify the current measured return distance.
+
+        @details Uses the greater of NAV and coherent-scene XY distances. Crossing the desired
+            radius retains an ACCEPTABLE warning and resets confirmation; exceeding the declared
+            outer radius rejects arrival. This helper relies on blocker() for source freshness.
+        @param m Mission engine with already validated fresh inputs from the matching sessions.
+        @param goal NAV goal status carrying distance, active radius and optional desired/acceptable
+            radii.
+        @param now Current host MONOTONIC time in seconds, used for a new zero-acknowledgment
+            boundary.
+        @return An empty string when arrival evidence is acceptable, otherwise a rejection reason.
+        """
         desired = goal.get('desired_tolerance_m', goal.get('tolerance_m'))
         acceptable = goal.get('acceptable_tolerance_m', desired)
         active = goal.get('tolerance_m')
@@ -136,6 +192,20 @@ class ReturnNavigation:
         return ''
 
     def step(self, m, now, ros_now_ns):
+        """!
+        @brief Advance the return handshake, navigation or stopped-arrival confirmation.
+
+        @details A matched NAV success still needs a post-decision RL_ZERO acknowledgment and the
+            configured confirmation delay. Final quality may downgrade to ACCEPTABLE without issuing
+            a new movement goal. Session, grasp, freshness and outer-radius failures cancel the
+            mission.
+        @param m Mission engine whose state and queued effects may be updated.
+        @param now Current host MONOTONIC time in seconds.
+        @param ros_now_ns Current ROS time in nanoseconds, used only when stamping a new return
+            goal.
+        @return The drained mission effects; the caller performs any ROS service or publication
+            work.
+        """
         error = self.blocker(m, now)
         if error:
             m.cancel(now, error, True)
@@ -194,6 +264,11 @@ class ReturnNavigation:
         return m.drain()
 
     def status(self):
+        """!
+        @brief Describe the saved return target and final-quality confirmation.
+        @return A status mapping with original clock-domain stamps, radii/distances in metres,
+            quality and closure. Completion fields stay unset until return confirmation finishes.
+        """
         return dict(start=self.start, request_ns=self.request_ns, goal_stamp_ns=self.goal_stamp_ns,
                     goal_revision=self.goal_revision, loaded=self.loaded, finished_ns=self.finished_ns,
                     closure=self.closure, completion_quality=self.completion_quality,

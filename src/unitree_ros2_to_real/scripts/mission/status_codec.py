@@ -1,8 +1,8 @@
-"""Decode status mappings with the same safe YAML schema and native parser.
+"""!
+@brief Decode bounded status mappings while preserving the existing safe YAML scalar schema.
 
-The 100 Hz arm status is flow YAML, not JSON. PyYAML's Python parser can
-consume almost an entire CPU core in each subscriber. CSafeLoader preserves
-the safe constructors, including nonfinite feedback values during startup.
+@details Canonical JSON and a restricted C++ flow-YAML subset use native JSON decoding. Other safe
+    YAML, including nonfinite startup measurements, falls back to CSafeLoader or SafeLoader.
 """
 import json
 import re
@@ -23,6 +23,15 @@ _BOOL = {value: literal for literal, values in (
 
 @lru_cache(maxsize=512)
 def _scalar_json(token):
+    """!
+    @brief Translate one permitted plain YAML scalar to its schema-compatible JSON spelling.
+
+    @details This bounded-cache helper rejects unsupported tokens; it does not accept arbitrary YAML
+        syntax.
+    @param token Unquoted scalar token from the restricted flow-YAML path.
+    @return A JSON token string preserving the supported YAML boolean, null, numeric or string type.
+    @throws ValueError when the token is outside the restricted scalar grammar.
+    """
     if token in _BOOL:return _BOOL[token]
     if token in ('~','null','Null','NULL'):return 'null'
     if _INTEGER.fullmatch(token) or _FLOAT.fullmatch(token):return token
@@ -33,15 +42,25 @@ def _scalar_json(token):
 
 
 def _flow_mapping(text):
-    """Fast, deliberately restricted YAML-flow subset emitted by our C++ nodes.
+    """!
+    @brief Decode only the deliberately restricted flow-YAML form emitted by native status
+        producers.
 
-    JSON's C decoder constructs scalars/containers. Preserve YAML 1.1 types,
-    including scientific notation that PyYAML regards as a string. Exotic
-    YAML, nonfinite values and unusual quoting use the existing safe loader.
+    @details Scientific spellings treated as strings by the existing YAML schema retain that type.
+        Unsupported quoting, nonfinite tokens or separators require the safe-loader fallback.
+    @param text Complete text beginning with a mapping brace.
+    @return The value decoded by the JSON parser; the public caller additionally requires a mapping.
+    @throws ValueError for unsupported syntax or a JSON decoding failure.
     """
     if not text.startswith('{') or not text.rstrip().endswith('}'):
         raise ValueError('not a flow mapping')
     def scalar(match):
+        """!
+        @brief Replace one lexical token while retaining quoted JSON-compatible text.
+        @param match Regular-expression match providing the original token and separator position.
+        @return The replacement JSON token spelling.
+        @throws ValueError for a noncanonical key separator or an unsupported scalar.
+        """
         token=match.group()
         if token.startswith('"'):return token
         end=match.end()
@@ -53,6 +72,16 @@ def _flow_mapping(text):
 
 
 def decode_status(text):
+    """!
+    @brief Decode a status payload and require a top-level mapping.
+
+    @details Parsing does not validate producer identity, timestamp order or freshness; consumers
+        apply those guards separately.
+    @param text Status text, limited to 2,000,000 characters before parsing.
+    @return A dictionary using the established safe YAML scalar types.
+    @throws ValueError for oversized or non-mapping input; YAML parser errors propagate for
+        malformed fallback syntax.
+    """
     if len(text) > 2_000_000:
         raise ValueError('oversized input')
     # JSON status producers need no Python token-by-token YAML conversion.
@@ -76,4 +105,10 @@ def decode_status(text):
 
 
 def _json_float(token):
+    """!
+    @brief Preserve YAML-compatible typing for a JSON floating-point token.
+    @param token Numeric spelling supplied by json.loads parse_float.
+    @return A float for the supported decimal grammar, otherwise the original scientific-notation
+        string.
+    """
     return float(token) if _FLOAT.fullmatch(token) else token
