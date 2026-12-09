@@ -224,7 +224,7 @@ def main():
     from mission.ros_node import ObserverNode as Node
     from rclpy.signals import SignalHandlerOptions
     from std_msgs.msg import String
-    import yaml
+    from mission.status_codec import decode_status
     config = load_guardian_config(os.environ['R3_RT_CONFIG_PATH'])
     libc = ctypes.CDLL(None)
     if libc.prctl(15, b'r3_rt_guardian', 0, 0, 0):
@@ -255,7 +255,7 @@ def main():
         nonlocal status, status_ns, stable, previous_sent, status_error
         try:
             age = time.time_ns() - info['source_timestamp']
-            value = yaml.load(message.data, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
+            value = decode_status(message.data)
             if not 0 <= age <= round(config["status_source_timeout_s"]*1e9) or not isinstance(value, dict):
                 raise RuntimeError('Stale/future/invalid native status')
             sent = value.get('sent_packets')
