@@ -87,6 +87,20 @@ class TrialTests(unittest.TestCase):
                     self.assertEqual(operations.count('retry_home_open'),int(branch=='not_grasped'))
                     self.assertTrue(f.owner['gripper_command_active'])
 
+    def test_automatic_cycle_blocks_unknown_assessment_with_or_without_trial(self):
+        for trial in (False, True):
+            with self.subTest(trial=trial):
+                f=Fixture()
+                f.m.cfg['execution']['automatic_retreat']=True
+                apply_operator_trial(f.m.cfg,trial)
+                f.owner.update(grasp_assessment='UNKNOWN',grasp_assessment_reason='FEEDBACK_INVALID_OR_STALE')
+                f.feed()
+                f.m.done_motion('close',f.now)
+                self.assertEqual(f.m.state,'BLOCKED')
+                self.assertEqual(f.m.reason,'GRASP_ASSESSMENT_UNKNOWN:FEEDBACK_INVALID_OR_STALE')
+                self.assertIsNone(f.m.pending)
+                self.assertFalse(f.m.status(f.now)['retreat_operator_approval_required'])
+
     ## @brief Verify that full flow waits without motion then approved owner can finish.
     def test_full_flow_waits_without_motion_then_approved_owner_can_finish(self):
         f=TrialFixture();f.waiting();self.assertEqual(f.m.state,'WAIT_RETREAT_APPROVAL')
@@ -132,6 +146,11 @@ class TrialTests(unittest.TestCase):
         r3=dict(state='ACTIVE',phase='RL_ZERO',fault_latched=False)
         identity=helper.approval_identity(owner,mission,r3);self.assertEqual(identity[3],1)
         self.assertEqual(helper.approval_identity(dict(owner,grasp_assessment='NOT_GRASPED'),mission,r3),identity)
+        # A stale waiting ticket cannot be used once either side reports automatic mode.
+        for arm_auto,mission_auto in ((True,False),(False,True),(True,True)):
+            with self.assertRaisesRegex(ValueError,'AUTOMATIC_RETREAT_ACTIVE'):
+                helper.approval_identity(dict(owner,automatic_retreat=arm_auto),
+                                         dict(mission,automatic_retreat=mission_auto),r3)
         for target,key,value in [('owner','gripper_command_active',False),('owner','feedback_ready',False),('owner','grasp_assessment','UNKNOWN'),('mission','session_id','foreign'),('mission','goal_revision',3),('mission','state','RETREAT'),('r3','phase','RL_ACTIVE'),('r3','fault_latched',True)]:
             args=dict(owner=copy.deepcopy(owner),mission=copy.deepcopy(mission),r3=copy.deepcopy(r3));args[target][key]=value
             with self.assertRaises(ValueError):helper.approval_identity(**args)

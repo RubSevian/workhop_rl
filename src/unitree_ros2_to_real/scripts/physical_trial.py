@@ -36,6 +36,9 @@ def safe(value):
 #   `preview['goal_revision']`, `preview['plan_id']`, `preview['approval_service']`.
 # @throws ValueError when `WAITING_OPERATOR_WITH_FRESH_HOLD_AND_VALID_ASSESSMENT_REQUIRED`.
 def approval_identity(owner,mission,r3):
+    # The panel may request operator_trial even during a fully automatic cycle.
+    if owner.get('automatic_retreat') or mission.get('automatic_retreat'):
+        raise ValueError('AUTOMATIC_RETREAT_ACTIVE')
     preview=owner.get('retreat_trial') or {}
     if (owner.get('operator_trial') is not True or mission.get('operator_trial') is not True
             or mission.get('state')!='WAIT_RETREAT_APPROVAL' or preview.get('state')!='WAITING_OPERATOR'
@@ -160,6 +163,8 @@ def main():
         if args.action=='preflight':
             failures=preflight_failures(data)
             print(json.dumps(dict(preflight='BLOCKED' if failures else 'READY_FOR_OPERATOR_A',failures=failures,
+                automatic_retreat=data['mission'].get('automatic_retreat'),
+                retreat_physical_clearance_qualified=data['owner'].get('retreat_physical_clearance_qualified'),
                 state=data['r3'].get('state'),phase=data['r3'].get('phase'),output_enabled=data['r3'].get('output_enabled')),ensure_ascii=False,indent=2))
             if failures:raise RuntimeError('Preflight did not pass; no motion request sent')
         elif args.action=='gripper':
@@ -184,7 +189,7 @@ def main():
             preview=data['owner']['retreat_trial'];print(json.dumps(safe(dict(trial=preview,owner_session_id=identity[0],grasp_width_m=data['owner'].get('grasp_width_m'),grasp_assessment=data['owner'].get('grasp_assessment'))),ensure_ascii=False,indent=2),flush=True)
             save(dict(preview=dict(ticket=list(identity),snapshot=data,time_ns=time.time_ns(),operator_approval_granted=False)))
             expected='RETREAT '+str(preview['plan_id'])
-            print('Approval starts physical RETREAT (25% original sampled velocity), then the saved scan pose and HOME. NOT_GRASPED means grasp unconfirmed. It does not qualify clearance.',flush=True)
+            print('Approval starts physical RETREAT at the planned speed, then the saved scan pose and HOME. NOT_GRASPED means grasp unconfirmed. Approval does not certify clearance.',flush=True)
             if input('After inspecting the complete real path and object, type exactly '+expected+': ').strip()!=expected:raise RuntimeError('Operator did not confirm; no request sent')
             collect(time.monotonic_ns())
             if approval_identity(data['owner'],data['mission'],data['r3'])!=identity:raise RuntimeError('TRIAL_IDENTITY_CHANGED: inspect again; no request sent')
