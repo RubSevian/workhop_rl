@@ -53,6 +53,8 @@ class AutoHomeTransport {
   * @return True when the documented check or admission condition holds; false otherwise.
   */
  virtual bool Send(const rars_arm::RarsArm::MotorValues& target)=0;
+ /// Same steady-clock boundary used by the SDK feedback watchdog.
+ virtual std::optional<ArmTime> ControlStreamStartedAt() const=0;
  /**
   * @brief Send arm targets with the explicitly supplied control gains through the transport
   *   boundary.
@@ -289,7 +291,7 @@ class AutoHomeController {
  bool UsableFeedback() const;
  AutoHomeConfig config_;AutoHomeTransport& transport_;AutoHomeJournal& journal_;
  AutoHomeStatus status_;
- std::optional<ArmTime> countdown_,enabled_at_,next_send_;
+ std::optional<ArmTime> countdown_,enable_started_at_,next_send_;
  ArmTime next_connect_{};
  bool have_usable_feedback_=false,emergency_disable_attempted_=false,emergency_disable_accepted_=false;
  bool planned_disable_attempted_=false,planned_disable_accepted_=false;

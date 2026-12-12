@@ -76,6 +76,7 @@ class SdkHomeTransport final:public AutoHomeTransport {
   * @return The result of `sdk_.sendPositionTargets(q)`.
   */
  bool Send(const rars_arm::RarsArm::MotorValues& q) override{return sdk_.sendPositionTargets(q);}
+ std::optional<ArmTime> ControlStreamStartedAt() const override{return sdk_.controlStreamStartedAt();}
  /**
   * @brief Send arm targets with the explicitly supplied control gains through the transport
   *   boundary.

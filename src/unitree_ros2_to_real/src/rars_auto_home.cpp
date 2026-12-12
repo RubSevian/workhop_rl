@@ -207,7 +207,12 @@ void AutoHomeController::Observe(ArmTime& now) {
  }
  const auto& comm=status_.communication;
  status_.feedback_age_s=status_.feedback_stamp?Seconds(now,*status_.feedback_stamp):-1;
- status_.feedback_ready=status_.feedback_sequence!=0&&comm.connected&&comm.feedback_received&&!comm.watchdog_tripped&&!comm.stm32_watchdog_tripped&&
+ // Preserve early measurements for diagnostics and fault checks. Once enable
+ // starts, only a frame received in this stream can authorize a mission.
+ const bool in_stream=status_.first_accepted_stamp&&status_.feedback_stamp&&
+  *status_.feedback_stamp>=*status_.first_accepted_stamp;
+ status_.feedback_ready=(!status_.enable_attempted||in_stream)&&
+  status_.feedback_sequence!=0&&comm.connected&&comm.feedback_received&&!comm.watchdog_tripped&&!comm.stm32_watchdog_tripped&&
   status_.feedback_age_s>=0&&status_.feedback_age_s<=config_.feedback_timeout_s;
  status_.motors_enabled=true;bool at_home=true;
  for(size_t i=0;i<7;++i){const auto& joints=status_.joints;
@@ -249,15 +254,18 @@ void AutoHomeController::Tick(ArmTime now,bool connect_allowed,bool command_time
   if(Seconds(now,*countdown_)<config_.startup_delay_s)return;
   if(!journal_.RecordEnableAttempt())status_.last_error="journal_write_failed";
   status_.enable_attempted=true;
+  // The owner's startup budget includes the synchronous enable handshake.
+  enable_started_at_=now;
   if(!transport_.Enable()){Fault("enable_failed: "+transport_.Error());return;}
-  enabled_at_=now;status_.state=AutoHomeState::HOLD_HOME;next_send_=now;
+  status_.state=AutoHomeState::HOLD_HOME;next_send_=now;
   ClearFeedback();have_usable_feedback_=false;status_.arm_home_ready=false;
   // SDK enable can block for its protocol delay. Next callback starts the HOME
   // stream immediately, with readiness false until real feedback arrives.
   return;
  }
  if(UsableFeedback())have_usable_feedback_=true;
- const bool initial_feedback_wait=!have_usable_feedback_&&Seconds(now,*enabled_at_)<=config_.enable_feedback_grace_s;
+ const bool within_startup=Seconds(now,*enable_started_at_)<=config_.enable_feedback_grace_s;
+ const bool initial_feedback_wait=!have_usable_feedback_&&within_startup;
  // SDK read() returns a USB payload even when motor IDs are still zero. Such
  // incomplete initial payloads may arrive before CAN replies or the first send.
  // Do not grant readiness, but permit zero streaming within initial grace.
@@ -275,9 +283,9 @@ void AutoHomeController::Tick(ArmTime now,bool connect_allowed,bool command_time
  // During bounded initial grace, stream HOME even without any feedback. This
  // matches SDK/GUI: first send arms the feedback watchdog; readiness stays false.
  if(!status_.communication.enabled){Fault("sdk_locally_disabled");return;}
- if(!status_.motors_enabled&&Seconds(now,*enabled_at_)>config_.enable_feedback_grace_s){Fault("motor_disabled_after_enable_grace");return;}
+ if(!status_.motors_enabled&&!within_startup){Fault("motor_disabled_after_enable_grace");return;}
  if(status_.accepted_stamp&&!status_.target_fresh){Fault("home_target_stream_stale");return;}
- if(!status_.accepted_stamp&&Seconds(now,*enabled_at_)>config_.enable_feedback_grace_s){Fault("first_home_target_timeout");return;}
+ if(!status_.accepted_stamp&&!within_startup){Fault("first_home_target_timeout");return;}
  if(command_timer_tick||now>=*next_send_){
   auto target=config_.home_target;
   bool sent=false;
@@ -288,12 +296,17 @@ void AutoHomeController::Tick(ArmTime now,bool connect_allowed,bool command_time
    sent=transport_.SendConfigured(target,command.kp,command.kd,command.torque);
   }else sent=transport_.Send(config_.home_target);
   if(!sent){Fault("home_target_send_failed: "+transport_.Error());return;}
+  if(!status_.first_accepted_stamp){
+   const auto started=transport_.ControlStreamStartedAt();
+   if(!started||*started<now){Fault("invalid_home_stream_start");return;}
+   status_.first_accepted_stamp=started;
+   now=*started;
+  }
   accepted_target_=target;
   if(status_.accepted_stamp){
    status_.last_send_gap_ms=Seconds(now,*status_.accepted_stamp)*1000;
    status_.max_send_gap_ms=std::max(status_.max_send_gap_ms,status_.last_send_gap_ms);
   }
-  if(!status_.first_accepted_stamp)status_.first_accepted_stamp=now;
   ++status_.successful_sends;status_.accepted_stamp=now;
   const auto period=Duration(1/config_.command_rate_hz);
   // Retain the configured grid, skip missed slots without catch-up bursts.
