@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file architecture_monitor_test.py
+# @brief Synthetic diagnostic transitions/journaling/launch: no motor or SDK IO.
 """Synthetic diagnostic transitions/journaling/launch: no motor or SDK IO."""
 import copy
 import importlib.util
@@ -16,9 +18,12 @@ from mission.operator_events import OperatorEvents,render_event
 spec=importlib.util.spec_from_file_location('architecture_monitor',SCRIPTS/'architecture_monitor.py')
 monitor=importlib.util.module_from_spec(spec);spec.loader.exec_module(monitor)
 
+## @brief Check architecture monitor contracts, including thirty seconds steady rl zero is silent, modes and
+#   readiness in all five components, nested diagnostics and free text age do not repeat.
 class MonitorTests(unittest.TestCase):
+    ## @brief Verify that thirty seconds steady rl zero is silent.
     def test_thirty_seconds_steady_rl_zero_is_silent(self):
-        m=OperatorEvents();s=dict(state='ACTIVE',phase='RL_ZERO',operation_profile='full_mission',
+        m=OperatorEvents();s=dict(state='ACTIVE',phase='RL_ZERO',operation_profile='full_navigation_mission',
             phase_warnings=[],blockers=[],arm_ready=True,navigation_ready=True,perception_ready=True)
         self.assertIsNotNone(m.observe('r3',s,0,0))
         for tick in range(1,3001):
@@ -30,8 +35,9 @@ class MonitorTests(unittest.TestCase):
         self.assertIn('"RL_ZERO" -> "RL_ACTIVE"',render_event(event))
         self.assertIsNone(m.observe('r3',s,3002,3002))
 
+    ## @brief Verify that modes and readiness in all five components.
     def test_modes_and_readiness_in_all_five_components(self):
-        cases={'r3':('operation_profile','full_mission','remote_test','arm_ready'),
+        cases={'r3':('operation_profile','full_navigation_mission','remote_rl','arm_ready'),
                'nav':('input_mode','stack','external','navigation_ready'),
                'mission':('test_mode','full','ready_observe','ready'),
                'perception':('camera_mode','standby','active','ready'),
@@ -43,6 +49,7 @@ class MonitorTests(unittest.TestCase):
                 s[ready]=True;e=m.observe(name,s,3,3);self.assertIn(ready,e['changes'])
                 self.assertIn(ready,render_event(e));self.assertIsNone(m.observe(name,s,4,4))
 
+    ## @brief Verify that nested diagnostics and free text age do not repeat.
     def test_nested_diagnostics_and_free_text_age_do_not_repeat(self):
         m=OperatorEvents();s=dict(navigation_ready=False,block_reason='localization_unavailable',
             tf_pair=dict(reason='ODOMETRY_MISSING_OR_STALE',age_s=.7,stamp_ns=100,frames=1),
@@ -58,6 +65,7 @@ class MonitorTests(unittest.TestCase):
         self.assertIsNone(m.observe('mission',a,2,2))
         a['reason']='SCENE_STALE:legs age_ms=650.0 frames=124 motor7';self.assertIsNotNone(m.observe('mission',a,3,3))
 
+    ## @brief Verify that blocker order and numeric details are not events.
     def test_blocker_order_and_numeric_details_are_not_events(self):
         m=OperatorEvents();s=dict(state='ACTIVE',phase='RL_ZERO',phase_warnings=['NAV_UNAVAILABLE','ARM_UNAVAILABLE'],
             blockers=[dict(code='LOWSTATE_STALE',source='/lowstate',age_ms=601,frame_count=20)])
@@ -66,6 +74,7 @@ class MonitorTests(unittest.TestCase):
         self.assertIsNone(m.observe('r3',s,2,2))
         s['blockers'][0]['source']='/rars01/commissioning/state';self.assertIsNotNone(m.observe('r3',s,3,3))
 
+    ## @brief Verify that fault warning block and recovery exactly once.
     def test_fault_warning_block_and_recovery_exactly_once(self):
         for name,healthy,bad in [
             ('r3',dict(state='ACTIVE',phase='RL_ZERO',fault_latched=False,fault='',phase_warnings=[]),dict(state='EMERGENCY_FAULT',fault_latched=True,fault='policy_result_stale')),
@@ -80,6 +89,7 @@ class MonitorTests(unittest.TestCase):
                 e=m.observe(name,healthy,4,4);self.assertEqual(e['event_type'],'RECOVERED')
                 self.assertIsNone(m.observe(name,healthy,5,5))
 
+    ## @brief Verify that operation lifecycle ids and goal results.
     def test_operation_lifecycle_ids_and_goal_results(self):
         m=OperatorEvents();s=dict(state='GRASP',pending=None);m.observe('mission',s,1,1)
         s['pending']=dict(id=7,kind='motion',operation='close',at=1.2,scene={'age_s':.1})
@@ -96,6 +106,7 @@ class MonitorTests(unittest.TestCase):
         m.observe('nav',a,1,1);a['goal']['state']='REACHED';self.assertIsNotNone(m.observe('nav',a,2,2))
         a['goal']['revision']=2;self.assertIsNotNone(m.observe('nav',a,3,3))
 
+    ## @brief Verify that every suppressed snapshot is journaled with full details.
     def test_every_suppressed_snapshot_is_journaled_with_full_details(self):
         journal=io.StringIO();terminal=io.StringIO();sink=monitor.MonitorOutput(journal,terminal)
         for n in range(301):sink.receive('r3',json.dumps(dict(state='ACTIVE',phase='RL_ZERO',observed_ns=n,policy_ms=n/100)),n,n)
@@ -104,6 +115,7 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(records),301);self.assertEqual(sum(r['event'] is not None for r in records),1)
         self.assertEqual(json.loads(records[-1]['raw'])['policy_ms'],3.)
 
+    ## @brief Verify that decoder failure deduplication and recovery.
     def test_decoder_failure_deduplication_and_recovery(self):
         for name,bad in [('nav','not json'),('r3','{bad: [')]:
             with self.subTest(name=name):
@@ -113,6 +125,7 @@ class MonitorTests(unittest.TestCase):
                 e=sink.receive(name,'{"ready":true}',3,3);self.assertEqual(e['event_type'],'RECOVERED')
                 self.assertEqual(len(journal.getvalue().splitlines()),3);self.assertEqual(len(terminal.getvalue().splitlines()),2)
 
+    ## @brief Verify that nonfinite wire measurements stay in raw valid jsonl.
     def test_nonfinite_wire_measurements_stay_in_raw_valid_jsonl(self):
         journal=io.StringIO();sink=monitor.MonitorOutput(journal,io.StringIO(),format='json')
         raw='{owner_state: HOLD_HOME, feedback_ready: true, q: [.nan], streams: {arm: {age_s: .inf}}}'
@@ -120,6 +133,7 @@ class MonitorTests(unittest.TestCase):
         parsed=json.loads(journal.getvalue(),parse_constant=lambda x:self.fail('nonstandard JSON '+x))
         self.assertEqual(parsed['raw'],raw);self.assertEqual(e['evidence']['streams']['arm']['age_s'],'inf')
 
+    ## @brief Verify that general launch monitor default off explicit opt in and preflight.
     def test_general_launch_monitor_default_off_explicit_opt_in_and_preflight(self):
         from launch import LaunchContext
         from launch.actions import RegisterEventHandler

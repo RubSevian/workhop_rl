@@ -1,8 +1,19 @@
+/**
+ * @file r2_core_packet_test.cpp
+ * @brief R2 core packet test assertion fixtures and regression contracts.
+ */
 #include "real_controller_core.hpp"
 #include <cassert>
 #include <iostream>
 #include <ATen/Parallel.h>
 using namespace sim2real;
+/**
+ * @brief Run the assertions and fixtures for r2 core packet contracts.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc,char** argv){
  assert(argc==3);at::set_num_threads(1);at::set_num_interop_threads(1);
  RealControllerCore core;core.Load(argv[1],argv[2]);assert(core.safety().state()==SafetyState::DISARMED);

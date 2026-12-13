@@ -1,3 +1,7 @@
+/**
+ * @file rl_agent.cpp
+ * @brief Rl agent component implementation and executable support.
+ */
 #include <torch/torch.h>
 #include "rl_agent.h"
 #include <map>
@@ -6,6 +10,12 @@
 #include "std_msgs/msg/string.hpp"
 
 
+/**
+ * @brief Rotate the supplied vectors by the inverse of the supplied quaternion rotations.
+ * @param[in] q Quaternion orientation in the ordering declared by its type.
+ * @param[in] v V exposing `view`.
+ * @return The result of `a - b + c`.
+ */
 torch::Tensor Agent::QuatRotateInverse(torch::Tensor q, torch::Tensor v) {
     torch::Tensor q_w = q.index({3});
     torch::Tensor q_vec = q.index({torch::indexing::Slice(torch::indexing::None, 3)});
@@ -15,11 +25,17 @@ torch::Tensor Agent::QuatRotateInverse(torch::Tensor q, torch::Tensor v) {
     return a - b + c;
 }
 
+/**
+ * @brief Construct Agent from the supplied dependencies and initial configuration.
+ */
 Agent::Agent()
 {
     InitObservations();
 }   
 
+/**
+ * @brief Initialize observations.
+ */
 void Agent::InitObservations()
 {
     obs.lin_vel = torch::zeros({12});
@@ -37,22 +53,37 @@ void Agent::InitObservations()
     obs.arm_vel = torch::zeros({go2_rars01::Dimensions::ArmVel});
     obs.arm_target = torch::zeros({go2_rars01::Dimensions::ArmTarget});
 }
+/**
+ * @brief Check whether the loaded policy uses the declared unified observation layout.
+ * @return The result of `params.observation_layout == "go2_rars01_unified_v1"`.
+ */
 bool Agent::UsesGo2Rars01UnifiedLayout() const
 {
     return params.observation_layout == "go2_rars01_unified_v1";
 }
 
+/**
+ * @brief Return the current state in the shared Go2/RARS observation representation.
+ * @return The `go2_rars01::UnifiedObservationState` result computed from the accepted input values.
+ */
 go2_rars01::UnifiedObservationState Agent::UnifiedState() const
 {
     return {obs.ang_vel, obs.command, obs.base_quat, obs.dof_pos, obs.dof_vel,
             obs.action, obs.arm_pos, obs.arm_vel, obs.arm_target};
 }
 
+/**
+ * @brief Read compute go2 rars01 actor frame from the current stored state.
+ * @return The result of `unified_observation_.BuildFrame(UnifiedState())`.
+ */
 torch::Tensor Agent::ComputeGo2Rars01ActorFrame()
 {
     return unified_observation_.BuildFrame(UnifiedState());
 }
 
+/**
+ * @brief Reset policy state.
+ */
 void Agent::ResetPolicyState()
 {
     if (!UsesGo2Rars01UnifiedLayout()) return;
@@ -65,11 +96,20 @@ void Agent::ResetPolicyState()
     unified_observation_.Reset(ComputeGo2Rars01ActorFrame());
 }
 
+/**
+ * @brief Read unified actor history from the current stored state.
+ * @return The result of `unified_observation_.History()`.
+ */
 torch::Tensor Agent::UnifiedActorHistory() const
 {
     return unified_observation_.History();
 }
 
+/**
+ * @brief Capture policy state.
+ * @return The `Agent::PolicyState` result computed from the accepted input values.
+ * @throws std::logic_error when its explicit validation or runtime guard fails.
+ */
 Agent::PolicyState Agent::CapturePolicyState() const
 {
     if (!UsesGo2Rars01UnifiedLayout())
@@ -77,12 +117,20 @@ Agent::PolicyState Agent::CapturePolicyState() const
     return {unified_observation_, obs.action};
 }
 
+/**
+ * @brief Restore the saved recurrent or history state after the guarded policy transaction.
+ * @param[in] state State snapshot consumed or populated by this operation; ownership is determined
+ *   by the parameter qualifiers.
+ */
 void Agent::RestorePolicyState(PolicyState state) noexcept
 {
     unified_observation_ = std::move(state.history);
     obs.action = std::move(state.action);
 }
 
+/**
+ * @brief Initialize rl.
+ */
 void Agent::InitRL()
 {
     if (UsesGo2Rars01UnifiedLayout()) {
@@ -110,6 +158,10 @@ void Agent::InitRL()
     this->history_obs_buf.reset({0}, clamped_obs.view({1, -1}));
 
 }
+/**
+ * @brief Update phase.
+ * @param[in] time Time value in the representation given by `float time`.
+ */
 void Agent::UpdatePhase(float time) {
     if (UsesGo2Rars01UnifiedLayout()) return;
     float phase = time / params.cycle_time; // Фаза в [0, 1] и далее (не ограничена)
@@ -118,6 +170,11 @@ void Agent::UpdatePhase(float time) {
     obs.cos.index({0}) = std::cos(angle);
 }
 
+/**
+ * @brief Load model.
+ * @param[in] model_path Model path text used by this operation.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool Agent::Load_Model(const std::string &model_path)
 {
     if (!std::filesystem::exists(model_path)) {
@@ -136,6 +193,10 @@ bool Agent::Load_Model(const std::string &model_path)
     return true;
 }
 
+/**
+ * @brief Build the current observation, run policy inference and map the accepted action.
+ * @return Current `clamped_output` value.
+ */
 torch::Tensor Agent::Act()
 {
 
@@ -148,12 +209,21 @@ torch::Tensor Agent::Act()
     return clamped_output;
 }
 
+/**
+ * @brief Compute position.
+ * @param actions Actions value in the representation given by `torch::Tensor &actions`.
+ * @return The result of `actions_scaled + this->params.default_dof_pos`.
+ */
 torch::Tensor Agent::ComputePosition(torch::Tensor &actions)
 {
     torch::Tensor actions_scaled = actions * this->params.action_scale;
     return actions_scaled + this->params.default_dof_pos;
 }
 
+/**
+ * @brief Compute observation.
+ * @return The `torch::Tensor` result computed from the accepted input values.
+ */
 torch::Tensor Agent::ComputeObservation()
 {
     if (UsesGo2Rars01UnifiedLayout()) {
@@ -219,6 +289,13 @@ torch::Tensor Agent::ComputeObservation()
     // return obs;
 }
 
+/**
+ * @brief Evaluate the loaded policy with the currently prepared input tensor.
+ * @return The result of `torch::clamp(actions, -this->params.clip_actions,
+ *   this->params.clip_actions)`.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 torch::Tensor Agent::Forward()
 {
     if (UsesGo2Rars01UnifiedLayout()) {
@@ -267,6 +344,12 @@ torch::Tensor Agent::Forward()
     // return clamped;
 }
 
+/**
+ * @brief Compute torque.
+ * @param[in] actions_scaled Actions scaled value in the representation given by `const
+ *   torch::Tensor &actions_scaled`.
+ * @return Current `output_dof_tau` value.
+ */
 torch::Tensor Agent::ComputeTorque(const torch::Tensor &actions_scaled) {
     torch::Tensor target_pos = actions_scaled * this->params.action_scale + this->params.default_dof_pos;
     torch::Tensor output_dof_tau = this->params.rl_kp * (target_pos - this->obs.dof_pos) - this->params.rl_kd * this->obs.dof_vel;
@@ -275,6 +358,12 @@ torch::Tensor Agent::ComputeTorque(const torch::Tensor &actions_scaled) {
     return output_dof_tau;
 }
 
+/**
+ * @brief Read vector from yaml.
+ * @param[in] node ROS node or graph node addressed by this operation; the declared type determines
+ *   which.
+ * @return Current `values` value.
+ */
 template<typename T>
 std::vector<T> ReadVectorFromYaml(const YAML::Node& node)
 {
@@ -292,6 +381,14 @@ std::vector<T> ReadVectorFromYaml(const YAML::Node& node)
     return values;
 }
 
+/**
+ * @brief Read yaml.
+ * @param[in] robot_name Robot name text used by this operation.
+ * @param[in] config_path Config path text used by this operation.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 void Agent::ReadYaml(const std::string &robot_name,const std::string &config_path)
 {
     if(!std::filesystem::exists(config_path))

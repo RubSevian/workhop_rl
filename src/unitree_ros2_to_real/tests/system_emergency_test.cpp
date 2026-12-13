@@ -1,5 +1,13 @@
+/**
+ * @file system_emergency_test.cpp
+ * @brief System emergency test assertion fixtures and regression contracts.
+ */
 #include "system_fsm_fixture.hpp"
 #include <iostream>
+/**
+ * @brief Run the assertions and fixtures for system emergency contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){auto p=system_fixture();
  // B latches before any publisher and outranks A/X even during release.
  for(auto phase:{SystemPhase::DISARMED,SystemPhase::PRECHECK,SystemPhase::SPORT_RELEASE_REQUIRED,SystemPhase::SPORT_RELEASE_VERIFIED}){

@@ -1,3 +1,5 @@
+## @file rrt_connect.py
+# @brief Bounded bidirectional RRT-Connect; geometry and ownership stay with Mission.
 """Bounded bidirectional RRT-Connect; geometry and ownership stay with Mission.
 
 No ROS, IK or actuator access. This is a local implementation of the algorithm,
@@ -9,21 +11,30 @@ import time
 import numpy as np
 
 
+## @brief Internal search exhaustion, distinct from cancellation/scene failures.
 class SearchBudgetExceeded(Exception):
     """Internal search exhaustion, distinct from cancellation/scene failures."""
 
 
+## @brief Bound RRT search by one monotonic deadline and a shared extension count.
 class SearchBudget:
+    ## @brief Create the original monotonic RRT deadline and common extension counter.
+    # @param timeout_s Bounded timeout in seconds.
+    # @param max_extensions Maximum total RRT extensions charged to the common search budget.
     def __init__(self, timeout_s, max_extensions):
         self.started = time.monotonic()
         self.deadline = None if timeout_s is None else self.started + timeout_s
         self.max_extensions = max_extensions
         self.extensions = 0
 
+    ## @brief Reject search work after the shared timeout or extension budget is exhausted.
+    # @throws SearchBudgetExceeded when `TIME_BUDGET`.
     def check(self):
         if self.deadline is not None and time.monotonic() >= self.deadline:
             raise SearchBudgetExceeded('TIME_BUDGET')
 
+    ## @brief Charge one extension against the common bounded search budget.
+    # @throws SearchBudgetExceeded when `EXTENSION_BUDGET`.
     def extend(self):
         self.check()
         if self.extensions >= self.max_extensions:
@@ -34,6 +45,21 @@ class SearchBudget:
 from .config import validate_rrt_config as validate_config
 
 
+## @brief Yield bounded RRT-Connect work checkpoints while preserving both trees and the shared search
+#   budget.
+# @param start Exact initial bounded joint-coordinate vector in radians.
+# @param goal Exact requested final joint-coordinate vector in radians.
+# @param lower Lower joint-coordinate bounds in radians.
+# @param upper Upper joint-coordinate bounds in radians.
+# @param edge_valid Callable checking one joint-space edge against the existing collision contract.
+# @param check_cancel Cancellation checkpoint invoked during bounded computation.
+# @param budget Shared monotonic search/extension budget.
+# @param range_rad Maximum joint-space extension range in radians.
+# @param seed Deterministic random seed for reproducible offline search.
+# @param shortcut_checks Maximum optional checked path-shortcut attempts.
+# @return Generator yielding None at search work checkpoints; StopIteration.value is the exact
+#   start-to-goal joint waypoints in radians, or None when no path is found.
+# @throws ValueError when `INVALID_RRT_INPUT`.
 def _connect_steps(start, goal, lower, upper, edge_valid, check_cancel, budget, *,
             range_rad=.35, seed=41, shortcut_checks=8):
     """Return exact start→goal waypoints or None; propagate all external errors.
@@ -50,6 +76,11 @@ def _connect_steps(start, goal, lower, upper, edge_valid, check_cancel, budget, 
     if any(np.any(q < lower) or np.any(q > upper) for q in (start, goal)):
         return None
 
+    ## @brief Check cancellation/deadline and collision validity for one candidate joint-space edge.
+    # @param a Edge start joint vector in radians.
+    # @param b Edge end joint vector in radians.
+    # @return The edge validator result after cancellation and shared-budget checks before and after the
+    #   call.
     def valid(a, b):
         check_cancel(); budget.check()
         result = edge_valid(a, b)
@@ -63,6 +94,10 @@ def _connect_steps(start, goal, lower, upper, edge_valid, check_cancel, budget, 
     rng = np.random.default_rng(seed)
     trees = [([start], [-1]), ([goal], [-1])]
 
+    ## @brief Extend one RRT tree toward the selected joint target within the shared budget.
+    # @param tree Existing RRT tree containing parent-linked joint configurations.
+    # @param target Target coordinates or transform used by this operation.
+    # @return Tuple of `index`, `True`. Tuple of `None`, `False`. Tuple of `len(vertices) - 1`, `reached`.
     def extend(tree, target):
         check_cancel(); budget.extend()
         vertices, parents = tree
@@ -78,6 +113,10 @@ def _connect_steps(start, goal, lower, upper, edge_valid, check_cancel, budget, 
         vertices.append(q); parents.append(index)
         return len(vertices) - 1, reached
 
+    ## @brief Recover the parent-linked joint path from a selected RRT node to its root.
+    # @param tree Existing RRT tree containing parent-linked joint configurations.
+    # @param index Zero-based index into the surrounding sample/candidate/tree collection.
+    # @return The computed or retained `out[::-1]` value.
     def branch(tree, index):
         out = []
         while index >= 0:
@@ -123,13 +162,21 @@ def _connect_steps(start, goal, lower, upper, edge_valid, check_cancel, budget, 
         side = 1 - side
 
 
+## @brief Resumable search: RNG, trees and a pending CONNECT survive each slice.
 class ConnectSearch:
     """Resumable search: RNG, trees and a pending CONNECT survive each slice."""
+    ## @brief Create a resumable bounded RRT search without eagerly replaying all extensions.
+    # @param args Additional positional values forwarded to the existing callable or retained by this
+    #   fixture.
+    # @param kwargs Additional named values forwarded unchanged or attached to the diagnostic record.
     def __init__(self, *args, **kwargs):
         self._steps = _connect_steps(*args, **kwargs)
         self.done = False
         self.path = None
 
+    ## @brief Advance the existing RRT generator by a bounded number of extensions.
+    # @param extensions Maximum number of RRT extensions to service in this call.
+    # @return The computed or retained `self.path` value.
     def advance(self, extensions):
         for _ in range(extensions):
             if self.done:
@@ -141,6 +188,10 @@ class ConnectSearch:
         return self.path
 
 
+## @brief Collect bounded RRT-Connect search results while propagating cancellation and checker errors.
+# @param args Additional positional values forwarded to the existing callable or retained by this fixture.
+# @param kwargs Additional named values forwarded unchanged or attached to the diagnostic record.
+# @return The computed or retained `search.path` value.
 def connect(*args, **kwargs):
     search = ConnectSearch(*args, **kwargs)
     while not search.done:
@@ -148,6 +199,19 @@ def connect(*args, **kwargs):
     return search.path
 
 
+## @brief Try bounded RRT pregrasp fallbacks without bypassing complete-path admission.
+# @param planning Existing read-only planning adapter with unchanged collision/admission contracts.
+# @param start Measured initial arm-plus-gripper joint vector in radians.
+# @param current Current measured joint configuration or retained observation.
+# @param reference_ns Original reference timestamp in nanoseconds; None selects the operation default.
+# @param candidates Bounded candidate set checked against the unchanged scene/owner contracts.
+# @param validate_complete Callable performing full existing candidate-path admission.
+# @param config Configuration values consumed by this component; no new authority is implied by loading
+#   them. Reads `get`, `max_extensions`, `seed`, `range_rad`, `shortcut_checks`.
+# @param records Diagnostic attempt records updated by the bounded search/generation.
+# @return First candidate whose exact RRT pregrasp path passes complete admission, or None for exhausted
+#   search/budget or no admissible candidate.
+# @throws ValueError when `RRT_ENDPOINT_MISMATCH`.
 def fallback_pregrasp(planning, start, current, reference_ns, candidates,
                       validate_complete, config, records):
     """Mission adapter: one shared search budget; full existing admission remains.
@@ -164,6 +228,11 @@ def fallback_pregrasp(planning, start, current, reference_ns, candidates,
     rate = float(scene['command_rate_hz'])
     step = float(planning.cfg['collision']['sample_max_joint_step_rad'])
 
+    ## @brief Sample and check the proposed pregrasp edge against the unchanged measured collision scene.
+    # @param a Edge start arm joint vector in radians.
+    # @param b Edge end arm joint vector in radians.
+    # @return True when the velocity-sampled edge passes collision admission; false for
+    #   CandidatePathRejected.
     def edge_valid(a, b):
         # Full checker, including enabled environment rules. The edge samples
         # satisfy velocity admission; execution is retimed by Planning.samples.
@@ -179,6 +248,7 @@ def fallback_pregrasp(planning, start, current, reference_ns, candidates,
 
     prior_cancel = getattr(planning.collision, 'cancel_check', None)
 
+    ## @brief Combine the caller cancellation checkpoint with the shared RRT budget.
     def search_cancel():
         if prior_cancel is not None:
             prior_cancel()
@@ -227,6 +297,19 @@ def fallback_pregrasp(planning, start, current, reference_ns, candidates,
     return None
 
 
+## @brief Try checked reverse paths and bounded return RRT under one generation budget.
+# @param planning Existing read-only planning adapter with unchanged collision/admission contracts.
+# @param start Measured initial arm-plus-gripper joint vector in radians.
+# @param current Current measured joint configuration or retained observation.
+# @param reference_ns Original reference timestamp in nanoseconds; None selects the operation default.
+# @param candidates Bounded candidate set checked against the unchanged scene/owner contracts.
+# @param validate Candidate/result validator retaining the original admission checks.
+# @param config Configuration values consumed by this component; no new authority is implied by loading
+#   them. Reads `get`, `max_extensions`.
+# @param records Diagnostic attempt records updated by the bounded search/generation.
+# @param gripper_reference Measured/approved gripper state against which the checked path is admitted.
+# @return First candidate with fully admitted outbound and return paths, or None after all
+#   candidates/search budgets are exhausted.
 def fallback_complete(planning, start, current, reference_ns, candidates,
                       validate, config, records, gripper_reference):
     """Try checked reverse paths before return RRT; share one generation budget.
@@ -254,11 +337,17 @@ def fallback_complete(planning, start, current, reference_ns, candidates,
     records.append(stats)
     outgoing, returning = [], []
 
+    ## @brief Apply the original cancellation and common generation/search deadline.
     def cancel():
         if prior_cancel is not None:
             prior_cancel()
         budget.check()
 
+    ## @brief Check a proposed fallback edge with the correct held-payload collision model.
+    # @param a Directed edge start arm joint vector in radians.
+    # @param b Directed edge end arm joint vector in radians.
+    # @param payload Whether the trajectory collision model includes the held-object payload.
+    # @return Cached or freshly checked directed-edge validity for the frozen scene and payload state.
     def edge_valid(a, b, payload):
         cancel()
         # Direction is retained: the checker may impose directional conditions.
@@ -281,6 +370,12 @@ def fallback_complete(planning, start, current, reference_ns, candidates,
         cache[key] = valid
         return valid
 
+    ## @brief Package one identified outbound/return candidate as a bounded fallback search job.
+    # @param candidate One proposed grasp or motion candidate; it is not an execution approval.
+    # @param index Zero-based index into the surrounding sample/candidate/tree collection.
+    # @param direction Selected outbound/return candidate direction.
+    # @param outbound Already checked outbound joint path used by a return/reverse candidate.
+    # @return New dictionary with `candidate`, `index`, `search`, `record`, `outbound` fields.
     def job(candidate, index, direction, outbound=None):
         payload = direction == 'return'
         a = candidate.retreat_joints if payload else start[:6]
@@ -294,6 +389,12 @@ def fallback_complete(planning, start, current, reference_ns, candidates,
             range_rad=config['range_rad'], seed=seed, shortcut_checks=config['shortcut_checks'])
         return dict(candidate=candidate, index=index, search=search, record=record, outbound=outbound)
 
+    ## @brief Run full existing admission on a complete outbound/return candidate pair.
+    # @param candidate One proposed grasp or motion candidate; it is not an execution approval.
+    # @param outbound Already checked outbound joint path used by a return/reverse candidate.
+    # @param return_path Optional checked return joint path.
+    # @param reverse Whether to validate/use the checked reverse direction.
+    # @return The result produced by `validate` after the preceding validation/projection steps.
     def admit(candidate, outbound, return_path=None, reverse=False):
         # Never use the search cache or search deadline for final command checks.
         planning.collision.cancel_check = prior_cancel
@@ -302,6 +403,11 @@ def fallback_complete(planning, start, current, reference_ns, candidates,
         finally:
             planning.collision.cancel_check = cancel
 
+    ## @brief Prefer a checked reverse return path or enqueue a bounded return-search job.
+    # @param candidate One proposed grasp or motion candidate; it is not an execution approval.
+    # @param index Zero-based index into the surrounding sample/candidate/tree collection.
+    # @param outbound Already checked outbound joint path used by a return/reverse candidate.
+    # @return Boolean predicate result for the acceptance/matching conditions stated above.
     def reverse_or_queue(candidate, index, outbound):
         # validate constructs the connector retreat -> pregrasp when necessary,
         # retimes the whole reverse route and checks with the post-grasp model.
@@ -310,6 +416,11 @@ def fallback_complete(planning, start, current, reference_ns, candidates,
         returning.append(job(candidate, index, 'return', outbound))
         return False
 
+    ## @brief Advance one queued fallback search by the configured bounded extension slice.
+    # @param queue Existing bounded work queue; callers retain its ownership.
+    # @return Candidate accepted by the current resumable path search, or None while pending, exhausted,
+    #   missing a path or rejected by complete admission.
+    # @throws SearchBudgetExceeded when `EXTENSION_BUDGET`.
     def advance_one(queue):
         task = queue.pop(0)
         search, record = task['search'], task['record']

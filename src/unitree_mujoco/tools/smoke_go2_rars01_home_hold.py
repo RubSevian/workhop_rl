@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file smoke_go2_rars01_home_hold.py
+# @brief Run a five-second headless Go2 stand + RARS01 home-hold smoke test.
 """Run a five-second headless Go2 stand + RARS01 home-hold smoke test."""
 
 from __future__ import annotations
@@ -30,6 +32,12 @@ RARS01_KP = np.asarray((20, 20, 20, 6, 6, 6, 20, 20), dtype=np.float64)
 RARS01_KD = np.asarray((1, 1, 1, 0.4, 0.4, 0.4, 0.2, 0.2), dtype=np.float64)
 
 
+## @brief Resolve all requested named MuJoCo objects and reject any missing name.
+# @param model Compiled MuJoCo model containing the requested objects.
+# @param object_type MuJoCo object category used for name lookup.
+# @param names Names resolved in order; one missing name fails the lookup contract.
+# @return Object identifiers in the requested name order; every identifier is nonnegative.
+# @throws AssertionError when the explicit error branch is reached.
 def ids(model: mujoco.MjModel, object_type: mujoco.mjtObj, names: tuple[str, ...]) -> list[int]:
     result = [mujoco.mj_name2id(model, object_type, name) for name in names]
     if any(value < 0 for value in result):
@@ -38,6 +46,13 @@ def ids(model: mujoco.MjModel, object_type: mujoco.mjtObj, names: tuple[str, ...
     return result
 
 
+## @brief Run the explicit headless stand/HOME PD simulation and assert finite state, bounded arm error and
+#   soft-limit deviation.
+# @return Zero after the explicitly run simulation satisfies the finite-state, velocity, arm-error and
+#   limit checks.
+# @throws AssertionError when the explicit error branch is reached.
+# @throws AssertionError when `12/6/2 actuator ownership/order mismatch`.
+# @throws AssertionError when `NaN/Inf encountered during home hold`.
 def main() -> int:
     default_scene = (
         Path(__file__).resolve().parents[1]

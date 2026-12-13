@@ -1,4 +1,10 @@
-"""One operator-requested return after measured HOME, within one localization epoch."""
+"""!
+@brief Track one explicitly requested return to the saved start pose within the same localization
+    epoch.
+
+@details Pure mission logic: effects are returned to the ROS adapter. It does not own motor output
+    or invoke hardware APIs.
+"""
 import copy
 import math
 
@@ -8,7 +14,13 @@ HOME_RESULTS = frozenset(('GRASP_PRESUMED_SUCCESS', 'TARGET_NOT_GRASPED',
 
 
 class ReturnNavigation:
+    """!
+    @brief Keep the saved start, return goal identity and final arrival-quality confirmation.
+    """
     def __init__(self):
+        """!
+        @brief Initialize an unrequested return with no saved departure or arrival evidence.
+        """
         self.candidate = None
         self.start = None
         self.request_ns = 0
@@ -20,9 +32,23 @@ class ReturnNavigation:
         self.zero_since = None
         self.finished_ns = None
         self.closure = None
+        self.arrival_limits = None
+        self.error_xy_m = None
+        self.settle_quality = None
+        self.completion_quality = None
+        self.zero_after_ns = 0
 
     def observe_departure(self, mission, now, goal_stamp_ns=None):
-        """Cache a recent zero-command pose BEFORE the outbound request stamp."""
+        """!
+        @brief Cache a fresh stopped pose preceding the outbound operator goal.
+
+        @details The candidate is copied only with RL_ZERO and a zero movement command. ROS capture
+            time and host receipt time keep their separate clock domains.
+        @param mission Mission engine supplying current scene, authority and freshness checks.
+        @param now Current host MONOTONIC time in seconds.
+        @param goal_stamp_ns Optional outbound ROS goal timestamp in nanoseconds; freezes an
+            eligible preceding pose.
+        """
         scene = mission.inputs.get('scene', {})
         r3 = mission.inputs.get('r3', {})
         body = scene.get('body', {})
@@ -39,6 +65,18 @@ class ReturnNavigation:
                 self.start = None
 
     def blocker(self, m, now, *, admission=False):
+        """!
+        @brief Check whether this return still has fresh, same-session authority and geometry.
+
+        @details Loaded returns require continuing GRASPED evidence. Only the matching
+            already-completed goal may pass normal FAR cleanup; cancellation and stale data remain
+            blockers.
+        @param m Mission engine containing accepted input snapshots and their original timestamps.
+        @param now Current host MONOTONIC time in seconds.
+        @param admission True for an initial request; additionally requires completed HOME and a
+            stopped base.
+        @return An empty string when allowed, otherwise the first rejection reason code.
+        """
         if self.start is None:
             return 'RETURN_START_POSE_UNAVAILABLE'
         if admission and (m.state not in HOME_RESULTS or not m.base_motion_window['home_completed_ns']):
@@ -47,7 +85,7 @@ class ReturnNavigation:
             return 'RETURN_INPUT_STALE'
         r3, nav, owner, scene = (m.inputs[name] for name in ('r3', 'nav', 'owner', 'scene'))
         if (r3.get('state') != 'ACTIVE' or r3.get('fault_latched')
-                or r3.get('operation_profile') != 'full_mission'
+                or r3.get('operation_profile') != 'full_navigation_mission'
                 or r3.get('phase') not in ('RL_ZERO', 'RL_ACTIVE')):
             return 'RETURN_R3_AUTHORITY_REVOKED'
         if (not owner.get('arm_home_ready') or not owner.get('feedback_ready')
@@ -82,6 +120,13 @@ class ReturnNavigation:
         return ''
 
     def request(self, m, now):
+        """!
+        @brief Admit one operator-requested return after measured arm HOME.
+        @param m Mission engine whose state and input ownership are checked.
+        @param now Current host MONOTONIC time in seconds.
+        @return A pair (accepted, reason); acceptance enters preparation and does not directly move
+            the base.
+        """
         if self.request_ns:
             return False, 'RETURN_ALREADY_REQUESTED'
         error = self.blocker(m, now, admission=True)
@@ -95,9 +140,72 @@ class ReturnNavigation:
         return True, 'RETURN_ACCEPTED_WAITING_FOR_NAV_HANDSHAKE'
 
     def target(self):
+        """!
+        @brief Read the saved original start position in map coordinates.
+        @return The XYZ target in metres, or None when no valid departure pose was saved.
+        """
         return [self.start['map_vehicle'][i][3] for i in range(3)] if self.start else None
 
+    def arrival_error(self, m, goal, now):
+        """!
+        @brief Validate pinned goal radii and classify the current measured return distance.
+
+        @details Uses the greater of NAV and coherent-scene XY distances. Crossing the desired
+            radius retains an ACCEPTABLE warning and resets confirmation; exceeding the declared
+            outer radius rejects arrival. This helper relies on blocker() for source freshness.
+        @param m Mission engine with already validated fresh inputs from the matching sessions.
+        @param goal NAV goal status carrying distance, active radius and optional desired/acceptable
+            radii.
+        @param now Current host MONOTONIC time in seconds, used for a new zero-acknowledgment
+            boundary.
+        @return An empty string when arrival evidence is acceptable, otherwise a rejection reason.
+        """
+        desired = goal.get('desired_tolerance_m', goal.get('tolerance_m'))
+        acceptable = goal.get('acceptable_tolerance_m', desired)
+        active = goal.get('tolerance_m')
+        distance = goal.get('error_xy_m')
+        if (any(type(v) not in (int, float) or not math.isfinite(v)
+                for v in (desired, acceptable, active, distance))
+                or not 0 < desired <= acceptable or active not in (desired, acceptable)
+                or distance < 0 or goal.get('completion_quality') not in (None, 'DESIRED', 'ACCEPTABLE')):
+            return 'RETURN_ARRIVAL_EVIDENCE_INVALID'
+        limits = (desired, acceptable)
+        if self.arrival_limits is not None and limits != self.arrival_limits:
+            return 'RETURN_GOAL_TOLERANCE_CHANGED'
+        self.arrival_limits = limits
+        current = m.inputs['scene']['body']['map_vehicle']
+        target = self.target()
+        measured = math.hypot(current[0][3]-target[0], current[1][3]-target[1])
+        if not math.isfinite(measured):
+            return 'RETURN_ARRIVAL_EVIDENCE_INVALID'
+        self.error_xy_m = max(distance, measured)
+        if self.error_xy_m > acceptable:
+            return 'RETURN_LEFT_GOAL_TOLERANCE'
+        quality = ('ACCEPTABLE' if distance > desired or measured > desired
+                   or goal.get('completion_quality') == 'ACCEPTABLE' or active > desired else 'DESIRED')
+        # A recorded deviation is retained for the whole final confirmation.
+        # Crossing back into the desired radius must not erase the warning.
+        if self.settle_quality is None or self.settle_quality == 'DESIRED' and quality == 'ACCEPTABLE':
+            self.settle_quality = quality
+            self.zero_since = None
+            self.zero_after_ns = int(now*1e9)
+        return ''
+
     def step(self, m, now, ros_now_ns):
+        """!
+        @brief Advance the return handshake, navigation or stopped-arrival confirmation.
+
+        @details A matched NAV success still needs a post-decision RL_ZERO acknowledgment and the
+            configured confirmation delay. Final quality may downgrade to ACCEPTABLE without issuing
+            a new movement goal. Session, grasp, freshness and outer-radius failures cancel the
+            mission.
+        @param m Mission engine whose state and queued effects may be updated.
+        @param now Current host MONOTONIC time in seconds.
+        @param ros_now_ns Current ROS time in nanoseconds, used only when stamping a new return
+            goal.
+        @return The drained mission effects; the caller performs any ROS service or publication
+            work.
+        """
         error = self.blocker(m, now)
         if error:
             m.cancel(now, error, True)
@@ -127,14 +235,18 @@ class ReturnNavigation:
                 if self.reached_at is None:
                     self.reached_at = now
                     m.transition('RETURN_NAV_SETTLE', now)
+                error = self.arrival_error(m, goal, now)
+                if error:
+                    m.cancel(now, error, True)
+                    return m.drain()
+                if now-self.reached_at > m.cfg['settle']['timeout_s']:
+                    m.cancel(now, 'RETURN_SETTLE_TIMEOUT', True)
+                    return m.drain()
+                if self.settle_quality == 'ACCEPTABLE':
+                    m.reason = 'RETURN_ACCEPTABLE_CONFIRMATION'
                 r3 = m.inputs['r3']
                 zero = (r3.get('phase') == 'RL_ZERO' and r3.get('motion_command') == [0, 0, 0]
-                        and r3.get('observed_ns', 0) >= int(self.reached_at*1e9))
-                inside = (goal.get('error_xy_m') is not None and goal.get('tolerance_m') is not None
-                          and math.isfinite(goal['error_xy_m']) and goal['error_xy_m'] <= goal['tolerance_m'])
-                if not inside:
-                    m.cancel(now, 'RETURN_LEFT_GOAL_TOLERANCE', True)
-                    return m.drain()
+                        and r3.get('observed_ns', 0) >= self.zero_after_ns)
                 self.zero_since = (now if self.zero_since is None else self.zero_since) if zero else None
                 if self.zero_since is not None and now-self.zero_since >= m.cfg['settle']['min_stable_s']:
                     current = m.inputs['scene']['body']['map_vehicle']; start = self.start['map_vehicle']
@@ -144,12 +256,22 @@ class ReturnNavigation:
                         yaw_error_rad=math.remainder(yaw(current)-yaw(start), 2*math.pi),
                         orientation_restored=False, external_ground_truth=False)
                     self.finished_ns = int(now*1e9)
-                    m.transition('RETURNED_TO_START', now)
+                    self.completion_quality = self.settle_quality
+                    m.transition('RETURNED_TO_START', now,
+                                 'RETURN_ARRIVED_ACCEPTABLE' if self.completion_quality == 'ACCEPTABLE' else '')
             elif goal.get('state') not in ('REQUESTED', 'ACTIVE', 'REPLANNING', 'ARRIVAL_CONFIRMING'):
                 m.cancel(now, 'RETURN_NAV_'+str(goal.get('state')), True)
         return m.drain()
 
     def status(self):
+        """!
+        @brief Describe the saved return target and final-quality confirmation.
+        @return A status mapping with original clock-domain stamps, radii/distances in metres,
+            quality and closure. Completion fields stay unset until return confirmation finishes.
+        """
         return dict(start=self.start, request_ns=self.request_ns, goal_stamp_ns=self.goal_stamp_ns,
                     goal_revision=self.goal_revision, loaded=self.loaded, finished_ns=self.finished_ns,
-                    closure=self.closure)
+                    closure=self.closure, completion_quality=self.completion_quality,
+                    settle_quality=self.settle_quality, error_xy_m=self.error_xy_m,
+                    desired_tolerance_m=self.arrival_limits[0] if self.arrival_limits else None,
+                    acceptable_tolerance_m=self.arrival_limits[1] if self.arrival_limits else None)

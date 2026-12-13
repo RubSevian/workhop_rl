@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file arm_plan_viewer.py
+# @brief Read-only, cached URDF stick model and planning snapshot renderer.
 """Read-only, cached URDF stick model and planning snapshot renderer."""
 from functools import lru_cache
 import json
@@ -7,6 +9,10 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 
+## @brief Read the fixed/joint URDF chain used by the read-only arm plan renderer.
+# @param path Input/output file or resource path explicitly selected by the caller.
+# @return The result produced by `tuple` after the preceding validation/projection steps.
+# @throws ValueError when `Invalid URDF chain`.
 @lru_cache(maxsize=4)
 def arm_chain(path):
     joints = ET.parse(path).getroot().findall('joint')
@@ -23,6 +29,12 @@ def arm_chain(path):
     return tuple(reversed(chain))
 
 
+## @brief Evaluate the saved URDF arm chain at the supplied joint configuration.
+# @param path Input/output file or resource path explicitly selected by the caller.
+# @param q Measured or candidate joint-angle vector in radians.
+# @return Tuple of `np.array(points)`, `t`.
+# @throws ValueError when `Invalid arm joints`.
+# @throws ValueError when `Unsupported arm joint`.
 def arm_fk(path,q):
     q=np.asarray(q,dtype=float)
     if q.shape!=(6,) or not np.isfinite(q).all():raise ValueError('Invalid arm joints')
@@ -40,19 +52,40 @@ def arm_fk(path,q):
     return np.array(points),t
 
 
+## @brief Build the homogeneous transform for the supplied position/orientation representation.
+# @param pose Position/orientation representation in the coordinate frame required by the surrounding
+#   geometry API.
+# @return The computed or retained `t` value.
 def pose_matrix(pose):
     t=np.eye(4);t[:3,3]=pose[:3];t[:3,:3]=Rotation.from_euler('xyz',pose[3:]).as_matrix()
     return t
 
 
+## @brief Decode an arm-plan JSON snapshot and reject display frames other than base_link.
+# @param path Input/output file or resource path explicitly selected by the caller.
+# @return Decoded JSON snapshot whose display frame is base_link.
+# @throws ValueError when `Unsupported display frame`.
 def load_arm_snapshot(path):
     data=json.loads(path.read_text())
     if data.get('frame')!='base_link':raise ValueError('Unsupported display frame')
     return data
 
 
+## @brief Draw measured, planned and candidate arm geometry from a saved planning snapshot.
+# @param ax Matplotlib axes receiving diagnostic geometry artists.
+# @param data Status/measurement mapping accepted by the surrounding adapter. Reads `camera_to_arm`, `get`,
+#   `current_q`, `candidates`, `ik`, `urdf`.
+# @param candidate_name Saved candidate identifier selecting the corresponding plan/geometry snapshot.
+# @param snapshot Saved measured/planning snapshot; this reader does not acquire a new hardware sample.
+# @param top Whether the read-only plot uses its configured top-view projection.
 def draw_arm_snapshot(ax,data,candidate_name,*,snapshot=None,top=False):
     view=(ax.elev,ax.azim);ax.clear();extent=[]
+    ## @brief Draw one forward-kinematics arm polyline with the selected diagnostic style.
+    # @param q Measured or candidate joint-angle vector in radians.
+    # @param color RGB image, or rendering colour when used by a plotting helper.
+    # @param label Human-readable diagnostic legend or geometry label.
+    # @param style Matplotlib line style used only by the saved-data arm renderer.
+    # @return The computed or retained `t` value.
     def arm(q,color,label,style='-'):
         pts,t=arm_fk(data['urdf'],q);extent.extend(pts)
         ax.plot(*pts.T,linestyle=style,marker='o',ms=3,lw=2,color=color,label=label)
@@ -109,6 +142,13 @@ def draw_arm_snapshot(ax,data,candidate_name,*,snapshot=None,top=False):
     ax.legend(fontsize=7,loc='upper left')
 
 
+## @brief Object and depth in arm base, without rotating the object into jaw axes.
+# @param ax Matplotlib axes receiving diagnostic geometry artists.
+# @param data Status/measurement mapping accepted by the surrounding adapter. Reads `candidates`,
+#   `camera_to_arm`, `get`.
+# @param candidate_name Saved candidate identifier selecting the corresponding plan/geometry snapshot.
+# @param snapshot Saved measured/planning snapshot; this reader does not acquire a new hardware sample.
+# @param top Whether the read-only plot uses its configured top-view projection.
 def draw_depth_snapshot(ax,data,candidate_name,*,snapshot=None,top=False):
     """Object and depth in arm base, without rotating the object into jaw axes."""
     from grasp_viewer import matched_arm,snapshot_cloud
@@ -118,6 +158,9 @@ def draw_depth_snapshot(ax,data,candidate_name,*,snapshot=None,top=False):
         ax.set_title('Waiting for a candidate');return
     camera=np.asarray(data['camera_to_arm']);rotation=camera[:3,:3]@np.asarray(c['rotation_camera'])
     origin=camera[:3,:3]@np.asarray(c['translation_camera_m'])+camera[:3,3]
+    ## @brief Transform saved depth points into the selected arm-base display coordinates.
+    # @param points Ordered trajectory or geometry samples used by the stated checker.
+    # @return The computed or retained `np.asarray(points) @ rotation.T + origin` value.
     def base(points):return np.asarray(points)@rotation.T+origin
     depth=float(c['depth_m']);width=float(c['width_m'])
     paired=snapshot is not None and matched_arm(snapshot,data) is not None

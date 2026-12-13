@@ -1,3 +1,5 @@
+## @file operator_trial_contract_test.py
+# @brief Staged physical-trial software contracts only; no drives, ROS graph or SDK.
 """Staged physical-trial software contracts only; no drives, ROS graph or SDK."""
 import copy,importlib.util,os,sys,tempfile,unittest
 from pathlib import Path
@@ -10,12 +12,20 @@ from mission.core import TERMINAL
 spec=importlib.util.spec_from_file_location('physical_trial',SCRIPTS/'physical_trial.py')
 helper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)
 
+## @brief Extend the synthetic mission flow with explicit operator-trial waiting and approval evidence.
 class TrialFixture(Fixture):
+    ## @brief Build isolated Trial Fixture test state for `retreat`.
     def __init__(self):
         super().__init__();self.m.cfg["execution"]["automatic_retreat"]=False;apply_operator_trial(self.m.cfg,True);self.retreat=None
+    ## @brief Supply the synthetic effect behavior used by this regression fixture; delegates to `data.get`.
+    # @param kind Trajectory/effect category selecting the existing validation or rendering path.
+    # @param data Status/measurement mapping accepted by the surrounding adapter. Reads `get`.
     def effect(self,kind,data):
         if kind=='trajectory' and data.get('operation')=='retreat':self.retreat=copy.deepcopy(data);return
         super().effect(kind,data)
+    ## @brief Supply the synthetic waiting behavior used by this regression fixture; delegates to
+    #   `self.start`.
+    # @throws AssertionError when `did not stage retreat`.
     def waiting(self):
         self.start()
         for _ in range(2000):
@@ -24,7 +34,11 @@ class TrialFixture(Fixture):
             assert self.m.state not in TERMINAL,self.m.reason
         raise AssertionError('did not stage retreat')
 
+## @brief Check operator trial contract contracts, including operator helper uses deployment runtime and
+#   profile, operator helper rejects missing explicit profile, default admission unchanged and trial not
+#   qualification.
 class TrialTests(unittest.TestCase):
+    ## @brief Verify that operator helper uses deployment runtime and profile.
     def test_operator_helper_uses_deployment_runtime_and_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
             deployment = Path(tmp) / 'deployment.yaml'
@@ -36,10 +50,12 @@ class TrialTests(unittest.TestCase):
             self.assertEqual(cfg['owner']['device_path'], '/dev/test-arm')
             self.assertEqual(cfg['execution'], CFG['execution'])
 
+    ## @brief Verify that operator helper rejects missing explicit profile.
     def test_operator_helper_rejects_missing_explicit_profile(self):
         with self.assertRaises(FileNotFoundError):
             helper.trial_configuration(ROOT, 'missing-operator-profile.yaml')
 
+    ## @brief Verify that default admission unchanged and trial not qualification.
     def test_default_admission_unchanged_and_trial_not_qualification(self):
         cfg=copy.deepcopy(CFG);cfg['execution']['automatic_retreat']=False;self.assertIn('physical_retreat_clearance_unqualified',blockers(cfg))
         before=copy.deepcopy(cfg['collision']);apply_operator_trial(cfg,True)
@@ -50,6 +66,7 @@ class TrialTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'requires test_mode=full'):apply_operator_trial(cfg,True)
         with self.assertRaisesRegex(ValueError,'boolean'):apply_operator_trial(cfg,'true')
 
+    ## @brief Verify that automatic cycle finishes without approval for both outcomes.
     def test_automatic_cycle_finishes_without_approval_for_both_outcomes(self):
         for trial in (False,True):
             for branch,terminal in (('success','GRASP_PRESUMED_SUCCESS'),('not_grasped','TARGET_NOT_GRASPED')):
@@ -70,6 +87,21 @@ class TrialTests(unittest.TestCase):
                     self.assertEqual(operations.count('retry_home_open'),int(branch=='not_grasped'))
                     self.assertTrue(f.owner['gripper_command_active'])
 
+    def test_automatic_cycle_blocks_unknown_assessment_with_or_without_trial(self):
+        for trial in (False, True):
+            with self.subTest(trial=trial):
+                f=Fixture()
+                f.m.cfg['execution']['automatic_retreat']=True
+                apply_operator_trial(f.m.cfg,trial)
+                f.owner.update(grasp_assessment='UNKNOWN',grasp_assessment_reason='FEEDBACK_INVALID_OR_STALE')
+                f.feed()
+                f.m.done_motion('close',f.now)
+                self.assertEqual(f.m.state,'BLOCKED')
+                self.assertEqual(f.m.reason,'GRASP_ASSESSMENT_UNKNOWN:FEEDBACK_INVALID_OR_STALE')
+                self.assertIsNone(f.m.pending)
+                self.assertFalse(f.m.status(f.now)['retreat_operator_approval_required'])
+
+    ## @brief Verify that full flow waits without motion then approved owner can finish.
     def test_full_flow_waits_without_motion_then_approved_owner_can_finish(self):
         f=TrialFixture();f.waiting();self.assertEqual(f.m.state,'WAIT_RETREAT_APPROVAL')
         start=copy.deepcopy(f.owner['q']);commands=f.commands
@@ -85,6 +117,7 @@ class TrialTests(unittest.TestCase):
             if f.m.state in TERMINAL:break
         self.assertEqual(f.m.state,'GRASP_PRESUMED_SUCCESS')
 
+    ## @brief Verify that pause preserves all fault session feedback and timeout checks.
     def test_pause_preserves_all_fault_session_feedback_and_timeout_checks(self):
         for failure in ('X','B','owner_epoch','nav_epoch','feedback','scene','timeout','assessment'):
             with self.subTest(failure=failure):
@@ -106,22 +139,30 @@ class TrialTests(unittest.TestCase):
                     continue
                 f.tick();self.assertIn(f.m.state,TERMINAL);self.assertNotEqual(f.m.state,'GRASP_PRESUMED_SUCCESS')
 
+    ## @brief Verify that cli requires exact waiting identity not early stale or foreign ticket.
     def test_cli_requires_exact_waiting_identity_not_early_stale_or_foreign_ticket(self):
         owner=dict(operator_trial=True,owner_session_id='owner',feedback_ready=True,target_valid=True,grasp_assessment='GRASPED',gripper_command_active=True,retreat_trial=dict(state='WAITING_OPERATOR',approval_service='/rars01/mission/approve_retreat/t123',plan_id=1,mission_session_id='mission',goal_revision=2))
         mission=dict(operator_trial=True,state='WAIT_RETREAT_APPROVAL',session_id='mission',goal_revision=2)
         r3=dict(state='ACTIVE',phase='RL_ZERO',fault_latched=False)
         identity=helper.approval_identity(owner,mission,r3);self.assertEqual(identity[3],1)
         self.assertEqual(helper.approval_identity(dict(owner,grasp_assessment='NOT_GRASPED'),mission,r3),identity)
+        # A stale waiting ticket cannot be used once either side reports automatic mode.
+        for arm_auto,mission_auto in ((True,False),(False,True),(True,True)):
+            with self.assertRaisesRegex(ValueError,'AUTOMATIC_RETREAT_ACTIVE'):
+                helper.approval_identity(dict(owner,automatic_retreat=arm_auto),
+                                         dict(mission,automatic_retreat=mission_auto),r3)
         for target,key,value in [('owner','gripper_command_active',False),('owner','feedback_ready',False),('owner','grasp_assessment','UNKNOWN'),('mission','session_id','foreign'),('mission','goal_revision',3),('mission','state','RETREAT'),('r3','phase','RL_ACTIVE'),('r3','fault_latched',True)]:
             args=dict(owner=copy.deepcopy(owner),mission=copy.deepcopy(mission),r3=copy.deepcopy(r3));args[target][key]=value
             with self.assertRaises(ValueError):helper.approval_identity(**args)
 
+    ## @brief Verify that descent evidence requires successful verify passive and output off.
     def test_descent_evidence_requires_successful_verify_passive_and_output_off(self):
         r3=dict(state='SYSTEM_HOLD',phase='LIE_DOWN_HOLD',output_enabled=False,output_stop_confirmed=True,passive_sequence_complete=True,fault_latched=False)
         self.assertTrue(helper.descent_record_allowed(r3))
         for key,value in [('state','CONTROLLED_STOP'),('phase','LIE_DOWN_BLOCKED'),('output_enabled',True),('output_stop_confirmed',False),('passive_sequence_complete',False),('fault_latched',True)]:
             self.assertFalse(helper.descent_record_allowed(dict(r3,**{key:value})))
 
+    ## @brief Verify that launch propagates trial and existing descent override.
     def test_launch_propagates_trial_and_existing_descent_override(self):
         from launch import LaunchContext
         from launch_ros.actions import Node

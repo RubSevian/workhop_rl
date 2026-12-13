@@ -1,3 +1,7 @@
+/**
+ * @file periodic_policy_loop.hpp
+ * @brief Periodic policy loop interfaces, state and value helpers.
+ */
 #pragma once
 #include <cerrno>
 #include <cstdint>
@@ -6,6 +10,11 @@
 #include <system_error>
 
 namespace sim2real {
+/**
+ * @brief Read the monotonic clock used for policy deadlines, in nanoseconds.
+ * @return The result of `int64_t(time.tv_sec)*1000000000+time.tv_nsec`.
+ * @throws std::system_error when its explicit validation or runtime guard fails.
+ */
 inline int64_t PolicyMonotonicNs() {
  timespec time{};
  if(clock_gettime(CLOCK_MONOTONIC,&time))throw std::system_error(errno,std::generic_category());
@@ -14,6 +23,18 @@ inline int64_t PolicyMonotonicNs() {
 // One dedicated worker, absolute CLOCK_MONOTONIC releases. Skip missed
 // releases after an overrun; never run a burst of catch-up inferences.
 // No ROS waitset, graph notification or executor mutex in the release path.
+/**
+ * @brief One dedicated worker, absolute CLOCK_MONOTONIC releases.
+ *
+ * @details One dedicated worker, absolute CLOCK_MONOTONIC releases. Skip missed releases after an
+ *   overrun; never run a burst of catch-up inferences. No ROS waitset, graph notification or executor
+ *   mutex in the release path.
+ * @param[in] period_ns Timestamp or duration in nanoseconds used for period.
+ * @param[in] running Callable invoked by this operation for running.
+ * @param[in] tick Callable invoked by this operation for tick.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ * @throws std::system_error when its explicit validation or runtime guard fails.
+ */
 template<class Running,class Tick>
 void RunPeriodicPolicy(int64_t period_ns,Running running,Tick tick) {
  if(period_ns<=0)throw std::invalid_argument("Positive policy period required");

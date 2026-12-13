@@ -1,3 +1,7 @@
+/**
+ * @file policy_cpu_test.cpp
+ * @brief Policy cpu test assertion fixtures and regression contracts.
+ */
 #include "real_controller_core.hpp"
 #include <ATen/Parallel.h>
 #include <algorithm>
@@ -6,6 +10,13 @@
 #include <numeric>
 #include <stdexcept>
 
+/**
+ * @brief Warm up and measure 500 CPU inference calls, rejecting a maximum latency of at least 20
+ *   ms.
+ * @param[in] name Name text used by this operation.
+ * @param[in] call Callable invoked by this operation for call.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 template<class Call> void Measure(const char* name,Call call) {
   for(int i=0;i<50;++i) call();
   std::vector<double> ms;
@@ -18,6 +29,16 @@ template<class Call> void Measure(const char* name,Call call) {
   std::cout<<name<<" samples=500 mean_ms="<<mean<<" p50_ms="<<ms[250]<<" p95_ms="<<ms[475]<<" p99_ms="<<ms[495]<<" max_ms="<<ms.back()<<" period_ms=20\n";
   if(ms.back()>=20) throw std::runtime_error("CPU measurement exceeded 20 ms; investigate deadline before R2");
 }
+/**
+ * @brief Run the assertions and fixtures for policy cpu contracts.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 int main(int argc,char** argv) {
   try {
     if(argc!=3) throw std::runtime_error("explicit config and model paths required");

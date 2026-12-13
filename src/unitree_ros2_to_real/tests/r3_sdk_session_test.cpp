@@ -1,9 +1,17 @@
+/**
+ * @file r3_sdk_session_test.cpp
+ * @brief R3 sdk session test assertion fixtures and regression contracts.
+ */
 #include "sdk_mode_session.hpp"
 #include <cassert>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 // Synthetic child only: tests never initialize SDK or communicate with a robot.
+/**
+ * @brief Synthetic child only: tests never initialize SDK or communicate with a robot.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){
  using namespace sim2real;
  const auto fd_count=[](){return std::distance(std::filesystem::directory_iterator("/proc/self/fd"),std::filesystem::directory_iterator{});};

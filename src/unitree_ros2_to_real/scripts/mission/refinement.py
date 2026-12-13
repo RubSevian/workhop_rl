@@ -1,10 +1,27 @@
+## @file refinement.py
+# @brief Bounded FK camera framing; no actuator IO. New tilt paths require collision admission.
 """Bounded FK camera framing; no actuator IO. New tilt paths require collision admission."""
 import numpy as np
 
 
+## @brief Choose a bounded joint-1 correction that centers the observed target within yaw limits.
+# @param current Current measured joint configuration or retained observation.
+# @param camera_point Measured target coordinates in the current camera frame.
+# @param lower Lower joint-coordinate bounds in radians.
+# @param upper Upper joint-coordinate bounds in radians.
+# @param max_yaw Maximum allowed candidate yaw correction in radians.
+# @param tolerance Numerical/measurement allowance in the units of the compared quantity.
+# @return Tuple of `yaw`, `dict(mode='scan_joint1_yaw', before_rad=before, after_rad=after, delta_rad=yaw -
+#   current, centered=after <= tolerance)`.
+# @throws ValueError when `INVALID_REFINE_LIMITS`.
+# @throws ValueError when `REFINE_TARGET_BEHIND_CAMERA`.
+# @throws ValueError when `REFINE_START_OUTSIDE_LIMITS`.
 def select_scan_yaw(current, camera_point, lower, upper, max_yaw, tolerance):
     if not np.isfinite([current,lower,upper,max_yaw,tolerance]).all() or max_yaw<=0 or tolerance<0 or lower>upper:
         raise ValueError('INVALID_REFINE_LIMITS')
+    ## @brief Measure the residual target-centering yaw error for one candidate correction.
+    # @param q Measured or candidate joint-angle vector in radians.
+    # @return Computed numeric value in the units of the corresponding input fields.
     def error(q):
         p=np.asarray(camera_point(float(q)),dtype=float)
         if p.shape!=(3,) or not np.isfinite(p).all() or p[2]<=0:
@@ -24,6 +41,14 @@ def select_scan_yaw(current, camera_point, lower, upper, max_yaw, tolerance):
                     delta_rad=yaw-current,centered=after<=tolerance)
 
 
+## @brief Union of visible mask and detector box; cannot infer hidden object extent.
+# @param mask Target segmentation membership mask in image coordinates.
+# @param bbox Detector bounding box in image coordinates.
+# @param image_shape Image dimensions used for projection and frame-bound checks.
+# @param margin_fraction Fractional image-edge margin required by the view calculation.
+# @return New dictionary with `bounds_px`, `margin_fraction`, `full_view`, `clipped` fields.
+# @throws ValueError when `INVALID_VIEW_MARGIN`.
+# @throws ValueError when `INVALID_TARGET_VIEW`.
 def frame_bounds(mask, bbox, image_shape, margin_fraction):
     """Union of visible mask and detector box; cannot infer hidden object extent."""
     height, width = image_shape[:2]
@@ -44,6 +69,26 @@ def frame_bounds(mask, bbox, image_shape, margin_fraction):
                 clipped=bool(b[0]<=0 or b[1]<=0 or b[2]>=width-1 or b[3]>=height-1))
 
 
+## @brief Bounded joint1/joint4 FK search. Result requires path checking and fresh RGB-D.
+# @param current Current measured joint configuration or retained observation.
+# @param camera_pose Callable mapping an arm joint vector in radians to a 4x4 world/odometry camera pose.
+# @param world_corners Target bounding corners expressed in the world frame.
+# @param K Camera intrinsic matrix for projecting the measured RGB-D observation.
+# @param image_shape Image dimensions used for projection and frame-bound checks.
+# @param lower Lower joint-coordinate bounds in radians.
+# @param upper Upper joint-coordinate bounds in radians.
+# @param yaw_bounds Lower and upper allowed yaw coordinates in radians.
+# @param scan_pitch Existing scanning-pose pitch/joint coordinate in radians.
+# @param max_yaw Maximum allowed candidate yaw correction in radians.
+# @param max_pitch Maximum permitted view pitch correction in radians.
+# @param max_translation Maximum permitted candidate camera translation in metres.
+# @param margin_fraction Fractional image-edge margin required by the view calculation.
+# @param check_cancel Cancellation checkpoint invoked during bounded computation.
+# @return Pair (bounded six-joint candidate in radians, predicted framing diagnostics). The result requires
+#   collision/path checks and fresh RGB-D verification.
+# @throws ValueError when `INVALID_FULL_VIEW_LIMITS`.
+# @throws ValueError when `REFINE_TARGET_BEHIND_CAMERA`.
+# @throws ValueError when `REFINE_START_OUTSIDE_LIMITS`.
 def select_full_view(current, camera_pose, world_corners, K, image_shape,
                      lower, upper, yaw_bounds, scan_pitch, max_yaw, max_pitch,
                      max_translation, margin_fraction, check_cancel=lambda: None):
@@ -63,6 +108,10 @@ def select_full_view(current, camera_pose, world_corners, K, image_shape,
             or not 0<margin_fraction<.25):
         raise ValueError('INVALID_FULL_VIEW_LIMITS')
     height,width=image_shape[:2];origin=np.asarray(camera_pose(q))[:3,3]
+    ## @brief Project the target corners for one bounded camera-view candidate.
+    # @param candidate One proposed grasp or motion candidate; it is not an execution approval.
+    # @return Pair (lexicographic framing cost, predicted pixel/translation diagnostics), or None for
+    #   behind-camera/nonfinite corners or excessive camera translation.
     def evaluate(candidate):
         pose=np.asarray(camera_pose(candidate));local=(corners-pose[:3,3])@pose[:3,:3]
         if (np.any(local[:,2]<=0) or not np.isfinite(local).all()
@@ -106,6 +155,23 @@ def select_full_view(current, camera_pose, world_corners, K, image_shape,
                      delta_rad=(best-q).tolist(),requires_fresh_verification=True)
 
 
+## @brief Up to three farther camera targets, derived from view size and RGB-D range.
+# @param current Current measured joint configuration or retained observation.
+# @param camera_pose Callable mapping an arm joint vector in radians to a 4x4 world/odometry camera pose.
+# @param solve_camera_pose Existing kinematic solver for the proposed bounded camera pose.
+# @param world_corners Target bounding corners expressed in the world frame.
+# @param K Camera intrinsic matrix for projecting the measured RGB-D observation.
+# @param image_shape Image dimensions used for projection and frame-bound checks.
+# @param lower Lower joint-coordinate bounds in radians.
+# @param upper Upper joint-coordinate bounds in radians.
+# @param yaw_bounds Lower and upper allowed yaw coordinates in radians.
+# @param max_yaw Maximum allowed candidate yaw correction in radians.
+# @param margin_fraction Fractional image-edge margin required by the view calculation.
+# @param max_depth Maximum admitted depth in the configured camera range units.
+# @param check_cancel Cancellation checkpoint invoked during bounded computation.
+# @return Ordered list of zero entries. The computed or retained `result` value.
+# @throws ValueError when `INVALID_TARGET_VIEW`.
+# @throws ValueError when `REFINE_TARGET_BEHIND_CAMERA`.
 def distant_view_candidates(current, camera_pose, solve_camera_pose, world_corners, K,
                             image_shape, lower, upper, yaw_bounds, max_yaw,
                             margin_fraction, max_depth, check_cancel=lambda: None):

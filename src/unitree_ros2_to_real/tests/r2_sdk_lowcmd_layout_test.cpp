@@ -1,3 +1,7 @@
+/**
+ * @file r2_sdk_lowcmd_layout_test.cpp
+ * @brief R2 sdk lowcmd layout test assertion fixtures and regression contracts.
+ */
 #include <unitree/idl/go2/LowCmd_.hpp>
 #include <cassert>
 #include <cstdint>
@@ -6,6 +10,10 @@
 #include <iostream>
 using Cmd=unitree_go::msg::dds_::LowCmd_;
 using Motor=unitree_go::msg::dds_::MotorCmd_;
+/**
+ * @brief Run the assertions and fixtures for r2 sdk lowcmd layout contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){
  static_assert(sizeof(Cmd)==812);static_assert(sizeof(Motor)==36);
  static_assert(std::is_trivially_copyable<Cmd>::value);

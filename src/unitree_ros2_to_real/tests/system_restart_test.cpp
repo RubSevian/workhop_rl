@@ -1,5 +1,13 @@
+/**
+ * @file system_restart_test.cpp
+ * @brief System restart test assertion fixtures and regression contracts.
+ */
 #include "system_fsm_fixture.hpp"
 #include <iostream>
+/**
+ * @brief Run the assertions and fixtures for system restart contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){auto p=system_fixture();R3Supervisor g(p);enter_active(g);g.ControlledAbort(time_at(6));g.ArmHomeRequestAccepted(true,time_at(6));
  for(int n=1;n<100;++n){double s=6+n*.002;auto i=system_facts(s);i.measured_q=*p.lie_down;run_tick(g,s,i);}
  assert(g.phase()==SystemPhase::LIE_DOWN_OUTPUT_STOPPING&&!g.output_enabled()&&!g.output_stopped());

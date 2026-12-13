@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file physical_trial.py
+# @brief Operator inspection/evidence and explicit one-shot RETREAT approval; no SDK.
 """Operator inspection/evidence and explicit one-shot RETREAT approval; no SDK."""
 import argparse
 import json
@@ -14,13 +16,29 @@ from mission.health_contract import STATUS_TOPICS,source_ttl
 from mission.status_codec import decode_status
 
 
+## @brief Convert trial-evidence containers and nonfinite values into a serializable diagnostic form.
+# @param value Measured/configured value checked or projected by this helper. Reads `items`.
+# @return The computed or retained `{k: safe(v) for k, v in value.items()}` value. Ordered values selected
+#   from the supplied samples by the documented comprehension/filter. The selected success/available result
+#   or the explicit fallback from the conditional branch.
 def safe(value):
     if isinstance(value,dict):return {k:safe(v) for k,v in value.items()}
     if isinstance(value,list):return [safe(v) for v in value]
     return str(value) if isinstance(value,float) and not math.isfinite(value) else value
 
 
+## @brief Bind one-shot retreat approval to the current owner, coordinator and controller identities.
+# @param owner Measured arm-owner status, including feedback validity, sessions and grip evidence. Reads
+#   `get`, `owner_session_id`.
+# @param mission Coordinator/mission state used by the surrounding adapter.
+# @param r3 Native locomotion-controller status; source age and ownership remain separate checks.
+# @return Tuple of `owner['owner_session_id']`, `preview['mission_session_id']`,
+#   `preview['goal_revision']`, `preview['plan_id']`, `preview['approval_service']`.
+# @throws ValueError when `WAITING_OPERATOR_WITH_FRESH_HOLD_AND_VALID_ASSESSMENT_REQUIRED`.
 def approval_identity(owner,mission,r3):
+    # The panel may request operator_trial even during a fully automatic cycle.
+    if owner.get('automatic_retreat') or mission.get('automatic_retreat'):
+        raise ValueError('AUTOMATIC_RETREAT_ACTIVE')
     preview=owner.get('retreat_trial') or {}
     if (owner.get('operator_trial') is not True or mission.get('operator_trial') is not True
             or mission.get('state')!='WAIT_RETREAT_APPROVAL' or preview.get('state')!='WAITING_OPERATOR'
@@ -35,6 +53,9 @@ def approval_identity(owner,mission,r3):
     return (owner['owner_session_id'],preview['mission_session_id'],preview['goal_revision'],preview['plan_id'],preview['approval_service'])
 
 
+## @brief Collect explicit physical-trial blockers without granting motion authority.
+# @param data Status/measurement mapping accepted by the surrounding adapter.
+# @return The computed or retained `failures` value.
 def preflight_failures(data):
     r3,nav,owner,vision,mission=(data[n] for n in ('r3','nav','owner','perception','mission'))
     failures=list(r3.get('remote_sequence_blockers',['R3_PREFLIGHT_NOT_REPORTED']))
@@ -49,12 +70,19 @@ def preflight_failures(data):
     return failures
 
 
+## @brief Check whether current controller evidence permits diagnostic descent recording.
+# @param r3 Native locomotion-controller status; source age and ownership remain separate checks.
+# @return Boolean result of the stated validation predicate.
 def descent_record_allowed(r3):
     return (r3.get('state')=='SYSTEM_HOLD' and r3.get('phase')=='LIE_DOWN_HOLD'
             and r3.get('output_enabled') is False and r3.get('output_stop_confirmed') is True
             and r3.get('passive_sequence_complete') is True and not r3.get('fault_latched'))
 
 
+## @brief Resolve the selected checkout deployment profile and evidence path.
+# @param workspace Workspace root used to resolve configured relative paths.
+# @param config_path Optional explicitly selected mission configuration path within the current checkout.
+# @return Tuple of `load(path, workspace)`, `Path(settings['runtime_dir']) / 'operator_trials'`.
 def trial_configuration(workspace, config_path=None):
     """Use the deployment profile and evidence directory of the selected checkout."""
     workspace = Path(workspace).resolve()
@@ -70,6 +98,13 @@ def trial_configuration(workspace, config_path=None):
     return load(path, workspace), Path(settings['runtime_dir']) / 'operator_trials'
 
 
+## @brief Dispatch the explicit operator inspection, evidence-recording or one-shot retreat-approval
+#   command.
+# @throws RuntimeError when `Preflight did not pass; no motion request sent`.
+# @throws RuntimeError when `Operator did not confirm; no request sent`.
+# @throws RuntimeError when `TRIAL_IDENTITY_CHANGED: inspect again; no request sent`.
+# @throws RuntimeError when `Exact ticket service absent; no request sent`.
+# @throws RuntimeError when `TRIAL_IDENTITY_CHANGED before request`.
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action',choices=('preflight','gripper','approve-retreat','record','record-descent'))
@@ -87,22 +122,35 @@ def main():
     from std_srvs.srv import Trigger
     rclpy.init();node=rclpy.create_node('go2_explicit_physical_trial_operator')
     topics=dict(STATUS_TOPICS,mission='/go2/mission/status');data={}
+    ## @brief Decode and retain one observed status or transport item.
+    # @param name Source, topic, operation or field identifier selecting the retained state entry.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `data`.
     def receive(name,msg):
         try:
             d=decode_status(msg.data) if name in ('r3','owner') else json.loads(msg.data)
             if isinstance(d,dict) and type(d.get('observed_ns')) is int and d['observed_ns']>data.get(name,{}).get('observed_ns',0):data[name]=d
         except (ValueError,TypeError,yaml.YAMLError):pass
     subscriptions=[node.create_subscription(String,topic,lambda msg,n=name:receive(n,msg),1) for name,topic in topics.items()]
+    ## @brief Check the retained source age against the caller freshness limit.
+    # @param after Original observation-time lower bound used to collect only later evidence.
+    # @return Boolean predicate result for the supplied evidence.
     def fresh(after=0):
         now=time.monotonic_ns()
         return all(name in data and after<data[name]['observed_ns']<=now and (now-data[name]['observed_ns'])/1e9<=source_ttl(cfg,name)
                    and node.count_publishers(topic)==1 for name,topic in topics.items())
+    ## @brief Collect bounded current trial observations while retaining their actual source ages.
+    # @param after Original observation-time lower bound used to collect only later evidence.
+    # @throws RuntimeError when `FRESH_UNIQUE_COMPONENT_STATUSES_REQUIRED: inspect architecture monitor; no
+    #   authorization sent`.
     def collect(after=0):
         until=time.monotonic()+5
         while time.monotonic()<until:
             rclpy.spin_once(node,timeout_sec=.02)
             if fresh(after):return
         raise RuntimeError('FRESH_UNIQUE_COMPONENT_STATUSES_REQUIRED: inspect architecture monitor; no authorization sent')
+    ## @brief Write the recorder retained observations to the explicitly selected report destination.
+    # @param update New retained trial-evidence fields to merge into the saved record.
     def save(update):
         session=re.sub('[^A-Za-z0-9_-]','_',data['mission']['session_id'])
         path=evidence_directory/(session+'.json');path.parent.mkdir(parents=True,exist_ok=True)
@@ -115,6 +163,8 @@ def main():
         if args.action=='preflight':
             failures=preflight_failures(data)
             print(json.dumps(dict(preflight='BLOCKED' if failures else 'READY_FOR_OPERATOR_A',failures=failures,
+                automatic_retreat=data['mission'].get('automatic_retreat'),
+                retreat_physical_clearance_qualified=data['owner'].get('retreat_physical_clearance_qualified'),
                 state=data['r3'].get('state'),phase=data['r3'].get('phase'),output_enabled=data['r3'].get('output_enabled')),ensure_ascii=False,indent=2))
             if failures:raise RuntimeError('Preflight did not pass; no motion request sent')
         elif args.action=='gripper':
@@ -139,7 +189,7 @@ def main():
             preview=data['owner']['retreat_trial'];print(json.dumps(safe(dict(trial=preview,owner_session_id=identity[0],grasp_width_m=data['owner'].get('grasp_width_m'),grasp_assessment=data['owner'].get('grasp_assessment'))),ensure_ascii=False,indent=2),flush=True)
             save(dict(preview=dict(ticket=list(identity),snapshot=data,time_ns=time.time_ns(),operator_approval_granted=False)))
             expected='RETREAT '+str(preview['plan_id'])
-            print('Approval starts physical RETREAT (25% original sampled velocity), then the saved scan pose and HOME. NOT_GRASPED means grasp unconfirmed. It does not qualify clearance.',flush=True)
+            print('Approval starts physical RETREAT at the planned speed, then the saved scan pose and HOME. NOT_GRASPED means grasp unconfirmed. Approval does not certify clearance.',flush=True)
             if input('After inspecting the complete real path and object, type exactly '+expected+': ').strip()!=expected:raise RuntimeError('Operator did not confirm; no request sent')
             collect(time.monotonic_ns())
             if approval_identity(data['owner'],data['mission'],data['r3'])!=identity:raise RuntimeError('TRIAL_IDENTITY_CHANGED: inspect again; no request sent')

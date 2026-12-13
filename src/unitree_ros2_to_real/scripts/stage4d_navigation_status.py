@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file stage4d_navigation_status.py
+# @brief Print the retained Stage4D navigation diagnostic as readable terminal text.
 """Print the retained Stage4D navigation diagnostic as readable terminal text."""
 import json
 import sys
@@ -9,7 +11,10 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
 
 
+## @brief Display retained Stage4D diagnostic messages until a terminal navigation result is seen.
 class Status(Node):
+    ## @brief Subscribe the terminal status utility and initialize its one-shot completion state.
+    # @details Uses existing ROS endpoints `/stage4d/navigation_explanation`.
     def __init__(self):
         super().__init__('stage4d_navigation_status')
         self.done = False
@@ -17,10 +22,15 @@ class Status(Node):
         self.create_subscription(String, '/stage4d/navigation_explanation', self.callback, qos)
         self.create_timer(5.0, self.timeout)
 
+    ## @brief Format available finite diagnostic values without manufacturing missing data.
+    # @param value Measured/configured value checked or projected by this helper.
+    # @return The selected success/available result or the explicit fallback from the conditional branch.
     @staticmethod
     def fmt(value):
         return 'n/a' if value is None else f'{float(value):.3f} m'
 
+    ## @brief Decode and display one retained navigation diagnostic status.
+    # @param message Received message or diagnostic text consumed by this adapter. Reads `data`.
     def callback(self, message):
         try:
             state = json.loads(message.data)
@@ -55,11 +65,13 @@ class Status(Node):
         print(f'  command: cmd_vel={command.get("cmd_vel")}; safe={command.get("rl_safe_command")}')
         self.done = True
 
+    ## @brief Report missing status after the bounded display wait.
     def timeout(self):
         print('No retained Stage4D diagnostic: start Stage4D first.', file=sys.stderr)
         self.done = True
 
 
+## @brief Print retained simulation navigation diagnostics until completion or shutdown.
 def main():
     rclpy.init()
     node = Status()

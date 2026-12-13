@@ -1,8 +1,16 @@
+/**
+ * @file async_mode_worker_test.cpp
+ * @brief Async mode worker test assertion fixtures and regression contracts.
+ */
 #include "async_mode_worker.hpp"
 #include <cassert>
 #include <chrono>
 #include <future>
 
+/**
+ * @brief Run the assertions and fixtures for async mode worker contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main() {
   using namespace sim2real;
   std::promise<void> finish;

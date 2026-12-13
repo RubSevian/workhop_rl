@@ -1,3 +1,5 @@
+## @file verify_r2.py
+# @brief Offline R2 defaults and IO isolation checks. No ROS node or hardware imports.
 """Offline R2 defaults and IO isolation checks. No ROS node or hardware imports."""
 from pathlib import Path
 import subprocess

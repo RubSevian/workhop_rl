@@ -1,3 +1,7 @@
+/**
+ * @file sdk_mode_process.hpp
+ * @brief Sdk mode process interfaces, state and value helpers.
+ */
 #pragma once
 // SDK2 stays in its own process. No ROS/Torch DDS mixing, no shell execution.
 #include <spawn.h>
@@ -12,7 +16,18 @@
 #include <cerrno>
 extern char** environ;
 namespace sim2real {
+/**
+ * @brief Mode process result state and value representation used by this component.
+ */
 struct ModeProcessResult { bool ok=false;std::string state="SPORT_ERROR",detail; };
+/**
+ * @brief Run mode process.
+ * @param[in] executable Executable exposing `c_str`.
+ * @param[in] interface Interface exposing `c_str`.
+ * @param[in] release Whether release is selected for this operation.
+ * @param[in] timeout_ms Time value in milliseconds used for timeout.
+ * @return The `ModeProcessResult` result computed from the accepted input values.
+ */
 inline ModeProcessResult RunModeProcess(const std::string& executable,const std::string& interface,
                                       bool release,int timeout_ms=8000) {
  if(interface.empty()||timeout_ms<=0)return {false,"SPORT_ERROR","missing interface / timeout"};

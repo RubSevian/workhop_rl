@@ -1,3 +1,7 @@
+/**
+ * @file agent_config_loading_test.cpp
+ * @brief Agent config loading test assertion fixtures and regression contracts.
+ */
 #include "rl_agent.h"
 
 #include <cstdlib>
@@ -7,15 +11,28 @@
 
 namespace {
 
+/**
+ * @brief Throw the supplied regression diagnostic when the expected condition is false.
+ * @param[in] condition Whether condition is selected for this operation.
+ * @param[in] message Diagnostic text or incoming middleware message handled by this interface.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 void Expect(bool condition, const std::string& message) {
   if (!condition) throw std::runtime_error(message);
 }
 
+/**
+ * @brief Read runtime source dir from the current stored state.
+ * @return The `std::filesystem::path` result computed from the accepted input values.
+ */
 std::filesystem::path RuntimeSourceDir() {
   return std::filesystem::path(UNITREE_RL_CONTROLLER_SOURCE_DIR).parent_path() /
          "unitree_ros2_to_real";
 }
 
+/**
+ * @brief Verify legacy go2 config.
+ */
 void TestLegacyGo2Config() {
   Agent agent;
   const auto config = RuntimeSourceDir() / "weights" / "go2" / "config.yaml";
@@ -24,6 +41,9 @@ void TestLegacyGo2Config() {
   Expect(agent.params.joint_names.size() == 12, "legacy go2 config must load 12 leg joints");
 }
 
+/**
+ * @brief Verify unified self describing config.
+ */
 void TestUnifiedSelfDescribingConfig() {
   Agent agent;
   const auto config = RuntimeSourceDir() / "config" / "go2_rars01_unified.yaml";
@@ -40,6 +60,10 @@ void TestUnifiedSelfDescribingConfig() {
 
 }  // namespace
 
+/**
+ * @brief Run the assertions and fixtures for agent config loading contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main() {
   try {
     TestLegacyGo2Config();

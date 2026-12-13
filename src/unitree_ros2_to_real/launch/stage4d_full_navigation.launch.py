@@ -1,3 +1,5 @@
+## @file stage4d_full_navigation.launch.py
+# @brief ROS launch composition for stage4d full navigation.
 import math
 import os
 from pathlib import Path
@@ -14,6 +16,10 @@ from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
+## @brief Read manual-grasp geometry/configuration defaults before composing the simulation launch.
+# @return The computed or retained `settings` value.
+# @throws ValueError when the explicit error branch is reached.
+# @throws ValueError when `STAGE4D_VIRTUAL_PAYLOAD_ENABLED must be true or false`.
 def _manual_grasp_settings():
     default_path = Path(__file__).resolve().parent.parent / 'config' / 'stage4d_manual_grasp.yaml'
     path = Path(os.environ.get('STAGE4D_MANUAL_GRASP_CONFIG', str(default_path)))
@@ -51,6 +57,8 @@ def _manual_grasp_settings():
     return settings
 
 
+## @brief Build the configured ROS launch description without executing it in this function.
+# @return The result produced by `LaunchDescription` after the preceding validation/projection steps.
 def generate_launch_description():
     manual = _manual_grasp_settings()
     point_lio = FindPackageShare('point_lio_unilidar')

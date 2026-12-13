@@ -1,3 +1,5 @@
+## @file sequence_readiness_wait_test.py
+# @brief Exercise actual orchestration with mocked output; no ROS, SDK or actuators.
 """Exercise actual orchestration with mocked output; no ROS, SDK or actuators."""
 import os
 from pathlib import Path
@@ -6,6 +8,7 @@ import shlex
 import tempfile
 
 
+## @brief Verify that actual sequence tick keeps discovery parallel and resets quiet time.
 def test_actual_sequence_tick_keeps_discovery_parallel_and_resets_quiet_time():
     package=Path(__file__).resolve().parents[1]
     root=package.parents[3]
@@ -30,10 +33,12 @@ struct FakeSupervisor {
 };
 struct FakeWorker{bool busy(){return false;}};
 struct FakeRt{bool Ready(){return true;}};
+struct FakeMemoryLock{bool ready=true;bool allows_control(){return ready;}};
 struct Node {
  FakeSupervisor facts;FakeSupervisor* supervisor_=&facts;
  LowCmdDiscoveryWait wait{20.,.5};LowCmdDiscoveryWait* lowcmd_wait_=&wait;
  FakeWorker worker;FakeWorker* sdk_worker_=&worker;FakeRt* policy_rt_=nullptr;
+ FakeMemoryLock memory_lock_;
  bool output_=false,read_only_=false,automatic_sequence_=true,sdk_release_pending_=false;
  size_t publishers=1;int output_calls=0,release_calls=0;
  std::string sequence_message_,network_interface_,output_lock_;
@@ -45,6 +50,11 @@ struct Node {
 '''+body+r'''
 };
 int main(){
+ Node unlocked;unlocked.facts.ready=true;unlocked.publishers=0;unlocked.memory_lock_.ready=false;
+ unlocked.SequenceTick(at(0));unlocked.SequenceTick(at(1));
+ assert(!unlocked.output_&&unlocked.output_calls==0&&!unlocked.wait.active());
+ unlocked.memory_lock_.ready=true;unlocked.SequenceTick(at(1.5));assert(!unlocked.output_);
+ unlocked.SequenceTick(at(2));assert(unlocked.output_&&unlocked.output_calls==1);
  Node parallel;parallel.SequenceTick(at(0));assert(parallel.wait.active()&&!parallel.output_);
  parallel.publishers=0;parallel.SequenceTick(at(1));assert(!parallel.output_);
  parallel.facts.ready=true;parallel.SequenceTick(at(1.5));

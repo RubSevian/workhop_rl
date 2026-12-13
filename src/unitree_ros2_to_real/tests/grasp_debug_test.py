@@ -1,3 +1,5 @@
+## @file grasp_debug_test.py
+# @brief Synthetic saved-stage viewer; no model, camera, ROS or robot IO.
 """Synthetic saved-stage viewer; no model, camera, ROS or robot IO."""
 import importlib.util
 import json
@@ -11,7 +13,11 @@ sys.path.insert(0,str(SCRIPTS))
 from mission.grasp_debug import GraspDebug,STAGES
 import grasp_viewer
 
+## @brief Check grasp debug contracts, including snapshot preserves stages and viewer renders empty filter,
+#   target binding preserves original depth and mask, missing stages and bad directory are diagnostic only.
 class DebugTests(unittest.TestCase):
+    ## @brief Collect one currently available measured/diagnostic observation.
+    # @return The computed or retained `result` value.
     def sample(self):
         rows=np.zeros((3,17));rows[:,0]=[.9,.7,.5];rows[:,1]=.08;rows[:,3]=.02
         rows[:,4:13]=np.eye(3).ravel();rows[:,13:16]=[[0,0,.5],[.1,0,.5],[.2,0,.5]]
@@ -20,6 +26,7 @@ class DebugTests(unittest.TestCase):
             filter_parameters=dict(bbox_xyxy=[20,20,40,40],target_expand_ratio=1.35,target_margin_px=12))
         return result
 
+    ## @brief Verify that snapshot preserves stages and viewer renders empty filter.
     def test_snapshot_preserves_stages_and_viewer_renders_empty_filter(self):
         import matplotlib
         matplotlib.use('Agg')
@@ -45,6 +52,7 @@ class DebugTests(unittest.TestCase):
                 self.assertIn(f'{len(data[stage])} candidates',a.get_title())
             plt.close(fig)
 
+    ## @brief Verify that target binding preserves original depth and mask.
     def test_target_binding_preserves_original_depth_and_mask(self):
         with tempfile.TemporaryDirectory() as directory:
             writer=GraspDebug(directory);result=self.sample()
@@ -59,6 +67,7 @@ class DebugTests(unittest.TestCase):
             np.testing.assert_array_equal(data['target_mask'],result['target_mask'])
             self.assertEqual(data['metadata']['target_binding']['mask_source'],'segmentation')
 
+    ## @brief Verify that missing stages and bad directory are diagnostic only.
     def test_missing_stages_and_bad_directory_are_diagnostic_only(self):
         with tempfile.TemporaryDirectory() as directory:
             writer=GraspDebug(directory)

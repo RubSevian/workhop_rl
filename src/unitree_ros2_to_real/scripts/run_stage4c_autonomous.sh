@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+## @file run_stage4c_autonomous.sh
+# @brief Run the reference Stage4C launch and its scripted navigation cases.
 
 SCRIPT_PATH=$(readlink -f "${BASH_SOURCE[0]}")
 WORKSHOP_ROOT=$(cd "$(dirname "$SCRIPT_PATH")/../../.." && pwd)

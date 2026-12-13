@@ -1,3 +1,7 @@
+/**
+ * @file rars_mission_stream_test.cpp
+ * @brief Rars mission stream test assertion fixtures and regression contracts.
+ */
 #include "rars_mission_stream.hpp"
 #include "arm_status_snapshot.hpp"
 #include "mission_plan_identity.hpp"
@@ -5,22 +9,52 @@
 #include <iostream>
 #include <iterator>
 using namespace sim2real;
+/**
+ * @brief Construct a synthetic steady-clock instant at the supplied elapsed seconds for offline
+ *   evidence checks.
+ * @param[in] s S value in the representation given by `double s`.
+ * @return The result of
+ *   `ArmTime(std::chrono::duration_cast<ArmClock::duration>(std::chrono::duration<double>(s)))`.
+ */
 ArmTime at(double s){return ArmTime(std::chrono::duration_cast<ArmClock::duration>(std::chrono::duration<double>(s)));}
 // This legacy sampler suite supplies explicit healthy synthetic SDK frames.
 // Invalid/stale/cached feedback is tested in measured_gripper_control_test.
+/**
+ * @brief Fresh stream state and value representation used by this component.
+ */
 class FreshStream : public MissionStream {
  public:using MissionStream::MissionStream;
+ /**
+  * @brief Create a fresh valid arm-feedback fixture with monotonically increasing sequence
+  *   evidence.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  * @param[in] input Input value in the representation given by `const AutoHomeStatus& input`.
+  * @return Current `s` value.
+  */
  AutoHomeStatus Frame(ArmTime now,const AutoHomeStatus& input){
   auto s=input;s.state=AutoHomeState::HOLD_HOME;s.feedback_stamp=now;
   s.joints.valid.fill(true);s.joints.error.fill(1);for(int i=0;i<7;++i)s.joints.motor_id[i]=i+1;
   s.joints.torque[6]=2.2F;s.communication.connected=s.communication.enabled=s.communication.feedback_received=true;
-  s.communication.valid_frames=++frames_;return s;
+  s.feedback_sequence=++frames_;return s;
  }
+ /**
+  * @brief Advance the current control state using the supplied time and accepted input evidence.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  * @param[in] input Input value in the representation given by `const AutoHomeStatus& input`.
+  * @param[in] authority Whether authority is selected for this operation.
+  * @return The result of `MissionStream::Tick(now,Frame(now,input),authority)`.
+  */
  AutoHomeController::Command Tick(ArmTime now,const AutoHomeStatus& input,bool authority){
   return MissionStream::Tick(now,Frame(now,input),authority);
  }
  private:uint64_t frames_=0;
 };
+/**
+ * @brief Check home release.
+ * @return The `int` result computed from the accepted input values.
+ */
 int CheckHomeRelease(){
  const std::string wire{std::istreambuf_iterator<char>(std::cin),{}};
  const auto identity=PlanWireIdentity(wire);
@@ -64,6 +98,13 @@ int CheckHomeRelease(){
  return 0;
 }
 
+/**
+ * @brief Run the assertions and fixtures for rars mission stream contracts.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc,char** argv){
  if(argc==2&&std::string(argv[1])=="--check-home-release")return CheckHomeRelease();
  assert(PresetSearchPlanAllowed("refine","VIEW_REFINEMENT"));

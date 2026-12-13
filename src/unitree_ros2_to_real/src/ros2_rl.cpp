@@ -1,3 +1,7 @@
+/**
+ * @file ros2_rl.cpp
+ * @brief Ros2 rl component implementation and executable support.
+ */
 #include <iostream>
 #include <stdio.h>
 #include <stdint.h>
@@ -37,6 +41,9 @@
 
 using namespace UNITREE_LEGGED_SDK;
 
+/**
+ * @brief Control mode states and diagnostic values.
+ */
 enum CONTROL_MODE
 {
     CM_UNDEFINED,
@@ -44,6 +51,9 @@ enum CONTROL_MODE
     CM_TORQUE
 };
 
+/**
+ * @brief Robot state states and diagnostic values.
+ */
 enum ROBOT_STATE
 {
     STATE_INIT,
@@ -69,6 +79,13 @@ const std::vector<float> damping = {
     0.5, 0.5, 0.5};
 
 
+/**
+ * @brief Interpolate joint position with the blend fraction clamped to [0, 1].
+ * @param[in] initPos Init pos value in the representation given by `float initPos`.
+ * @param[in] targetPos Target pos value in the representation given by `float targetPos`.
+ * @param[in] rate Rate value in the representation given by `float rate`.
+ * @return Current `p` value.
+ */
 float jointLinearInterpolation(float initPos, float targetPos, float rate)
 {
     float p;
@@ -77,6 +94,12 @@ float jointLinearInterpolation(float initPos, float targetPos, float rate)
     return p;
 }
 
+/**
+ * @brief Update dof state.
+ * @param[in] state State snapshot consumed or populated by this operation; ownership is determined
+ *   by the parameter qualifiers.
+ * @param agent Agent exposing `obs`.
+ */
 void update_dof_state(const ros2_unitree_legged_msgs::msg::LowState &state, Agent &agent)
 {
     for (int i = 0; i < 12; i++)
@@ -87,6 +110,13 @@ void update_dof_state(const ros2_unitree_legged_msgs::msg::LowState &state, Agen
 }
 
 
+/**
+ * @brief Run the ros2 rl executable using its command-line and configuration inputs.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc, char **argv)
 {
     Agent agent;

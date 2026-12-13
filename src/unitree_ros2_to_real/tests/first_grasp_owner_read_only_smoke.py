@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file first_grasp_owner_read_only_smoke.py
+# @brief Actual owner services/lease in READ_ONLY. Never connects serial or enables.
 """Actual owner services/lease in READ_ONLY. Never connects serial or enables."""
 import os
 from pathlib import Path
@@ -13,12 +15,15 @@ import rclpy
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
+## @brief Parse the command-line options and run the explicitly invoked component entry point.
+# @details Uses existing ROS endpoints `/rars01/commissioning/state`,
+#   `/rars01/mission/cancel_manipulation`.
 def main():
     binary=Path(sys.argv[1])
     with tempfile.TemporaryDirectory(prefix='grasp-owner-read-only-') as temporary:
         argv=[str(binary),'--ros-args','-p','read_only:=true','-p','connect_serial:=false',
               '-p','sdk_config_path:='+str(ROOT/'repos/rars01_graspnet/config/default.yaml'),
-              '-p','config_path:='+str(ROOT/'repos/workhop_rl/src/unitree_ros2_to_real/config/go2_rars01_real.yaml'),
+              '-p','config_path:='+str(ROOT/'repos/workhop_rl/src/unitree_ros2_to_real/tests/fixtures/r3_baseline/baseline_input.yaml'),
               '-p','mission_config_path:='+str(ROOT/'repos/rars01_graspnet/config/jetson_orin_nano.yaml'),
               '-p','workspace:='+str(ROOT),'-p','lock_directory:='+temporary+'/locks','-p','journal_path:='+temporary+'/journal']
         with open(Path(temporary)/'owner.log','w+') as log:

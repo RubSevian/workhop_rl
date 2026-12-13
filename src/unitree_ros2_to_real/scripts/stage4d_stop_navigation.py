@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file stage4d_stop_navigation.py
+# @brief Navigation-only Stage4D stop: cancel FAR, then refresh a safe zero command.
 """Navigation-only Stage4D stop: cancel FAR, then refresh a safe zero command."""
 import rclpy
 from rclpy.node import Node
@@ -6,6 +8,9 @@ from geometry_msgs.msg import TwistStamped
 from std_msgs.msg import Empty
 
 
+## @brief Publish navigation cancellation followed by fresh zero commands through the existing Stage4D
+#   topics.
+# @details Uses existing ROS endpoints `/navigation_cancel`, `/cmd_vel`.
 def main():
     rclpy.init()
     node = Node('stage4d_stop_navigation')

@@ -1,6 +1,14 @@
+/**
+ * @file system_scheduler_test.cpp
+ * @brief System scheduler test assertion fixtures and regression contracts.
+ */
 #include "system_fsm_fixture.hpp"
 #include <iostream>
 #include <limits>
+/**
+ * @brief Run the assertions and fixtures for system scheduler contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){auto p=system_fixture();
  // Virtual 500Hz IO / 50Hz policy. Single pending job, no catch-up queue.
  for(double delay:{.008,.030,.100,.200,1.0}){

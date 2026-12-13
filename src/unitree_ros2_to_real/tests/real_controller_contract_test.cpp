@@ -1,9 +1,26 @@
+/**
+ * @file real_controller_contract_test.cpp
+ * @brief Real controller contract test assertion fixtures and regression contracts.
+ */
 #include "real_controller_core.hpp"
 #include <iostream>
 #include <stdexcept>
 
 using namespace sim2real;
+/**
+ * @brief Reject a failed regression assertion with the diagnostic implemented by this fixture.
+ * @param[in] ok Whether ok is selected for this operation.
+ * @param[in] why Why text used by this operation.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 void Check(bool ok,const char* why) { if(!ok) throw std::runtime_error(why); }
+/**
+ * @brief Run the assertions and fixtures for real controller contract contracts.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc,char** argv) {
   try {
     Check(argc==3,"config and policy required");

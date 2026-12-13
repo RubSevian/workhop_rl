@@ -1,3 +1,16 @@
+# Единственный редактируемый источник эксплуатационных скоростей RL и NAV.
+# Изменения применяются при следующем запуске, не во время движения.
+# Все модули используют эти пределы; аппаратное испытание новой скорости отдельно.
+motion_limits:
+  full_navigation_mission:
+    max_linear_speed: 0.35        # м/с, модуль команды XY
+    max_wz: 0.35                  # рад/с
+    max_linear_acceleration: 0.20 # м/с²
+  remote_rl:
+    max_vx: 1.0                  # м/с, симметрично вперёд/назад
+    max_vy: 0.5                  # м/с, симметрично влево/вправо
+    max_wz: 0.5                  # рад/с
+
 go2_rars01:
   observation_layout: go2_rars01_unified_v1
   model_name: ''
@@ -57,11 +70,11 @@ go2_rars01:
   - 40
   - 40
   - 40
+  - 45
+  - 45
   - 40
-  - 40
-  - 40
-  - 40
-  - 40
+  - 45
+  - 45
   fixed_kd:
   - 1
   - 1
@@ -127,9 +140,6 @@ real_deployment:
   cmd_vel_timeout_sec: 0.25
   low_state_timeout_sec: &lowstate_timeout_s 0.5
   arm_state_timeout_sec: &arm_timeout_s 0.25
-  max_linear_x: 0.3
-  max_linear_y: 0.2
-  max_yaw_rate: 0.5
   stand_duration_sec: 6.0
   hold_transition_sec: 4.0
   remote:
@@ -194,6 +204,11 @@ real_deployment:
       sdk_query_timeout_ms: 2000
       sdk_release_timeout_ms: 8000
       trace_io_period_s: 0.02
+    diagnostics:
+      probe_duration_s: 60.0
+      probe_max_duration_s: 600.0
+      policy_worker_self_test_frames: 0
+      policy_warmup_frames: 20
     runtime:
       policy_execution: monotonic_thread
       policy_scheduler: fifo20
@@ -255,7 +270,7 @@ real_deployment:
     hold_current_tolerance_rad: 0.01
     deadline_burst_limit: 3
     remote:
-      command_limits: {max_vx: 0.5, max_vy: 0.5, max_wz: 0.5}
+      stick_deadband: 0.01 # нормированная ось пульта
       controlled_abort_chord:
       - L1
       - L2
@@ -304,12 +319,6 @@ real_deployment:
       timeout_s: 12.0
       reached_tolerance_rad: 0.15
       settle_s: 0.2
-    navigation_command_limits: {max_vx: 0.35, max_vy: 0.35, max_wz: 0.35}
-    manual:
-      max_vx: 0.2
-      max_vy: 0.1
-      max_wz: 0.1
-      max_duration_s: 1.0
     output_lock: /home/ruben/go2_diploma/sim2real/runtime/go2_lowcmd.lock
     controlled_stop:
       failed_arm_pd_stop_enabled: true # X: fresh PD capture/confirmation before planned_disable; descent remains gated.
@@ -318,7 +327,7 @@ real_deployment:
       arm_home_settle_s: 0.2
   capture_hold_sec: 0.02
 operator_trial_record:
-  scope: operator cycle L1+L2+A; remote_test or autonomy command source; reference
+  scope: operator cycle L1+L2+A; remote_rl or autonomy command source; reference
     linear stand 6s + hold 4s; exit L1+L2+X; passive L1+L2+B
   gate_provenance:
     gate0: read-only LowState/Sport/zero-publisher checks and ABI/CRC tests
@@ -331,3 +340,38 @@ operator_trial_record:
   physical_damping_test_passed: false
   full_timing_test_passed: false
   production_profile_changed: false
+
+# Только отображение/частоты веб-панели, не разрешения движения.
+operator_panel:
+  component_ms: 500
+  state_ms: 700
+  mode_ms: 1000
+  media_ms: 500
+  network_ms: 5000
+  stale_ui_ms: 2500
+  map_process_s: 1.0
+  pose_sample_s: 0.2
+  cloud_points: 5000
+  target_cloud_points: 2000
+  grasp_candidates: 80
+  component_recovery_ms: 0
+  goal_stale_ms: 2000
+  goal_delay_ms: 1000
+  trail_points: 600
+  toast_ms: 7000
+  component_age_s:
+    r3:
+    - 1.0
+    - 2.0
+    owner:
+    - 1.0
+    - 2.0
+    nav:
+    - 1.0
+    - 2.0
+    perception:
+    - 1.0
+    - 2.0
+    mission:
+    - 1.0
+    - 2.0

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file payload_runtime_probe.py
+# @brief Readiness-gated manual target probe; observes but never commands the legs.
 """Readiness-gated manual target probe; observes but never commands the legs."""
 import argparse
 import json
@@ -10,6 +12,11 @@ from rclpy.qos import QoSProfile, DurabilityPolicy
 from geometry_msgs.msg import PoseStamped
 from std_msgs.msg import Bool, String
 
+## @brief Wait for simulation readiness, publish one transformed manual arm target and record matched
+#   payload/manipulation results.
+# @details Uses existing ROS endpoints `/stage4d/navigation_ready`, `/sim/rars_base_pose`,
+#   `/stage4d/manual_manip_status`, `/stage4d/payload_status`, `/stage4d/manual_manip_target`.
+# @return Exit status zero for a fresh matched completed manipulation result, otherwise one.
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--output', required=True)
@@ -20,11 +27,20 @@ def main():
     rclpy.init()
     node = rclpy.create_node('payload_runtime_probe')
     state = {'ready': False, 'pose': None, 'sent': False, 'events': [], 'status': []}
+    ## @brief Retain the simulator navigation readiness flag used to admit the manual-target probe.
+    # @param msg Received Bool navigation-readiness observation.
     def ready(msg): state['ready'] = msg.data
+    ## @brief Retain the authoritative measured arm-base pose used to transform the requested arm-frame
+    #   point.
+    # @param msg Received PoseStamped arm-base pose, retaining its original frame and ROS timestamp.
     def pose(msg): state['pose'] = msg
+    ## @brief Record a changed manipulation status with elapsed host-monotonic trial time.
+    # @param msg Received String manipulation status; repeated identical text is not recorded again.
     def status(msg):
         if not state['status'] or msg.data != state['status'][-1]['data']:
             state['status'].append({'wall_s': time.monotonic()-start, 'data': msg.data})
+    ## @brief Record payload JSON only when the attachment flag changes.
+    # @param msg Received String payload-status JSON containing payload_attached.
     def payload(msg):
         value = json.loads(msg.data)
         if not state['events'] or value['payload_attached'] != state['events'][-1]['payload_attached']:

@@ -1,3 +1,5 @@
+## @file rars_auto_home_isolation_test.py
+# @brief Source/deployment invariants; no serial, ROS runtime or SDK calls.
 """Source/deployment invariants; no serial, ROS runtime or SDK calls."""
 from pathlib import Path
 import yaml
@@ -19,7 +21,7 @@ assert 'config.motors[i].direction=directions[i]' in owner
 assert 'config.motors[i].zero_offset=z[i]' in owner
 assert 'sendPositionTargets(q)' in owner
 assert 'configuration_' not in core
-cfg=yaml.safe_load((p/'config/go2_rars01_real.yaml').read_text())['real_deployment']['rars01']
+cfg=yaml.safe_load((p/'tests/fixtures/r3_baseline/baseline_input.yaml').read_text())['real_deployment']['rars01']
 assert cfg['require_home_ready_for_leg_takeover'] is True
 assert cfg['auto_home']['home_target']==[0]*7
 assert cfg['auto_home']['startup_delay_s']==10

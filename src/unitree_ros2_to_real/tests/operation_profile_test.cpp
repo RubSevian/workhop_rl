@@ -1,19 +1,32 @@
+/**
+ * @file operation_profile_test.cpp
+ * @brief Operation profile test assertion fixtures and regression contracts.
+ */
 #include "operation_profile.hpp"
 #include <cassert>
 #include <iostream>
 #include <stdexcept>
 using namespace sim2real;
-int main(){for(int i=0;i<7;++i){auto p=static_cast<OperationProfile>(i);assert(ParseOperationProfile(OperationProfileName(p))==p);auto c=ResolveOperationCapabilities(p);
- assert(c.physical_leg_output==(i>=2));assert(c.allow_rl==(i>=3));assert(c.allow_nonzero_velocity==(i>=4));assert(c.allow_navigation_commands==(i>=5));
- assert(c.command_source==(i<4?CommandSource::NONE:i==4?CommandSource::REMOTE:CommandSource::NAVIGATION));
- assert(!c.require_emergency_arm_validation);assert(c.allow_arm_motion==(i==1||i==6));}
+/**
+ * @brief Run the assertions and fixtures for operation profile contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
+int main(){
+ for(auto p:{OperationProfile::REMOTE_RL,OperationProfile::FULL_NAVIGATION_MISSION}){
+  assert(ParseOperationProfile(OperationProfileName(p))==p);const auto c=ResolveOperationCapabilities(p);
+  assert(c.physical_leg_output&&c.allow_rl&&c.allow_nonzero_velocity);
+  const bool full=p==OperationProfile::FULL_NAVIGATION_MISSION;
+  assert(c.allow_arm_motion==full&&c.require_perception_ready==full&&c.require_navigation_ready==full);
+  assert(c.command_source==(full?CommandSource::NAVIGATION:CommandSource::REMOTE));
+ }
  auto christmas=ResolveOperationCapabilities(OperationProfile::CHRISTMAS);
  assert(ParseOperationProfile("christmas")==OperationProfile::CHRISTMAS);
  assert(christmas.command_source==CommandSource::REMOTE&&christmas.allow_arm_motion&&christmas.allow_rl);
  assert(christmas.require_navigation_ready&&christmas.require_perception_ready&&!christmas.allow_navigation_commands);
- for(auto s:{"","unknown","RL_ZERO_TEST","remote"}){bool rejected=false;try{ParseOperationProfile(s);}catch(const std::invalid_argument&){rejected=true;}assert(rejected);}
- assert(LegacyOperationProfile(true,"remote_test",true)==OperationProfile::READ_ONLY);
- assert(LegacyOperationProfile(false,"autonomy",false)==OperationProfile::RL_ZERO_TEST);
- assert(LegacyOperationProfile(false,"autonomy",true)==OperationProfile::NAV_TEST);
- auto hold=ResolveOperationCapabilities(OperationProfile::LEG_SAFETY_TEST);assert(hold.takeover_limit==TakeoverLimit::HOLD_CURRENT&&!hold.allow_rl);
- std::cout<<"PASS seven strict profiles/capabilities and legacy launch mapping; no IO\n";}
+ const auto inspect=ResolveOperationCapabilities(OperationProfile::READ_ONLY);
+ assert(!inspect.physical_leg_output&&!inspect.allow_nonzero_velocity&&!inspect.allow_arm_motion);
+ for(auto s:{"","unknown","read_only","arm_test","leg_safety_test","rl_zero_test","nav_test","remote_test","full_mission"}){
+  bool rejected=false;try{ParseOperationProfile(s);}catch(const std::invalid_argument&){rejected=true;}assert(rejected);
+ }
+ std::cout<<"PASS three operational profiles and passive inspection permissions; obsolete profiles rejected\n";
+}

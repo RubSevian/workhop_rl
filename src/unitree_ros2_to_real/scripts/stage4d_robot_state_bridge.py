@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file stage4d_robot_state_bridge.py
+# @brief Pass MuJoCo's named joints into an isolated RViz-only robot TF tree.
 """Pass MuJoCo's named joints into an isolated RViz-only robot TF tree."""
 import rclpy
 from geometry_msgs.msg import TransformStamped
@@ -16,7 +18,11 @@ JOINT_NAMES = (
     'gripper_left_joint', 'gripper_right_joint',
 )
 
+## @brief Project named simulator joints and measured odometry into a separate RViz robot-state interface.
 class Bridge(Node):
+    ## @brief Configure isolated RViz-only joint and transform outputs from simulated measured state.
+    # @details Uses existing ROS endpoints `/stage4d/joint_states`, `/go2/motor_state`,
+    #   `/sim/ground_truth_odom`.
     def __init__(self):
         super().__init__('stage4d_robot_state_bridge')
         self.js_pub = self.create_publisher(JointState, '/stage4d/joint_states', 10)
@@ -28,6 +34,10 @@ class Bridge(Node):
         self.create_subscription(Odometry, '/sim/ground_truth_odom', self.on_odom, 10)
         self.create_timer(0.02, self.tick)
 
+    ## @brief Require all 20 named MuJoCo joints and retain their original header in deterministic canonical
+    #   order.
+    # @param message Received message or diagnostic text consumed by this adapter. Reads `name`,
+    #   `position`, `velocity`, `effort`, `header`.
     def on_js(self, message):
         positions = dict(zip(message.name, message.position))
         if set(positions) != set(JOINT_NAMES) or len(message.name) != len(JOINT_NAMES):
@@ -48,9 +58,12 @@ class Bridge(Node):
         self.latest_js = out
         self.warned_bad_joint_state = False
 
+    ## @brief Retain the latest simulator odometry for the robot-state bridge publication loop.
+    # @param message Received message or diagnostic text consumed by this adapter.
     def on_odom(self, message):
         self.latest_odom = message
 
+    ## @brief Mirror the retained simulated joints and body pose into the isolated RViz frame tree.
     def tick(self):
         if self.latest_js is not None:
             self.js_pub.publish(self.latest_js)
@@ -67,6 +80,7 @@ class Bridge(Node):
         transform.transform.rotation = odom.pose.pose.orientation
         self.tf.sendTransform(transform)
 
+## @brief Spin the named-joint RViz bridge with its isolated robot transform tree.
 def main():
     rclpy.init(); node = Bridge()
     try: rclpy.spin(node)

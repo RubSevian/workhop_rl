@@ -1,7 +1,15 @@
+/**
+ * @file navigation_request_gate_test.cpp
+ * @brief Navigation request gate test assertion fixtures and regression contracts.
+ */
 #include "navigation_request_gate.hpp"
 #include <cassert>
 #include <limits>
 using namespace sim2real;
+/**
+ * @brief Run the assertions and fixtures for navigation request gate contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){
  auto at=[](double t){return SafetyTime{}+std::chrono::duration_cast<SafetyClock::duration>(std::chrono::duration<double>(t));};
  NavigationRequestGate g({.2,.1,.1});

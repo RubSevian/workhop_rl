@@ -1,3 +1,5 @@
+## @file retry_home_open_wire_test.py
+# @brief Send the real Python HOME release plan through the C++ parser and validator.
 """Send the real Python HOME release plan through the C++ parser and validator."""
 import subprocess
 import sys
@@ -10,6 +12,8 @@ from rars01_graspnet.config import load_config
 from rars01_graspnet.gripper_geometry import RarsGripperGeometry
 
 
+## @brief Parse the command-line options and run the explicitly invoked component entry point.
+# @param native Native supplied to `subprocess.run` by this helper.
 def main(native):
     planner = Planning.__new__(Planning)
     planner.cfg = CFG

@@ -1,3 +1,5 @@
+## @file scene.py
+# @brief Shared stamped mechanical-base and coherent scene contracts; no ROS/SDK.
 """Shared stamped mechanical-base and coherent scene contracts; no ROS/SDK."""
 from collections import deque
 from dataclasses import dataclass, asdict
@@ -6,18 +8,29 @@ from scipy.spatial.transform import Rotation
 from .transforms import rigid, xyzrpy, fixed_joint
 
 
+## @brief Convert a validated homogeneous transform into XYZ and quaternion pose coordinates.
+# @param t Finite rigid 4x4 transform with translation in metres.
+# @return Pose as [x,y,z,qx,qy,qz,qw], with translation in metres and a unit quaternion.
 def matrix_pose(t):
     t=rigid(t)
     return [*t[:3,3].tolist(), *Rotation.from_matrix(t[:3,:3]).as_quat().tolist()]
 
 
+## @brief Measure translation and rotation differences between two rigid poses.
+# @param a First finite rigid 4x4 pose in a common parent frame.
+# @param b Second finite rigid 4x4 pose in the same parent frame.
+# @return Pair (translation separation in metres, relative rotation magnitude in radians).
 def distance(a,b):
     a,b=rigid(a),rigid(b)
     return float(np.linalg.norm(a[:3,3]-b[:3,3])), float(Rotation.from_matrix(a[:3,:3].T@b[:3,:3]).magnitude())
 
 
+## @brief Keep the configured measured body, vehicle and arm-mount frame relationship.
 class FrameChain:
     """The same T_map_B provider for coordinator, perception and collision."""
+    ## @brief Validate and retain the configured fixed transforms between vehicle, body and arm mount.
+    # @param cfg Validated mission configuration containing the limits and operation settings used here.
+    #   Reads `frames`, `paths`.
     def __init__(self,cfg):
         self.vehicle_mount=cfg['frames']['vehicle_to_mount']
         self.body_mount=fixed_joint(cfg['paths']['full_urdf'],'go2_to_rars01_mount')
@@ -25,14 +38,21 @@ class FrameChain:
         # These calibration transforms are immutable for this provider/session.
         self.vehicle_body=xyzrpy(self.vehicle_mount)@np.linalg.inv(self.body_mount)
 
+    ## @brief Resolve the body transform from the measured map-to-vehicle transform.
+    # @param map_vehicle Homogeneous transform from vehicle coordinates into the map frame.
+    # @return The result produced by `rigid` after the preceding validation/projection steps.
     def body(self,map_vehicle):
         # No analytical-candidate or identity fallback in a physical profile.
         return rigid(rigid(map_vehicle)@self.vehicle_body)
 
+    ## @brief Resolve the arm-base transform from the measured map-to-vehicle transform.
+    # @param map_vehicle Homogeneous transform from vehicle coordinates into the map frame.
+    # @return The result produced by `rigid` after the preceding validation/projection steps.
     def arm(self,map_vehicle):
         return rigid(self.body(map_vehicle)@self.body_mount@self.mount_arm)
 
 
+## @brief Carry one measured body/vehicle pose with separate ROS and host-monotonic timestamps.
 @dataclass(frozen=True)
 class BodyPose:
     ros_ns: int
@@ -44,6 +64,9 @@ class BodyPose:
     frame: str = 'base'
     world_frame: str = 'map'
 
+    ## @brief Project the retained value object into its transport/diagnostic mapping.
+    # @return New dictionary with `ros_ns`, `mono_ns`, `navigation_session_id`, `tf_revision`,
+    #   `map_vehicle`, `map_body`, `frame`, `world_frame` fields.
     def data(self):
         # Provider owns validated list matrices. Copy their rows explicitly;
         # recursive dataclass/deepcopy traversal at every tick adds no safety.
@@ -53,10 +76,24 @@ class BodyPose:
             frame=self.frame,world_frame=self.world_frame)
 
 
+## @brief Validate measured pose continuity and retain its navigation/TF epoch identity.
 class BodyPoseProvider:
+    ## @brief Bind frame-chain and source-continuity limits to an empty measured-pose history.
+    # @param cfg Validated mission configuration containing the limits and operation settings used here.
     def __init__(self,cfg):
         self.cfg=cfg;self.chain=FrameChain(cfg);self.last=None;self.fault=''
 
+    ## @brief Validate and retain measured pose continuity within a navigation/TF epoch.
+    # @param map_vehicle Homogeneous transform from vehicle coordinates into the map frame.
+    # @param ros_ns ROS clock time in nanoseconds, distinct from host-monotonic receipt time.
+    # @param mono_ns Original host MONOTONIC measurement/receipt time in nanoseconds.
+    # @param now_ns Current host MONOTONIC time in nanoseconds.
+    # @param navigation_session_id Navigation/localization session owning the measured pose.
+    # @param tf_revision Identity of the measured transform-chain epoch.
+    # @return Newly retained BodyPose with original timestamps and localization identity; None for a
+    #   duplicate ROS stamp. Invalid ages, ordering or continuity raise errors.
+    # @throws ValueError when the explicit error branch is reached.
+    # @throws ValueError when `BODY_TF_STALE_OR_UNBOUND`.
     def observe(self,map_vehicle,ros_ns,mono_ns,now_ns,navigation_session_id,tf_revision):
         if self.fault:raise ValueError(self.fault)
         if (type(ros_ns) is not int or ros_ns<=0 or type(mono_ns) is not int
@@ -81,6 +118,7 @@ class BodyPoseProvider:
         return self.last
 
 
+## @brief Pair measured body pose, arm feedback and leg joints with their original source stamps.
 @dataclass(frozen=True)
 class SceneSnapshot:
     body: BodyPose
@@ -93,6 +131,8 @@ class SceneSnapshot:
     live_legs_ns: int = None
     capture_support: dict = None
 
+    ## @brief Project the retained value object into its transport/diagnostic mapping.
+    # @return The computed or retained `value` value.
     def data(self):
         value=dict(body=self.body.data(),q7=tuple(self.q7),legs=tuple(self.legs),
             feedback_ns=self.feedback_ns,legs_ns=self.legs_ns,owner_session_id=self.owner_session_id,
@@ -105,6 +145,19 @@ class SceneSnapshot:
         return value
 
 
+## @brief Validate scene dimensions, source ages, sessions and supported camera timing.
+# @param scene Coherent measured body, arm and leg geometry with original source stamps.
+# @param cfg Validated mission configuration containing the limits and operation settings used here. Reads
+#   `limits`, `frames`.
+# @param now_ns Current host MONOTONIC time in nanoseconds.
+# @param nav_session Expected navigation/localization session identity.
+# @param owner_session Expected arm-owner session identity.
+# @param camera Camera acquisition interface owned by the surrounding lifecycle/pump.
+# @throws ValueError when `CAMERA_CAPTURE_SUPPORT_MISSING`.
+# @throws ValueError when `SCENE_EPOCH_OR_FRAME_MISMATCH`.
+# @throws ValueError when `INVALID_SCENE_JOINTS`.
+# @throws ValueError when `SCENE_SNAPSHOT_STALE:body`.
+# @throws ValueError when the explicit error branch is reached.
 def validate_scene_data(scene,cfg,now_ns,nav_session,owner_session,*,camera=False):
     # Camera tolerance requires an explicit observation-only caller. A support
     # marker in a payload never widens collision/motion admission by itself.
@@ -129,12 +182,15 @@ def validate_scene_data(scene,cfg,now_ns,nav_session,owner_session,*,camera=Fals
             raise ValueError('SCENE_SNAPSHOT_STALE:'+key)
     if any(type(stamp) is not int or stamp<=0 or stamp>now_ns for stamp in stamps):
         raise ValueError('SCENE_SNAPSHOT_STALE:historical')
-    skew_limit=cfg['frames'].get('camera_joint_skew_s',cfg['frames']['max_state_skew_s']) if camera else cfg['frames']['max_state_skew_s']
+    skew_limit=cfg['frames']['camera_joint_skew_s'] if camera else cfg['frames']['max_state_skew_s']
     if (max(stamps)-min(stamps))/1e9>skew_limit:raise ValueError('SCENE_SNAPSHOT_SKEW')
 
 
+## @brief Select coherent measured body, arm and leg history without renewing their stamps.
 class SceneBuffer:
     """Histories are copied under the caller's lock; all picks are causal."""
+    ## @brief Create bounded measured body, arm and leg histories with separate readiness-cache state.
+    # @param cfg Validated mission configuration containing the limits and operation settings used here.
     def __init__(self,cfg):
         self.cfg=cfg;self.bodies=deque(maxlen=400);self.arms=deque(maxlen=400);self.legs=deque(maxlen=1000)
         self.selection={}
@@ -142,16 +198,25 @@ class SceneBuffer:
         self._readiness_key=None
         self.readiness_stats=dict(rebuilds=0,reused=0)
 
+    ## @brief Discard cached readiness evidence without modifying measurement history.
     def invalidate_readiness(self):
         self._readiness=None
         self._readiness_key=None
 
+    ## @brief Require current arm and leg receipts in addition to the selected measured geometry.
+    # @param now_ns Current host MONOTONIC time in nanoseconds.
+    # @throws ValueError when the explicit error branch is reached.
     def _check_live_streams(self,now_ns):
         for name,stream in (('arm',self.arms),('legs',self.legs)):
             ttl=self.cfg['limits'].get('legs_age_s',self.cfg['limits']['arm_age_s']) if name=='legs' else self.cfg['limits']['arm_age_s']
             if not stream or not 0<=(now_ns-stream[-1][0])/1e9<=ttl:
                 raise ValueError('SCENE_SNAPSHOT_STALE:live_'+name)
 
+    ## @brief Reuse a previously proven measured tuple for health while keeping execution snapshots
+    #   separate.
+    # @param now_ns Current host MONOTONIC time in nanoseconds.
+    # @return The result produced by `SceneSnapshot` after the preceding validation/projection steps.
+    # @throws ValueError when `SCENE_SNAPSHOT_STALE:body`.
     def readiness(self,now_ns):
         """Reuse a proven tuple for health only; execution uses snapshot().
 
@@ -177,16 +242,29 @@ class SceneBuffer:
         return SceneSnapshot(cached.body,cached.q7,cached.legs,cached.feedback_ns,
             cached.legs_ns,cached.owner_session_id,self.arms[-1][0],self.legs[-1][0])
 
+    ## @brief Append a measured arm-joint sample with its original owner identity and receipt time.
+    # @param q Measured or candidate joint-angle vector in radians.
+    # @param stamp Original source timestamp retained by the surrounding adapter.
+    # @param owner Measured arm-owner status, including feedback validity, sessions and grip evidence.
+    # @throws ValueError when `INVALID_ARM_SNAPSHOT`.
     def arm(self,q,stamp,owner):
         q=np.asarray(q,dtype=float)
         if q.shape!=(7,) or not np.isfinite(q).all() or not owner or type(stamp) is not int or stamp<=0:raise ValueError('INVALID_ARM_SNAPSHOT')
         if not self.arms or stamp>self.arms[-1][0]:self.arms.append((stamp,tuple(q),owner))
 
+    ## @brief Append a measured twelve-joint leg sample with its original receipt time.
+    # @param q Measured or candidate joint-angle vector in radians.
+    # @param stamp Original source timestamp retained by the surrounding adapter.
+    # @throws ValueError when `INVALID_LEG_SNAPSHOT`.
     def leg(self,q,stamp):
         q=np.asarray(q,dtype=float)
         if q.shape!=(12,) or not np.isfinite(q).all() or type(stamp) is not int or stamp<=0:raise ValueError('INVALID_LEG_SNAPSHOT')
         if not self.legs or stamp>self.legs[-1][0]:self.legs.append((stamp,tuple(q)))
 
+    ## @brief Describe history sizes, selected stamps and live-stream measurement ages.
+    # @param now_ns Current host MONOTONIC time in nanoseconds.
+    # @return New dictionary with `body_samples`, `arm_samples`, `leg_samples`, `body_age_s`,
+    #   `arm_stream_age_s`, `leg_stream_age_s`, `selection` fields.
     def diagnostics(self,now_ns):
         return dict(body_samples=len(self.bodies),arm_samples=len(self.arms),leg_samples=len(self.legs),
             body_age_s=(now_ns-self.bodies[-1].mono_ns)/1e9 if self.bodies else None,
@@ -194,6 +272,16 @@ class SceneBuffer:
             leg_stream_age_s=(now_ns-self.legs[-1][0])/1e9 if self.legs else None,
             selection=dict(self.selection))
 
+    ## @brief Select and validate a coherent measured scene at the requested exposure or current time.
+    # @param now_ns Current host MONOTONIC time in nanoseconds.
+    # @param capture_ns Fixed camera exposure timestamp in ROS nanoseconds; waiting must not move this
+    #   timestamp.
+    # @return The result produced by `SceneSnapshot` after the preceding validation/projection steps.
+    # @throws ValueError when `RGBD_STALE_OR_REPEATED`.
+    # @throws ValueError when `COHERENT_JOINT_SNAPSHOT_MISSING`.
+    # @throws ValueError when `SCENE_SNAPSHOT_EPOCH_CHANGED`.
+    # @throws ValueError when `SCENE_SNAPSHOT_SKEW`.
+    # @throws ValueError when `RGBD_SCENE_UNMATCHABLE`.
     def snapshot(self,now_ns,capture_ns=None):
         historical=capture_ns is not None
         live=None
@@ -222,7 +310,7 @@ class SceneBuffer:
                     skew_s=skew,body_before_ns=evidence['before']['mono_ns'],body_after_ns=evidence['after']['mono_ns'],
                     body_translation_m=evidence['translation_m'],body_rotation_rad=evidence['rotation_rad'],
                     selected_age_s=(now_ns-capture_ns)/1e9)
-                if skew>self.cfg['frames'].get('camera_joint_skew_s',self.cfg['frames']['max_state_skew_s']):raise ValueError('SCENE_SNAPSHOT_SKEW')
+                if skew>self.cfg['frames']['camera_joint_skew_s']:raise ValueError('SCENE_SNAPSHOT_SKEW')
                 return SceneSnapshot(body,arm[1],leg[1],arm[0],leg[0],arm[2],
                     self.arms[-1][0],self.legs[-1][0],evidence)
             except ValueError as error:
@@ -287,6 +375,7 @@ class SceneBuffer:
 
 
 
+## @brief Keep object geometry anchored to a measured localization and goal identity.
 @dataclass(frozen=True)
 class WorldObjectAnchor:
     """Measured 3D object point, distinct from a selected 6D grasp pose."""
@@ -299,6 +388,10 @@ class WorldObjectAnchor:
     owner_session_id: str
     confidence: float
 
+    ## @brief Project the retained value object into its transport/diagnostic mapping.
+    # @return New dictionary with `point_map`, `capture_ns`, `capture_ros_ns`, `navigation_session_id`,
+    #   `tf_revision`, `goal_revision`, `owner_session_id`, `confidence` fields.
+    # @throws ValueError when `INVALID_OBJECT_ANCHOR`.
     def data(self):
         point=np.asarray(self.point_map,dtype=float)
         if (point.shape!=(3,) or not np.isfinite(point).all()
@@ -311,6 +404,11 @@ class WorldObjectAnchor:
                     navigation_session_id=self.navigation_session_id,tf_revision=self.tf_revision,
                     goal_revision=self.goal_revision,owner_session_id=self.owner_session_id,confidence=self.confidence)
 
+    ## @brief Reject an object anchor after its owner, goal or localization epoch changes.
+    # @param body Measured body pose and its localization identity.
+    # @param goal_revision Goal revision to which this request or geometry is bound.
+    # @param owner_session_id Arm-owner identity associated with the measurement or anchor.
+    # @throws ValueError when `OBJECT_ANCHOR_EPOCH_CHANGED`.
     def validate(self,body,goal_revision,owner_session_id):
         self.data()
         if (body.navigation_session_id!=self.navigation_session_id or body.tf_revision!=self.tf_revision
@@ -318,6 +416,7 @@ class WorldObjectAnchor:
             raise ValueError('OBJECT_ANCHOR_EPOCH_CHANGED')
 
 
+## @brief Keep an approved world grasp bound to its capture, goal and measured body epoch.
 @dataclass(frozen=True)
 class WorldGraspAnchor:
     """A selected grasp in local map; not an object pose or a moving target."""
@@ -330,6 +429,16 @@ class WorldGraspAnchor:
     confidence: float
     frame: str = 'map'
 
+    ## @brief Reject a grasp anchor whose goal, body epoch or original measurement age is no longer valid.
+    # @param body Measured body pose and its localization identity.
+    # @param now_ns Current host MONOTONIC time in nanoseconds.
+    # @param max_age_s Maximum permitted original observation age in seconds.
+    # @param goal_revision Goal revision to which this request or geometry is bound.
+    # @param body_max_age_s Maximum permitted measured body-pose age in seconds.
+    # @throws ValueError when `WORLD_ANCHOR_EPOCH_CHANGED`.
+    # @throws ValueError when `WORLD_ANCHOR_STALE`.
+    # @throws ValueError when `WORLD_ANCHOR_TF_STALE`.
+    # @throws ValueError when `WORLD_ANCHOR_CONFIDENCE`.
     def validate(self,body,now_ns,max_age_s,goal_revision,body_max_age_s):
         if (self.frame!='map' or self.navigation_session_id!=body.navigation_session_id
                 or self.tf_revision!=body.tf_revision or self.goal_revision!=goal_revision):
@@ -339,8 +448,18 @@ class WorldGraspAnchor:
         rigid(self.map_grasp)
         if not np.isfinite(self.confidence) or not 0<=self.confidence<=1:raise ValueError('WORLD_ANCHOR_CONFIDENCE')
 
+    ## @brief Express a still-valid world grasp in the current measured arm-base frame.
+    # @param map_arm Current measured arm-base transform in the map frame.
+    # @param body Measured body pose and its localization identity.
+    # @param now_ns Current host MONOTONIC time in nanoseconds.
+    # @param max_age_s Maximum permitted original observation age in seconds.
+    # @param goal_revision Goal revision to which this request or geometry is bound.
+    # @param body_max_age_s Maximum permitted measured body-pose age in seconds.
+    # @return The result produced by `rigid` after the preceding validation/projection steps.
     def rebase(self,map_arm,body,now_ns,max_age_s,goal_revision,body_max_age_s):
         self.validate(body,now_ns,max_age_s,goal_revision,body_max_age_s)
         return rigid(np.linalg.inv(rigid(map_arm))@rigid(self.map_grasp))
 
+    ## @brief Project the retained value object into its transport/diagnostic mapping.
+    # @return The result produced by `asdict` after the preceding validation/projection steps.
     def data(self):return asdict(self)

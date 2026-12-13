@@ -1,13 +1,21 @@
+## @file home_gripper_test.py
+# @brief HOME admission under a changing grip, using the real planner without hardware.
 """HOME admission under a changing grip, using the real planner without hardware."""
 import copy
+import json
 from unittest.mock import patch
 
 import pytest
 
 import architecture_planning_contract_test as contracts
 from mission.home_gripper import snapshot
+from mission.compute_admission import encode_request
 
 
+## @brief Supply the synthetic fixture behavior used by this regression fixture; delegates to
+#   `contracts.PlanningContracts().setup_planner`.
+# @param active Whether the calling adapter currently has compatible active controller authority.
+# @return Tuple of `p`, `sample`, `request`, `now`.
 def fixture(active=True):
     p, sample = contracts.PlanningContracts().setup_planner()
     p.compute_metrics = {}
@@ -24,6 +32,32 @@ def fixture(active=True):
     return p, sample, request, now
 
 
+## @brief Verify that compact home request produces same checked trajectory.
+# @param from_scan Whether measured completion of the saved scan pose authorizes the preset HOME policy.
+# @param active Whether the calling adapter currently has compatible active controller authority.
+@pytest.mark.parametrize('from_scan', [True,False])
+@pytest.mark.parametrize('active', [True,False])
+def test_compact_home_request_produces_same_checked_trajectory(from_scan,active):
+    p,sample,request,now=fixture(active)
+    request['home_from_scan']=from_scan
+    request['grasp_plan']['approved_segments']={'retreat':{'points':[[9.]*7]*1000}}
+    request['grasp_plan']['world_grasp_anchor']={'historical':'not a HOME input'}
+    encoded,_=encode_request(request,lambda:now);compact=json.loads(encoded)
+    checks=[]
+    p.collision.check=lambda *args,**kwargs:checks.append(copy.deepcopy(args)) or True
+    with patch('mission.planning.time.monotonic_ns',return_value=now):
+        expected=p.execute(request,lambda *args:sample)
+        first_checks=len(checks)
+        actual=p.execute(compact,lambda *args:sample)
+        assert actual==expected
+        assert len(checks)==2*first_checks
+        p.validate_result(actual,lambda *args:sample,compact)
+        sample['home_owner']['owner_session_id']='restarted'
+        with pytest.raises(ValueError,match='HOME_OWNER_SESSION_CHANGED'):
+            p.execute(compact,lambda *args:sample)
+
+
+## @brief Verify that regulated angle is not mistaken for measured jaw start error.
 def test_regulated_angle_is_not_mistaken_for_measured_jaw_start_error():
     p, sample, request, now = fixture()
     with patch('mission.planning.time.monotonic_ns', return_value=now):
@@ -34,6 +68,7 @@ def test_regulated_angle_is_not_mistaken_for_measured_jaw_start_error():
     assert 'home_replans' not in p.compute_metrics
 
 
+## @brief Verify that changed hold target replans once and preserves geometry checks.
 def test_changed_hold_target_replans_once_and_preserves_geometry_checks():
     p, sample, request, now = fixture()
     request['home_from_scan'] = False
@@ -49,6 +84,7 @@ def test_changed_hold_target_replans_once_and_preserves_geometry_checks():
     assert request['owner']['gripper_hold_target'] == .163
 
 
+## @brief Verify that unheld changed jaw uses fresh measurement on single replan.
 def test_unheld_changed_jaw_uses_fresh_measurement_on_single_replan():
     p, sample, request, now = fixture(False)
     with patch('mission.planning.time.monotonic_ns', return_value=now):
@@ -59,9 +95,15 @@ def test_unheld_changed_jaw_uses_fresh_measurement_on_single_replan():
     assert p.compute_metrics['home_replans'] == 1
 
 
+## @brief Verify that recorded loss of regulation rejects home without reclosing.
+# @param before_calculation Synthetic before calculation used to exercise this fixture specified
+#   acceptance/rejection branch.
+# @param wire Synthetic wire used to exercise this fixture specified acceptance/rejection branch.
 @pytest.mark.parametrize('before_calculation', [True, False])
-def test_recorded_loss_of_regulation_rejects_home_without_reclosing(before_calculation):
+@pytest.mark.parametrize('wire', [True,False])
+def test_recorded_loss_of_regulation_rejects_home_without_reclosing(before_calculation,wire):
     p, sample, request, now = fixture()
+    if wire:request=json.loads(encode_request(request,lambda:now)[0])
     with patch('mission.planning.time.monotonic_ns', return_value=now):
         result = p.execute(request, lambda *args: sample)
         sample['home_owner'].update(gripper_command_active=False, grasp_assessment='UNKNOWN', q=[0.]*6+[.327])
@@ -71,10 +113,16 @@ def test_recorded_loss_of_regulation_rejects_home_without_reclosing(before_calcu
     assert 'home_replans' not in p.compute_metrics
 
 
+## @brief Verify that replan cannot chase continually changing target.
 def test_replan_cannot_chase_continually_changing_target():
     p, sample, request, now = fixture()
     calls = []
     original = p.execute
+    ## @brief Supply the synthetic calculate behavior used by this regression fixture; delegates to
+    #   `calls.append`.
+    # @param args Additional positional values forwarded to the existing callable or retained by this
+    #   fixture.
+    # @return The computed or retained `result` value.
     def calculate(*args):
         calls.append(1)
         result = original(*args)
@@ -88,6 +136,9 @@ def test_replan_cannot_chase_continually_changing_target():
     assert len(calls) == 2
 
 
+## @brief Verify that live home guards.
+# @param changes Changes supplied to `sample['home_owner'].update` by this helper.
+# @param reason Retained diagnostic/rejection reason code.
 @pytest.mark.parametrize('changes,reason', [
     ({'observed_ns': 1}, 'HOME_OWNER_STALE'),
     ({'frame_received_ns': 1}, 'HOME_OWNER_STALE'),
@@ -104,6 +155,7 @@ def test_live_home_guards(changes, reason):
         with pytest.raises(ValueError, match=reason):p.execute(request, lambda *args: sample)
 
 
+## @brief Run the actual callbacks without a ROS node, SDK, or control output.
 def test_perception_passes_fresh_owner_without_renewing_duplicate_or_lost_source():
     """Run the actual callbacks without a ROS node, SDK, or control output."""
     import ast
@@ -128,7 +180,7 @@ def test_perception_passes_fresh_owner_without_renewing_duplicate_or_lost_source
                  take_batch=lambda subscription, msg, depth: [msg],
                  transient_scene_error=transient_scene_error)
     exec(compile(ast.Module(body=methods, type_ignores=[]), str(source), 'exec'), scope)
-    cfg = {'frames': {'max_state_skew_s': .05},
+    cfg = {'frames': {'max_state_skew_s': .05, 'arm_history_depth':1},
            'execution': {'heartbeat_ttl_s': .25},
            'limits': {'sensor_age_s': .5, 'arm_age_s': .5, 'legs_age_s': .5}}
     scene = SceneBuffer(cfg)
@@ -138,6 +190,8 @@ def test_perception_passes_fresh_owner_without_renewing_duplicate_or_lost_source
               cfg=cfg, scene_buffer=scene, scene_error='',
               publisher_cache=NS(unique=Mock(return_value=True), reason=lambda _: ''),
               body_source=NS(provider=NS(fault='')))
+    ## @brief Decode and retain one observed status or transport item.
+    # @param owner Measured arm-owner status, including feedback validity, sessions and grip evidence.
     def receive(owner):
         scope['owner'](node, NS(data=json.dumps(owner)))
     owner = request['owner']

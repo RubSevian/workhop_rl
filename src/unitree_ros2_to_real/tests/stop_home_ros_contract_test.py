@@ -1,5 +1,8 @@
+## @file stop_home_ros_contract_test.py
+# @brief Call real ROS callbacks with in-memory doubles; never create a node/ROS graph.
 """Call real ROS callbacks with in-memory doubles; never create a node/ROS graph."""
 import json,queue,sys,time,unittest
+from types import MethodType
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
@@ -10,12 +13,15 @@ from mission.stop_home import HomeDispatch
 from mission.compute_cancel import ComputeCancellation
 from mission.input_diagnostics import InputDiagnostics
 
+## @brief Check stop home ros contract contracts, including perception refuses shutdown window and
+#   deduplicates retry, real coordinator tick waits then dispatches and ack stops retry.
 class ContractTests(unittest.TestCase):
+    ## @brief Verify that perception refuses shutdown window and deduplicates retry.
     def test_perception_refuses_shutdown_window_and_deduplicates_retry(self):
         from mission.publisher_cache import PublisherCache
         p=NS(publisher_cache=PublisherCache(('compute',)),receipts=NS(publish=lambda msg:None),short_journal=None,backend=object(),busy=False,count_publishers=lambda _:1,controlled_stop=True,
              r3_phase='ARM_RETURN_HOME',vision_cancel_complete=False,last_request=0,request_session='',
-             compute_cancel=ComputeCancellation(),jobs=queue.Queue(),cfg={'execution':{'heartbeat_ttl_s':.25}})
+             compute_cancel=ComputeCancellation(),jobs=queue.Queue(),cfg={'execution':{'heartbeat_ttl_s':.25,'compute_acceptance_timeout_s':2.,'compute_request_max_age_s':1.}})
         p.refresh_publisher_cache=lambda:p.publisher_cache.refresh(p.count_publishers)
         r=dict(id=7,session_id='m',navigation_session_id='nav',owner_session_id='arm',goal_revision=1,operation='home',observed_ns=time.monotonic_ns())
         msg=NS(data=json.dumps(r));gp.Perception.request(p,msg)
@@ -24,7 +30,10 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(p.jobs.get_nowait()['id'],7)
         p.busy=False;gp.Perception.request(p,msg)
         self.assertTrue(p.jobs.empty())
+    ## @brief Verify that real coordinator tick waits then dispatches and ack stops retry.
     def test_real_coordinator_tick_waits_then_dispatches_and_ack_stops_retry(self):
+        ## @brief Compute pub using `NS` and the supplied data.
+        # @return The result produced by `NS` after the preceding validation/projection steps.
         def pub():return NS(values=[],publish=lambda msg:None)
         health=[];sent=[]
         e=NS(inputs=dict(r3=dict(state='CONTROLLED_STOP',phase='ARM_RETURN_HOME',fault_latched=False,stop_home_deadline_ns=time.monotonic_ns()+30_000_000_000),
@@ -51,7 +60,9 @@ class ContractTests(unittest.TestCase):
             cancel_future=None,owner_cancel_ack=True,cancel_retry_at=0.,stop_home=None,stop_home_attempted=False,
             home_dispatch=HomeDispatch(),stop_home_status=None,stop_home_result='',
             get_logger=lambda:NS(info=lambda msg:None),grip_observer=None,grip_error='',grip_log=None,
-            cfg={'collision':{}})
+            cfg={'execution':{'mission_health_ttl_s':.5},'collision':{'payload_enabled':True,'environment_enabled':True}})
+        s.publish_health=MethodType(gm.Coordinator.publish_health,s)
+        s.health_checkpoint=MethodType(gm.Coordinator.health_checkpoint,s)
         with patch.object(gm,'dispatch_pending',lambda *args:None):
             gm.Coordinator.tick(s)
             self.assertFalse(health[-1]['ready']);self.assertFalse(sent)

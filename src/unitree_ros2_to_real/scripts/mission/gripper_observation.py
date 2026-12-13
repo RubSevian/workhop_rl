@@ -1,3 +1,5 @@
+## @file gripper_observation.py
+# @brief Informational motor-7 telemetry only. No motion/authority dependencies.
 """Informational motor-7 telemetry only. No motion/authority dependencies."""
 import json
 import math
@@ -6,13 +8,27 @@ import queue
 import threading
 import time
 
+## @brief Project measured motor-7 width, torque and freshness into informational telemetry.
 class GripperObservation:
+    ## @brief Bind the configured gripper geometry and feedback TTL to a fresh observation session.
+    # @param config Configuration values consumed by this component; no new authority is implied by loading
+    #   them.
+    # @param gripper Existing gripper geometry/configuration adapter; no new motor owner is created.
+    # @param feedback_ttl Maximum permitted original arm feedback age in seconds.
+    # @throws ValueError when the explicit error branch is reached.
     def __init__(self, config, gripper, feedback_ttl):
         self.cfg=config;self.gripper=gripper;self.ttl=feedback_ttl
         self.last_stamp=0;self.session='';self.since=None;self.latest={}
         for key in ('min_abs_torque_nm','max_abs_velocity_rad_s','stable_s'):
             if not math.isfinite(config[key]) or config[key]<=0:raise ValueError('invalid observation '+key)
 
+    ## @brief Retain an ordered measured input for subsequent validation or diagnostics.
+    # @param owner Measured arm-owner status, including feedback validity, sessions and grip evidence.
+    #   Reads `get`, `valid7`, `motor_id`, `motor_status`.
+    # @param now_ns Current host MONOTONIC time in nanoseconds.
+    # @param phase Current controller/mission phase used to interpret diagnostics or admission.
+    # @return Measured gripper telemetry row, or None for a missing/noninteger stamp or a repeated/older
+    #   source stamp.
     def observe(self, owner, now_ns, phase):
         stamp=owner.get('frame_received_ns',0);session=owner.get('owner_session_id','')
         if session!=self.session:
@@ -54,6 +70,10 @@ class GripperObservation:
         self.latest=row
         return row
 
+    ## @brief Project the currently retained state and diagnostic counters without performing a new
+    #   measurement.
+    # @param now_ns Current host MONOTONIC time in nanoseconds.
+    # @return The computed or retained `row` value.
     def status(self, now_ns):
         row=dict(self.latest) if self.latest else dict(state='UNKNOWN',reason='NO_FEEDBACK')
         if self.last_stamp and not 0<=now_ns-self.last_stamp<=self.ttl*1e9:
@@ -61,8 +81,15 @@ class GripperObservation:
         row['informational_only']=True;row['thresholds_calibrated']=False
         return row
 
+## @brief Write throttled motor-7 observation records without participating in grip regulation.
 class ObservationLog:
     """Bounded queue; disk errors/dropped rows are diagnostics, never faults."""
+    ## @brief Create a bounded asynchronous observation log with the configured diagnostic period.
+    # @param path Input/output file or resource path explicitly selected by the caller.
+    # @param config Configuration values consumed by this component; no new authority is implied by loading
+    #   them. Reads `queue_capacity`, `record_hz`, `flush_s`.
+    # @throws ValueError when the explicit error branch is reached.
+    # @throws ValueError when `queue_capacity must be integer`.
     def __init__(self, path, config):
         for key in ('queue_capacity','record_hz','flush_s'):
             if not math.isfinite(config[key]) or config[key]<=0:raise ValueError('invalid recording '+key)
@@ -72,11 +99,14 @@ class ObservationLog:
         self.period_ns=int(1e9/config['record_hz']);self.flush_s=config['flush_s'];self.last=0
         self.stop=threading.Event();self.thread=threading.Thread(target=self.run,daemon=True,name='gripper-observation-log')
         self.thread.start()
+    ## @brief Queue a diagnostic observation subject to the existing log-capacity policy.
+    # @param row One retained diagnostic/journal record to render.
     def put(self, row):
         if row['feedback_mono_ns']-self.last<self.period_ns:return
         self.last=row['feedback_mono_ns']
         try:self.queue.put_nowait(dict(row))
         except queue.Full:self.dropped+=1
+    ## @brief Write queued motor-7 diagnostic records and retain bounded-log I/O errors.
     def run(self):
         try:
             Path(self.path).parent.mkdir(parents=True,exist_ok=True)
@@ -89,5 +119,6 @@ class ObservationLog:
                     if time.monotonic()-last_flush>=self.flush_s:output.flush();last_flush=time.monotonic()
                 output.flush()
         except Exception as error:self.error=str(error)
+    ## @brief Release the resources owned by this component and stop its background work.
     def close(self):
         self.stop.set();self.thread.join(timeout=2.)

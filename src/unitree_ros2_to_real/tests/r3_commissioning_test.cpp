@@ -1,3 +1,7 @@
+/**
+ * @file r3_commissioning_test.cpp
+ * @brief R3 commissioning test assertion fixtures and regression contracts.
+ */
 #include "r3_commissioning.hpp"
 #include "output_lease.hpp"
 #include "sport_query_schedule.hpp"
@@ -8,36 +12,79 @@
 #include <unistd.h>
 #include <cstring>
 using namespace sim2real;
+/**
+ * @brief Construct a synthetic steady-clock instant at the supplied elapsed seconds for offline
+ *   evidence checks.
+ * @param[in] s S value in the representation given by `double s`.
+ * @return The `SafetyTime` result computed from the accepted input values.
+ */
 SafetyTime t(double s){return SafetyTime{}+std::chrono::duration_cast<SafetyClock::duration>(std::chrono::duration<double>(s));}
 // Synthetic gains/poses below are fixtures, NEVER deployment calibration.
-R3Profile profile(){R3Profile p;p.kp.fill(40);p.kd.fill(1);p.rl_kp.fill(25);p.rl_kd.fill(1);
+/**
+ * @brief Synthetic gains/poses below are fixtures, NEVER deployment calibration.
+ * @return Current `p` value.
+ */
+R3Profile profile(){R3Profile p;p.remote_deadband=.01;p.remote_stick_bounds=std::array<double,3>{.2,.1,.1};p.navigation_bounds=std::array<double,3>{.2,.1,.1};p.kp.fill(40);p.kd.fill(1);p.rl_kp.fill(25);p.rl_kd.fill(1);
  p.stand.fill(.2F);std::array<float,12> lie;lie.fill(-.3F);p.lie_down=lie;
  std::array<float,12> damping;damping.fill(1.5F);p.emergency_kd=damping;
  p.gate0_verified=p.mapping_verified=p.emergency_validated=p.remote_chords_verified=p.robot_supported=p.lie_down_validated=p.policy_timing_reviewed=true;
  p.emergency_evidence="OFFLINE_MOCK_ONLY";p.lie_down_timeout_s=12;return p;}
+/**
+ * @brief Create fresh arm/remote/low-state and selectable Sport evidence for the commissioning
+ *   fixture.
+ * @param[in] at At value in the representation given by `double at`.
+ * @param[in] sport Sport value in the representation given by `SportMode sport`.
+ * @return Current `in` value.
+ */
 R3Inputs input(double at,SportMode sport=SportMode::RELEASED){R3Inputs in;
  in.ready={true,true,true,true,true,true,true,true,false,true};in.measured_q.fill(.4F);in.arm_static_hold=true;in.arm_home_ready=true;in.arm_control_ready=true;in.own_output_healthy=true;
  in.sport=sport;in.sport_stamp=in.lowstate_stamp=in.remote_stamp=in.arm_stamp=in.target_stamp=t(at);return in;}
+/**
+ * @brief Verify takeover intent precedes fresh Sport release and explicit actuator-output
+ *   admission.
+ * @param s S exposing `Observe`, `state`, `Takeover`, `output_enabled`, `EnableOutput`.
+ * @param[in] at At value in the representation given by `double at`.
+ */
 void arm(R3Supervisor& s,double at=0){s.Observe(input(at,SportMode::ACTIVE),t(at));assert(s.state()==R3State::STOCK);assert(s.Takeover(t(at)).success);
  assert(!s.output_enabled());s.Observe(input(at),t(at));assert(s.state()==R3State::SPORT_RELEASE_VERIFIED);assert(s.EnableOutput(true,t(at)).success);}
+/**
+ * @brief Verify measured-pose capture, timed stand interpolation and the final configured holding
+ *   target.
+ * @param s S exposing `Tick`, `AllowsPacket`, `state`, `RequestStand`, `Observe`.
+ */
 void holding(R3Supervisor& s){arm(s);auto first=s.Tick(t(0));assert(first);assert(s.AllowsPacket(*first,t(0)));
  for(int i=0;i<12;++i)assert(first->motor_cmd[i].q==.4F);assert(s.state()==R3State::HOLD_CURRENT);
  assert(s.RequestStand(t(0)).success);auto start=s.Tick(t(0));assert(start->motor_cmd[0].q==.4F);
  s.Observe(input(2),t(2));auto quarter=s.Tick(t(2));assert(std::abs(quarter->motor_cmd[0].q-.35F)<1e-6);
  s.Observe(input(4),t(4));auto middle=s.Tick(t(4));assert(std::abs(middle->motor_cmd[0].q-.3F)<1e-6);
  auto standing=input(8);standing.measured_q=profile().stand;s.Observe(standing,t(8));auto end=s.Tick(t(8));assert(end->motor_cmd[0].q==.2F);assert(s.state()==R3State::HOLDING);}
+/**
+ * @brief Create a current work ticket and submit one policy result using its retained input
+ *   identity.
+ * @param s S exposing `BeginPolicy`, `PolicyResult`.
+ * @param[in] q Joint or motor position values in radians, in the order and coordinates declared by
+ *   the interface.
+ * @param[in] ms Ms value in the representation given by `double ms`.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The result of `ticket&&s.PolicyResult(*ticket,q,ms,now)`.
+ */
 bool policy(R3Supervisor& s,const std::array<float,12>& q,double ms,SafetyTime now){
  const auto ticket=s.BeginPolicy(now);return ticket&&s.PolicyResult(*ticket,q,ms,now);
 }
+/**
+ * @brief Verify state tests with the assertions in this regression fixture.
+ */
 void state_tests(){
  R3Supervisor s(profile());assert(s.state()==R3State::DISARMED);assert(!s.Tick(t(0)));assert(!s.EnableOutput(true,t(0)).success);
  holding(s);assert(s.RequestRl(t(8)).success);assert(s.state()==R3State::RL_ZERO);assert(!s.navigation_active());assert((s.command()==std::array<double,3>{}));
  assert(s.ConsumePolicyReset());assert(!s.ConsumePolicyReset());std::array<float,12> action;action.fill(.21F);
  policy(s,action,2,t(8));auto rl=s.Tick(t(8));assert(rl&&rl->motor_cmd[0].kp==25&&s.AllowsPacket(*rl,t(8)));
- assert(!s.ManualCommand({.1,.1,0},1,t(8)).success);assert(!s.ManualCommand({.21,0,0},1,t(8)).success);
- assert(!s.ManualCommand({0,.11,0},1,t(8)).success);assert(!s.ManualCommand({0,0,.11},1,t(8)).success);
- assert(!s.ManualCommand({.1,0,0},2,t(8)).success);assert(!s.ManualCommand({std::numeric_limits<double>::infinity(),0,0},1,t(8)).success);
- assert(s.ManualCommand({.1,0,0},1,t(8)).success);assert(s.state()==R3State::RL_ACTIVE);
+ assert(!s.RemoteTestCommand({.21,0,0},t(8)).success);
+ assert(!s.RemoteTestCommand({0,.11,0},t(8)).success);
+ assert(!s.RemoteTestCommand({0,0,.11},t(8)).success);
+ assert(!s.RemoteTestCommand({std::numeric_limits<double>::infinity(),0,0},t(8)).success);
+ assert(s.RemoteTestCommand({.1,0,0},t(8)).success);assert(s.state()==R3State::RL_ACTIVE);
  s.Observe(input(8.2),t(8.2));s.RenewDeadman(t(8.2));policy(s,action,2,t(8.2));assert(s.Tick(t(8.2)));assert(s.state()==R3State::RL_ACTIVE);
  s.Observe(input(8.451),t(8.451));assert(s.Tick(t(8.451)));assert(s.state()==R3State::CONTROLLED_ABORT);assert((s.command()==std::array<double,3>{}));
  s.Observe(input(9.451),t(9.451));s.Tick(t(9.451));assert(s.state()==R3State::HOLDING);
@@ -55,6 +102,9 @@ void state_tests(){
  s.ConfirmOutputStopped();assert(s.RequestReturnToStock(t(26.451)).success);assert(s.state()==R3State::RETURN_TO_STOCK);
  lying.sport=SportMode::ACTIVE;s.Observe(lying,t(26.451));s.ConfirmStockObserved(t(26.451));assert(s.state()==R3State::STOCK);
 }
+/**
+ * @brief Verify gates with the assertions in this regression fixture.
+ */
 void gates(){
  R3Supervisor no_tracking(profile());arm(no_tracking);no_tracking.Tick(t(0));no_tracking.RequestStand(t(0));
  no_tracking.Observe(input(9.01),t(9.01));auto tracked_failure=no_tracking.Tick(t(9.01));
@@ -106,8 +156,16 @@ void gates(){
  for(int i=0;i<3;++i)policy(deadline,q,20,t(8));assert(deadline.deadline_misses()==3&&deadline.fault_latched());
  R3Supervisor reset(profile());holding(reset);reset.RequestRl(t(8));policy(reset,q,2,t(8));assert(reset.fault_latched());
 }
+/**
+ * @brief Encode the requested button mask into the original 40-byte remote wire layout.
+ * @param[in] mask Mask value in the representation given by `uint16_t mask`.
+ * @return Current `raw` value.
+ */
 std::array<uint8_t,40> remote(uint16_t mask){std::array<uint8_t,40> raw{};raw[2]=mask&255;raw[3]=mask>>8;return raw;}
-void remote_tests(){
+/**
+ * @brief Verify remote rls with the assertions in this regression fixture.
+ */
+void remote_rls(){
  R3RemoteCommands r({"L1","L2","X"},{"L1","L2","B"});
  R3RemoteCommands lone_x({"L1","L2","X"},{"L1","L2","B"});
  for(double at:{0.,.2,.4,.6,.8}){lone_x.Receive(remote(0x400),t(at));assert(lone_x.Poll(t(at))==R3RemoteEvent::NONE);}
@@ -125,11 +183,17 @@ void remote_tests(){
  bool threw=false;try{R3RemoteCommands same({"L1","L2","B"},{"L1","L2","B"});}catch(...){threw=true;}assert(threw);
  threw=false;try{R3RemoteCommands takeover_same({"L1","L2","A"},{"L1","L2","B"});}catch(...){threw=true;}assert(threw);
 }
+/**
+ * @brief Verify lease with the assertions in this regression fixture.
+ */
 void lease(){auto path=std::filesystem::temp_directory_path()/("r3-output-"+std::to_string(getpid()));
  {OutputLease publishing(path.string());assert(publishing.acquired());OutputLease enable_stock(path.string());assert(!enable_stock.acquired());}
  {OutputLease enable_stock(path.string());assert(enable_stock.acquired());OutputLease publishing(path.string());assert(!publishing.acquired());}
  std::filesystem::remove(path);
 }
+/**
+ * @brief Verify home readiness gate tests with the assertions in this regression fixture.
+ */
 void home_readiness_gate_tests(){
  R3Supervisor blocked(profile());auto in=input(0,SportMode::ACTIVE);in.arm_home_ready=false;
  blocked.Observe(in,t(0));assert(!blocked.StartRemoteSequence(t(0)).success);
@@ -142,6 +206,9 @@ void home_readiness_gate_tests(){
  in.arm_home_ready=false;vanished.Observe(in,t(0));assert(vanished.RemoteSequenceNext(t(0))==R3SequenceAction::NONE);
  assert(vanished.last_fault().find("remote_sequence_precondition:arm_home_not_ready")!=std::string::npos);
 }
+/**
+ * @brief Verify automatic sequence tests with the assertions in this regression fixture.
+ */
 void automatic_sequence_tests(){
  // X now holds the measured pose; stand/RL do not depend on automatic lie-down.
  auto no_lie=profile();no_lie.lie_down.reset();no_lie.lie_down_validated=false;
@@ -184,12 +251,15 @@ void automatic_sequence_tests(){
  R3Supervisor emergency(p);emergency.Observe(input(0,SportMode::ACTIVE),t(0));emergency.StartRemoteSequence(t(0));
  emergency.Emergency(t(0));assert(!emergency.remote_sequence_active());
 }
+/**
+ * @brief Verify preoutput readiness tests with the assertions in this regression fixture.
+ */
 void preoutput_readiness_tests(){
  auto full=[](double at,SportMode sport=SportMode::RELEASED){auto in=input(at,sport);in.navigation_ready=in.perception_ready=in.arm_emergency_validated=true;return in;};
  auto begin=[&](R3Supervisor& s){s.Observe(full(0,SportMode::ACTIVE),t(0));assert(s.StartRemoteSequence(t(0)).success);
   s.Observe(full(0,SportMode::ACTIVE),t(0));
   assert(s.RemoteSequenceNext(t(0))==R3SequenceAction::RELEASE_SPORT);};
- R3Supervisor recovered(profile(),OperationProfile::FULL_MISSION);begin(recovered);
+ R3Supervisor recovered(profile(),OperationProfile::FULL_NAVIGATION_MISSION);begin(recovered);
  auto in=full(1);in.perception_ready=false;recovered.Observe(in,t(1));
  assert(recovered.RemoteSequenceNext(t(1))==R3SequenceAction::NONE);
  assert(recovered.preoutput_readiness_waiting()&&!recovered.fault_latched()&&!recovered.output_enabled());
@@ -201,7 +271,7 @@ void preoutput_readiness_tests(){
  // Both NAV and coordinator may recover, but the 2s deadline cannot be renewed
  // by changing which one is unavailable, or by a late positive report.
  for(bool late_ready:{false,true}){
-  R3Supervisor expired(profile(),OperationProfile::FULL_MISSION);begin(expired);
+  R3Supervisor expired(profile(),OperationProfile::FULL_NAVIGATION_MISSION);begin(expired);
   in=full(1);in.perception_ready=false;expired.Observe(in,t(1));expired.RemoteSequenceNext(t(1));
   in=full(2.9);in.navigation_ready=false;expired.Observe(in,t(2.9));expired.RemoteSequenceNext(t(2.9));
   in=full(3);in.perception_ready=late_ready;expired.Observe(in,t(3));
@@ -210,19 +280,22 @@ void preoutput_readiness_tests(){
   assert(expired.last_fault()=="preoutput_readiness_timeout");
  }
  // A physical blocker during the grace interval still faults immediately.
- R3Supervisor physical(profile(),OperationProfile::FULL_MISSION);begin(physical);
+ R3Supervisor physical(profile(),OperationProfile::FULL_NAVIGATION_MISSION);begin(physical);
  in=full(1);in.perception_ready=false;physical.Observe(in,t(1));physical.RemoteSequenceNext(t(1));
  in=full(1.1);in.perception_ready=false;in.arm_home_ready=false;physical.Observe(in,t(1.1));physical.RemoteSequenceNext(t(1.1));
  assert(physical.fault_latched()&&!physical.output_enabled());
  assert(physical.last_fault().find("arm_home_not_ready")!=std::string::npos);
  for(bool emergency:{false,true}){
-  R3Supervisor stopped(profile(),OperationProfile::FULL_MISSION);begin(stopped);
+  R3Supervisor stopped(profile(),OperationProfile::FULL_NAVIGATION_MISSION);begin(stopped);
   in=full(1);in.perception_ready=false;stopped.Observe(in,t(1));stopped.RemoteSequenceNext(t(1));
   if(emergency)stopped.Emergency(t(1.1));else stopped.ControlledAbort(t(1.1));
   assert(!stopped.remote_sequence_active()&&!stopped.preoutput_readiness_waiting()&&!stopped.output_enabled());
  }
  std::cout<<"PASS pre-output readiness: recovery before 2s, exact deadline/late recovery, alternating blockers, no output during wait, immediate physical fault and X/B cancellation\n";
 }
+/**
+ * @brief Verify discovery wait tests with the assertions in this regression fixture.
+ */
 void discovery_wait_tests(){
  LowCmdDiscoveryWait wait(20,.5);
  R3Supervisor s(profile());s.Observe(input(0,SportMode::ACTIVE),t(0));assert(s.StartRemoteSequence(t(0)).success);
@@ -263,6 +336,9 @@ void discovery_wait_tests(){
   bool threw=false;try{LowCmdDiscoveryWait invalid(values.first,values.second);}catch(const std::invalid_argument&){threw=true;}assert(threw);
  }
 }
+/**
+ * @brief Verify policy observation trial tests with the assertions in this regression fixture.
+ */
 void policy_observation_trial_tests(){
  auto p=profile();p.policy_observation_timeout_s=.06;
  auto enter=[](R3Supervisor& s){holding(s);assert(s.RequestRl(t(8)).success);assert(s.ConsumePolicyReset());};
@@ -302,6 +378,9 @@ void policy_observation_trial_tests(){
  }
  std::cout<<"PASS RL observation trial: 60ms boundary, captured ticket aging, unchanged 40ms result/inference/zero/PD deadlines, invalid limits rejected\n";
 }
+/**
+ * @brief Verify configured watchdog tests with the assertions in this regression fixture.
+ */
 void configured_watchdog_tests(){
  auto enter=[](R3Supervisor& s){holding(s);assert(s.RequestRl(t(8)).success);assert(s.ConsumePolicyReset());};
  auto p=profile();p.policy_result_timeout_s=.025;R3Supervisor result(p);enter(result);
@@ -314,6 +393,9 @@ void configured_watchdog_tests(){
  p=profile();p.policy_result_timeout_s=.041;bool threw=false;try{R3Supervisor invalid(p);}catch(const std::invalid_argument&){threw=true;}assert(threw);
  std::cout<<"PASS configured result/inference/zero watchdogs take effect; existing40ms upper contract preserved\n";
 }
+/**
+ * @brief Verify startup sport tests with the assertions in this regression fixture.
+ */
 void startup_sport_tests(){
  SportQuerySchedule once(true,100);assert(once.Due(t(0),false)&&!once.Due(t(0),true));
  once.Submitted();once.Completed(t(.2));
@@ -344,6 +426,9 @@ void startup_sport_tests(){
  R3Supervisor future(p);in=input(0);in.sport_stamp=t(1);future.Observe(in,t(0));assert(!future.sport_release_verified());
  std::cout<<"PASS Sport startup-only: one STATUS/no retry/reset on new process, stale cached release valid during RL, ACTIVE/unknown/error/future blocked; policy watchdog preserved\n";
 }
+/**
+ * @brief Verify policy delay tests with the assertions in this regression fixture.
+ */
 void policy_delay_tests(){
  auto enter=[](R3Supervisor& s){holding(s);assert(s.RequestRl(t(8)).success);assert(s.ConsumePolicyReset());};
  std::array<float,12> action;action.fill(.21F);
@@ -399,8 +484,8 @@ void policy_delay_tests(){
  assert(std::abs(session.PolicyAgeSeconds(t(16.026))-.001)<1e-8);
  // Command changes invalidate pending work without destroying an accepted sample.
  R3Supervisor command(profile());enter(command);assert(policy(command,action,2,t(8)));command.Tick(t(8));
- command.Observe(input(8.01),t(8.01));old=command.BeginPolicy(t(8.01));assert(old);
- assert(command.ManualCommand({.1,0,0},1,t(8.012)).success);
+ command.Observe(input(8.01),t(8.01));assert(command.RemoteTestCommand({.1,0,0},t(8.01)).success);old=command.BeginPolicy(t(8.01));assert(old);
+ assert(command.RemoteTestCommand({0,0,0},t(8.012)).success);
  assert(!command.PolicyResult(*old,action,5,t(8.015))&&!command.fault_latched());
  command.Observe(input(8.02),t(8.02));current=command.BeginPolicy(t(8.02));assert(current);
  assert(command.PolicyResult(*current,action,5,t(8.025))&&command.Tick(t(8.026)));
@@ -438,7 +523,10 @@ void policy_delay_tests(){
  assert(old_arm.last_fault()=="policy_arm_observation_stale");
  std::cout<<"PASS independent policy response/job deadlines, leg/arm source freshness, 30/100/200/1000ms delays, executor stall, session/command cancellation and physical timing regression\n";
 }
-void remote_test_motion_tests(){
+/**
+ * @brief Verify remote rl motion tests with the assertions in this regression fixture.
+ */
+void remote_rl_motion_tests(){
  auto p=profile();RemoteStatus r;r.remote_valid=true;r.ly=1;r.rx=-1;r.lx=.5;
  assert((RemoteStickCommand(r,p)==std::array<double,3>{.2,.1,-.05}));
  r.ly=-2;r.rx=2;r.lx=-2;assert((RemoteStickCommand(r,p)==std::array<double,3>{-.2,-.1,.1}));
@@ -454,7 +542,6 @@ void remote_test_motion_tests(){
  R3Supervisor s(p);holding(s);assert(s.RequestRl(t(8)).success);assert(s.ConsumePolicyReset());
  assert(!s.RemoteTestCommand({.1,0,0},t(8)).success); // First inference must use zero command.
  std::array<float,12> q;q.fill(.21F);assert(policy(s,q,2,t(8)));s.Tick(t(8));
- assert(!s.ManualCommand({.1,.05,0},1,t(8)).success); // Existing single-axis mode unchanged.
  assert(!s.NavigationCommand({.1,.05,-.1},t(8)).success); // immutable REMOTE source
  assert(s.RemoteTestCommand({.1,.05,-.1},t(8)).success&&s.state()==R3State::RL_ACTIVE);
  assert(!s.RemoteTestCommand({.201,0,0},t(8)).success);
@@ -470,6 +557,9 @@ void remote_test_motion_tests(){
  assert(!s.RemoteTestCommand({.1,0,0},t(8.271)).success); // No joystick recovery after stop/abort.
  std::cout<<"PASS workshop remote test: ly/-rx/-lx, combined axes, deadband/bounds, neutral RL_ZERO, first zero policy, deadman, cancellation and no auto-arm\n";
 }
+/**
+ * @brief Verify real sequence and interruptions with the assertions in this regression fixture.
+ */
 void real_sequence_and_interruptions(){
  auto p=profile();p.stand_s=6;p.hold_s=4;p.capture_hold_s=.02;
  std::array<float,12> kd;kd.fill(3);p.emergency_kd=kd;
@@ -517,6 +607,9 @@ void real_sequence_and_interruptions(){
  packet=lift.Tick(t(1.501));for(int i=0;i<12;++i)assert(packet->motor_cmd[i].q==stopped.measured_q[i]);
  std::cout<<"PASS real 6s linear/4s hold cycle, X during first inference/stand captures all12, late result rejected, B passive0/3 and no recovery\n";
 }
+/**
+ * @brief Verify stop before output tests with the assertions in this regression fixture.
+ */
 void stop_before_output_tests() {
  for(bool prior_takeover:{false,true}) {
   R3Supervisor s(profile());s.Observe(input(1),t(1));
@@ -535,13 +628,20 @@ void stop_before_output_tests() {
  assert(emergency.fault_latched()&&!emergency.output_enabled());
  assert(!emergency.Takeover(t(1)).success&&!emergency.EnableOutput(true,t(1)).success);
 }
+/**
+ * @brief Run the assertions and fixtures for r3 commissioning contracts.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc,char** argv){preoutput_readiness_tests();stop_before_output_tests();
  if(argc==2){auto yaml=YAML::LoadFile(argv[1]);assert(LoadR3Profile(yaml).policy_observation_timeout_s==.06&&LoadR3Profile(yaml).sport_startup_only);
   const auto configured=LoadR3Profile(yaml);
   assert((configured.NavigationBounds()==std::array<double,3>{.35,.35,.35}));
-  assert(configured.vx_bound==.2);
-  yaml["real_deployment"]["r3_commissioning"].remove("navigation_command_limits");
-  assert(LoadR3Profile(yaml).NavigationBounds()[0]==.2); // Legacy profiles keep their limit.
+  assert((configured.RemoteBounds()==std::array<double,3>{1.,.5,.5}));
+  auto missing_limits=YAML::Clone(yaml);missing_limits["motion_limits"].remove("full_navigation_mission");
+  bool required=false;try{LoadR3Profile(missing_limits);}catch(const YAML::Exception&){required=true;}assert(required);
   yaml["real_deployment"]["r3_commissioning"].remove("policy_observation_timeout_s");
   bool missing=false;try{LoadR3Profile(yaml);}catch(const YAML::Exception&){missing=true;}assert(missing);}
- startup_sport_tests();configured_watchdog_tests();policy_observation_trial_tests();real_sequence_and_interruptions();state_tests();gates();remote_tests();lease();automatic_sequence_tests();home_readiness_gate_tests();discovery_wait_tests();policy_delay_tests();remote_test_motion_tests();std::cout<<"PASS R3 synthetic/mocks: measured first HOLD_CURRENT, continuity, RL reset, manual bounds/deadman, abort/lying/stop/stock ordering, critical faults and emergency priority/packet, exclusive output lease, bounded post-release DDS wait; no hardware\n";}
+ startup_sport_tests();configured_watchdog_tests();policy_observation_trial_tests();real_sequence_and_interruptions();state_tests();gates();remote_rls();lease();automatic_sequence_tests();home_readiness_gate_tests();discovery_wait_tests();policy_delay_tests();remote_rl_motion_tests();std::cout<<"PASS R3 synthetic/mocks: measured first HOLD_CURRENT, continuity, RL reset, manual bounds/deadman, abort/lying/stop/stock ordering, critical faults and emergency priority/packet, exclusive output lease, bounded post-release DDS wait; no hardware\n";}

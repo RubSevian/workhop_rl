@@ -1,3 +1,5 @@
+## @file system_fsm_baseline_parity_test.py
+# @brief Offline regression helpers and assertions for system fsm baseline parity.
 import subprocess,sys,hashlib
 old,new,config=sys.argv[1:]
 a=subprocess.run([old,config],capture_output=True,check=True).stdout

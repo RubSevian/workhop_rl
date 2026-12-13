@@ -1,8 +1,16 @@
+/**
+ * @file optional_yaml_scalar_test.cpp
+ * @brief Optional yaml scalar test assertion fixtures and regression contracts.
+ */
 #include "optional_yaml_scalar.hpp"
 #include <cassert>
 #include <iostream>
 #include <vector>
 
+/**
+ * @brief Run the assertions and fixtures for optional yaml scalar contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main() {
   for (const auto width : {std::optional<double>{}, std::optional<double>{0.}, std::optional<double>{0.05}}) {
     YAML::Emitter out;

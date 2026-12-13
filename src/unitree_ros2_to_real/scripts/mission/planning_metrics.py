@@ -1,3 +1,5 @@
+## @file planning_metrics.py
+# @brief Inclusive stage timings, including failures/cancellation; no control decisions.
 """Inclusive stage timings, including failures/cancellation; no control decisions."""
 from contextlib import contextmanager
 import copy
@@ -5,6 +7,16 @@ import time
 from .compute_scheduling import thread_counters,thread_elapsed
 
 
+## @brief Record inclusive stage timing and report completion/failure without suppressing planning
+#   exceptions.
+# @param metrics Bounded planning/callback measurements used only for diagnostics.
+# @param name Source, topic, operation or field identifier selecting the retained state entry.
+# @param trace Bounded diagnostic trace sink associated with this exact planning request.
+# @param request Identified compute/service request for the current operation.
+# @param progress Optional planning-stage diagnostic sink, not motion-admission evidence.
+# @param details Additional named values forwarded unchanged or attached to the diagnostic record.
+# @return Context manager yielding the mutable stage metrics row; exit records elapsed/CPU/scheduling
+#   metrics and propagates the original planning exception.
 @contextmanager
 def planning_stage(metrics, name, trace=None, request=None, progress=None, **details):
     previous = metrics.get('active_stage')
@@ -37,6 +49,10 @@ def planning_stage(metrics, name, trace=None, request=None, progress=None, **det
             except Exception as error:progress.error=str(error)
 
 
+## @brief Project bounded IK diagnostics without copying full solver histories into the journal.
+# @param calls Bounded recorded planning/solver calls used only by the diagnostic snapshot.
+# @return New diagnostic mapping of total calls/cache hits/timing, IK attempt counts and
+#   bounded-least-squares fallback counts/timing.
 def ik_summary(calls):
     return dict(calls=len(calls), cache_hits=sum(bool(c.get('cache_hit')) for c in calls),
                 elapsed_s=sum(c.get('elapsed_s', 0.) for c in calls),

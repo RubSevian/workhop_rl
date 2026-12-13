@@ -1,3 +1,5 @@
+## @file planning_metrics_test.py
+# @brief Stage records survive ordinary failure/cancellation, without ROS or hardware.
 """Stage records survive ordinary failure/cancellation, without ROS or hardware."""
 import json
 from pathlib import Path
@@ -10,7 +12,11 @@ from mission.leg_plan_trace import LegPlanTrace
 from mission.collision import CollisionCancelled
 
 
+## @brief Check planning metrics contracts, including cancelled nested stage is flushed without final
+#   result, separate ik cpu summary and completed stage, fallback summary separates attempts and acceptance.
 class Tests(unittest.TestCase):
+    ## @brief Verify that cancelled nested stage is flushed without final result.
+    # @throws CollisionCancelled when `COLLISION_CANCELLED:SHUTDOWN`.
     def test_cancelled_nested_stage_is_flushed_without_final_result(self):
         with tempfile.TemporaryDirectory() as directory:
             trace=LegPlanTrace(directory);metrics={}
@@ -30,6 +36,7 @@ class Tests(unittest.TestCase):
             self.assertIsNone(metrics['active_stage'])
             self.assertFalse(trace.error)
 
+    ## @brief Verify that separate ik cpu summary and completed stage.
     def test_separate_ik_cpu_summary_and_completed_stage(self):
         metrics={}
         with planning_stage(metrics,'graspnet'):
@@ -39,6 +46,7 @@ class Tests(unittest.TestCase):
                          dict(calls=1,cache_hits=0,elapsed_s=2.,thread_cpu_s=.5,attempts=3,
                               fallback_attempts=0,fallback_accepted=0,fallback_elapsed_s=0))
 
+    ## @brief Verify that fallback summary separates attempts and acceptance.
     def test_fallback_summary_separates_attempts_and_acceptance(self):
         summary=ik_summary([dict(attempts=[
             dict(method='dls',elapsed_s=.1),

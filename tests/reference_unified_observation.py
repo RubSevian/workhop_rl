@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file reference_unified_observation.py
+# @brief Independent reference for the Phase-2 Go2-RARS01 63D actor frame.
 """Independent reference for the Phase-2 Go2-RARS01 63D actor frame.
 
 Provenance: workshop_legged_gym, branch: walk_diplom_arm_unified_eval_curriculum_symmetric_loss.
@@ -20,6 +22,11 @@ DEFAULT_LEGS = [0.1, 0.8, -1.5, -0.1, 0.8, -1.5,
                 0.1, 0.8, -1.5, -0.1, 0.8, -1.5]
 
 
+## @brief Inverse-rotate world gravity [0, 0, -1] for xyzw quaternion.
+# @param quaternion Orientation quaternion in the message/helper coordinate convention.
+# @return Ordered list of `-2.0 * x * z + 2.0 * w * y`, `-2.0 * y * z - 2.0 * w * x`, `-2.0 * z * z - (2.0
+#   * w * w - 1.0)`.
+# @throws ValueError when `base_quat must be a non-zero finite xyzw quaternion`.
 def projected_gravity(quaternion):
     """Inverse-rotate world gravity [0, 0, -1] for xyzw quaternion."""
     x, y, z, w = quaternion
@@ -32,10 +39,18 @@ def projected_gravity(quaternion):
             -2.0 * z * z - (2.0 * w * w - 1.0)]
 
 
+## @brief Supply the synthetic clip behavior used by this regression fixture; delegates to `max`.
+# @param values Observed numeric/status values used by this diagnostic or geometry calculation.
+# @return Ordered values selected from the supplied samples by the documented comprehension/filter.
 def clip(values):
     return [max(-CLIP, min(CLIP, value)) for value in values]
 
 
+## @brief Assemble the deterministic scaled policy observation in the exact deployed leg/arm/command field
+#   order.
+# @return Deterministic policy input frame with projected gravity, scaled commands, legs, previous action
+#   and arm fields.
+# @throws AssertionError when the explicit error branch is reached.
 def build_frame():
     ang_vel = [4.0, 8.0, 12.0]
     command = [1.0, 2.0, 4.0]
@@ -61,6 +76,11 @@ def build_frame():
     return clip(frame)
 
 
+## @brief Supply the synthetic parse fixture behavior used by this regression fixture; delegates to
+#   `stdout.splitlines`.
+# @param stdout Stdout object/mapping supplying `splitlines`.
+# @return Tuple of `parsed['FRAME']`, `parsed['HISTORY']`.
+# @throws AssertionError when `C++ fixture must emit FRAME and HISTORY rows`.
 def parse_fixture(stdout):
     parsed = {}
     for line in stdout.splitlines():
@@ -72,6 +92,12 @@ def parse_fixture(stdout):
     return parsed["FRAME"], parsed["HISTORY"]
 
 
+## @brief Supply the synthetic assert close behavior used by this regression fixture; delegates to `len`.
+# @param name Source, topic, operation or field identifier selecting the retained state entry.
+# @param actual Measured rigid transform compared against the required reference.
+# @param expected Expected same-session measured identity or reference transform.
+# @param tolerance Numerical/measurement allowance in the units of the compared quantity.
+# @throws AssertionError when the explicit error branch is reached.
 def assert_close(name, actual, expected, tolerance=1e-6):
     if len(actual) != len(expected):
         raise AssertionError(f"{name}: length {len(actual)}, expected {len(expected)}")
@@ -81,6 +107,8 @@ def assert_close(name, actual, expected, tolerance=1e-6):
     print(f"{name}: max_abs_error={error:.3g}")
 
 
+## @brief Parse the command-line options and run the explicitly invoked component entry point.
+# @throws FileNotFoundError when the explicit error branch is reached.
 def main():
     parser = argparse.ArgumentParser()
     default_binary = Path(__file__).resolve().parents[1] / "build" / "unitree_rl_controller" / "unified_observation_contract_test"

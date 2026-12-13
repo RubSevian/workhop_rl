@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file pointlio_state_adapter.py
+# @brief Point-LIO odometry adapter; deliberately never subscribes to MuJoCo GT.
 """Point-LIO odometry adapter; deliberately never subscribes to MuJoCo GT."""
 import math
 import time
@@ -10,7 +12,11 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Bool
 
 
+## @brief Project measured Point-LIO odometry into the configured existing navigation state interface.
 class PointLioStateAdapter(Node):
+    ## @brief Create the odometry adapter publishers, source subscription and freshness watchdog.
+    # @details Uses existing ROS endpoints `/state_estimation`, `/pointlio_ready`, `/aft_mapped_to_init`.
+    # @param output_frame Configured destination frame ID for the measured odometry projection.
     def __init__(self, output_frame="map"):
         super().__init__("pointlio_state_adapter")
         self.output_frame = output_frame
@@ -23,6 +29,10 @@ class PointLioStateAdapter(Node):
         self.timer = self.create_timer(0.1, self.watchdog)
         self.ready_pub.publish(Bool(data=False))
 
+    ## @brief Require finite position/orientation values in the received odometry message.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `pose`, `twist`.
+    # @return Boolean predicate result for the supplied evidence.
     @staticmethod
     def finite_odom(msg):
         values = [msg.pose.pose.position.x, msg.pose.pose.position.y, msg.pose.pose.position.z,
@@ -33,6 +43,10 @@ class PointLioStateAdapter(Node):
                   msg.twist.twist.angular.y, msg.twist.twist.angular.z]
         return all(math.isfinite(float(v)) for v in values)
 
+    ## @brief Validate and forward measured Point-LIO odometry while retaining its original measurement
+    #   stamp.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `header`, `child_frame_id`, `pose`, `twist`.
     def callback(self, msg):
         stamp_ns = int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec)
         if not self.finite_odom(msg) or (self.last_stamp_ns is not None and stamp_ns <= self.last_stamp_ns):
@@ -48,11 +62,13 @@ class PointLioStateAdapter(Node):
         self.pub.publish(out)
         self.ready_pub.publish(Bool(data=True))
 
+    ## @brief Revoke adapter readiness when the original odometry receipt becomes stale.
     def watchdog(self):
         ready = self.last_valid_wall > 0.0 and time.monotonic() - self.last_valid_wall <= 0.5
         self.ready_pub.publish(Bool(data=ready))
 
 
+## @brief Spin the Point-LIO measured-odometry adapter in the requested output frame until shutdown.
 def main():
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--frame", default="map")

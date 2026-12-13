@@ -1,5 +1,13 @@
+/**
+ * @file mission_plan_identity_test.cpp
+ * @brief Mission plan identity test assertion fixtures and regression contracts.
+ */
 #include "mission_plan_identity.hpp"
 #include <cassert>
+/**
+ * @brief Run the assertions and fixtures for mission plan identity contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){
  const std::string prefix="{\"request_identity\":{\"id\":9223372036854775819,\"session_id\":\"mission\",\"owner_session_id\":\"owner\",\"navigation_session_id\":\"nav\",\"goal_revision\":4}},";
  // Build the real outer object prefix (one open outer brace).

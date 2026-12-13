@@ -1,8 +1,24 @@
+/**
+ * @file motion_trace.cpp
+ * @brief Motion trace component implementation and executable support.
+ */
 #include "motion_trace.hpp"
 #include <cmath>
 #include <iomanip>
 #include <stdexcept>
 namespace sim2real {
+/**
+ * @brief Construct MotionTrace from the supplied dependencies and initial configuration.
+ * @param[in] path Path geometry or filesystem path handled by this operation, as identified by its
+ *   declared type.
+ * @param[in] duration_s Time value in seconds used for duration.
+ * @param[in] queue_capacity Queue capacity value in the representation given by `size_t
+ *   queue_capacity`.
+ * @param[in] writer_idle_ms Time value in milliseconds used for writer idle.
+ * @param[in] max_duration_s Time value in seconds used for max duration.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 MotionTrace::MotionTrace(const std::string& path,double duration_s,size_t queue_capacity,int writer_idle_ms,double max_duration_s):writer_idle_ms_(writer_idle_ms),duration_s_(duration_s) {
  if(!std::isfinite(max_duration_s)||max_duration_s<=0||max_duration_s>600||!std::isfinite(duration_s)||duration_s<=0||duration_s>max_duration_s||queue_capacity<1||queue_capacity>4096||writer_idle_ms<1||writer_idle_ms>1000)throw std::invalid_argument("Invalid bounded motion trace configuration");
  capacity_=queue_capacity;queue_=std::make_unique<Cell[]>(capacity_);
@@ -16,11 +32,31 @@ MotionTrace::MotionTrace(const std::string& path,double duration_s,size_t queue_
  file_<<",prepare_ms,compute_cpu_ms,postprocess_ms,result_lock_wait_ms,callback_lock_wait_ms,callback_lock_hold_ms,graph_ms";
  file_<<'\n';file_.flush();writer_=std::thread([this]{Write();});
 }
+/**
+ * @brief Release the resources owned by this MotionTrace instance.
+ */
 MotionTrace::~MotionTrace(){Stop();if(writer_.joinable())writer_.join();}
+/**
+ * @brief Submit a bounded work or diagnostic record without waiting for its eventual completion.
+ * @param[in] sample Sample value in the representation given by `const MotionTraceSample& sample`.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool MotionTrace::Submit(const MotionTraceSample& sample) {
  // Fixed-storage bounded MPSC queue, as used by ControlLatency. A consumer
  // copying a row can no longer cause a false timing gap through try_lock.
- struct Active {std::atomic<size_t>& n;Active(std::atomic<size_t>& v):n(v){n.fetch_add(1);}~Active(){n.fetch_sub(1);}} active(submitting_);
+ /**
+  * @brief Active state and value representation used by this component.
+  */
+ struct Active {std::atomic<size_t>& n;
+ /**
+  * @brief Construct Active from the supplied dependencies and initial configuration.
+  * @param v Counter incremented while a motion-trace submission is active. Initializes `n`.
+  */
+ Active(std::atomic<size_t>& v):n(v){n.fetch_add(1);}
+ /**
+  * @brief Release the resources owned by this Active instance.
+  */
+ ~Active(){n.fetch_sub(1);}} active(submitting_);
  if(!enabled())return false;
  const auto now=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
  int64_t zero=0;first_ns_.compare_exchange_strong(zero,now);
@@ -36,6 +72,9 @@ bool MotionTrace::Submit(const MotionTraceSample& sample) {
  }
  ++dropped_;return false;
 }
+/**
+ * @brief Drain retained records to the owned diagnostic output stream.
+ */
 void MotionTrace::Write() {
  file_<<std::setprecision(9);
  for(;;) {

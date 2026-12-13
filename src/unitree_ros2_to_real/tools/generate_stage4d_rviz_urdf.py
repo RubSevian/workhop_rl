@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file generate_stage4d_rviz_urdf.py
+# @brief Generate the RViz-only, install-space Go2 + RARS01 URDF derivative.
 """Generate the RViz-only, install-space Go2 + RARS01 URDF derivative.
 
 The authoritative topology is the generated combined URDF beside the MuJoCo
@@ -30,6 +32,10 @@ MOVABLE = {
 }
 
 
+## @brief Resolve package meshes for the generated RViz-only robot-description derivative.
+# @param visual URDF visual element whose mesh references are resolved for RViz output.
+# @return Ordered list of `visual`. The computed or retained `visuals` value.
+# @throws ValueError when the explicit error branch is reached.
 def mesh_replacements(visual):
     mesh = visual.find('./geometry/mesh')
     if mesh is None:
@@ -50,6 +56,9 @@ def mesh_replacements(visual):
     raise ValueError(f'No deterministic RViz mesh mapping for {filename}')
 
 
+## @brief Extract named links and joints to verify the generated visualization description chain.
+# @param root Parsed robot-description XML root element.
+# @return Tuple of `links`, `joints`.
 def topology(root):
     links = {element.get('name') for element in root.findall('link')}
     joints = {}
@@ -60,6 +69,13 @@ def topology(root):
     return links, joints
 
 
+## @brief Generate the RViz-only URDF derivative while preserving the original control description.
+# @param source Original diagnostic component or source-resource identity retained by the recorder.
+# @param output Explicit report or generated-description destination path.
+# @return Computed numeric value in the units of the corresponding input fields.
+# @throws RuntimeError when `link hierarchy changed while deriving RViz model`.
+# @throws RuntimeError when `joint set changed while deriving RViz model`.
+# @throws RuntimeError when the explicit error branch is reached.
 def generate(source, output):
     tree = ET.parse(source)
     root = tree.getroot()
@@ -99,6 +115,7 @@ def generate(source, output):
     return len(movable)
 
 
+## @brief Generate the requested RViz URDF derivative from the selected source robot description.
 def main():
     here = Path(__file__).resolve()
     workspace = here.parents[3]

@@ -1,3 +1,5 @@
+## @file collision_process_geometry_test.py
+# @brief Actual dense Coal checker across IPC, including production startup wiring.
 """Actual dense Coal checker across IPC, including production startup wiring.
 
 Preload is replaced by inert doubles; no camera, GPU model, ROS or SDK opens.
@@ -18,9 +20,13 @@ from mission.planning import Planning
 from mission.collision_process import CollisionProcess
 
 
+## @brief Verify that real geometry matches local and rejects stale scene.
 def test_real_geometry_matches_local_and_rejects_stale_scene():
     cfg=load(ROOT/'repos/rars01_graspnet/config/jetson_orin_nano.yaml',ROOT)
     cfg['physical_enabled']=False;cfg['compute']['collision_process']=True
+    ## @brief Supply the synthetic preload behavior used by this regression fixture; delegates to
+    #   `self.startup_checks.update`.
+    # @param report Diagnostic callback or explicit report path selected by the enclosing operation.
     def preload(self,report):
         self.startup_checks.update(dict.fromkeys(('geometry','camera','yolo','graspnet'),True))
         self.camera_mode='standby'

@@ -28,6 +28,28 @@ def reach_box():
 
 
 class ChristmasTests(unittest.TestCase):
+    def test_only_the_box_profile_can_start_without_graspnet(self):
+        from mission.startup import verified
+        checks = dict(geometry=True, camera=True, yolo=True, graspnet=False)
+        self.assertFalse(verified(checks))
+        self.assertFalse(verified(dict(checks, task_mode='grasp')))
+        checks['task_mode'] = 'christmas'
+        self.assertTrue(verified(checks))
+        for required in ('camera', 'geometry', 'yolo'):
+            self.assertFalse(verified({**checks, required: False}))
+
+    def test_camera_during_scan_and_box_approach(self):
+        from mission.camera_intent import camera_requested
+        status = dict(state='ARM_SCAN_POSE', pending=dict(kind='motion', operation='scan_pose'))
+        self.assertTrue(camera_requested(status))
+        status['task_mode'] = 'christmas'
+        self.assertFalse(camera_requested(status))
+        status.update(state='ARM_SEARCH', pending=dict(kind='compute', operation='box_approach'))
+        self.assertTrue(camera_requested(status))
+        status['pending']['kind'] = 'motion'
+        self.assertFalse(camera_requested(status))
+        self.assertFalse(camera_requested(dict(task_mode='christmas', state='BOX_PUSH_READY')))
+
     def test_waits_for_explicit_request_and_ignores_map_goal(self):
         f = fixture()
         f.tick()

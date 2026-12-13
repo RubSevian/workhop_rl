@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+## @file build_r1.sh
+# @brief Build the explicitly selected Jazzy R1 interface/controller packages.
 set -eo pipefail
 R1_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$R1_ROOT/repos/workhop_rl/jazzy_setup.sh"

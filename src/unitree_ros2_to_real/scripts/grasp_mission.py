@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file grasp_mission.py
+# @brief Non-RT coordinator. The only motion effect goes to the existing arm owner.
 """Non-RT coordinator. The only motion effect goes to the existing arm owner."""
 import json
 from mission.plan_wire import encode_plan
@@ -10,7 +12,7 @@ import uuid
 import yaml
 import numpy as np
 import rclpy
-from rclpy.node import Node
+from mission.ros_node import MissionNode as Node
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
@@ -24,7 +26,7 @@ from mission.status_codec import decode_status
 from mission.input_diagnostics import InputDiagnostics
 from mission.subscription_batch import take_batch, dispatch_pending
 from mission.native_leg_input import NativeLegInput
-from mission.arm_fast_state import to_mapping
+from mission.arm_fast_state import to_mapping_batch
 from mission.leg_state_reader import LegStateReader
 from mission.ros_scene import ROSBodySource, report_scene
 from mission.config import apply_operator_trial, load, blockers, physical_retreat_qualified
@@ -33,7 +35,17 @@ from mission.health_contract import source_ttl,CONTROLLED_HOME_PHASES
 from mission.short_journal import make_short_journal
 from mission.stop_home import HomeDispatch,home_dispatch_blocker,home_deadline,home_result_fits
 
+## @brief Supervise the mission through existing owner interfaces and original source freshness leases.
 class Coordinator(Node):
+    ## @brief Create the coordinator subscriptions, owner service clients and bounded scene/health state.
+    # @details Uses existing ROS endpoints `/go2/mission/status`, `/go2/mission/health`,
+    #   `/rars01/mission/compute`, `/rars01/mission/trajectory`, `/goal_point`,
+    #   `/go2/mission/return_to_start`, `/rars01/mission/cancel_manipulation`,
+    #   `/go2/mission/cancel_navigation`, `/go2/mission/invalidate_navigation_goal`,
+    #   `/rars01/control/return_home`, `/rars01/mission/computed`, `/rars01/mission/compute_receipt`,
+    #   `/go2/scene/leg_samples`, `/lowstate`, `/state_estimation`.
+    # @throws ValueError when `invalid test_mode`.
+    # @throws ValueError when `ARM_STATE_TRANSPORT`.
     def __init__(self):
         super().__init__('go2_grasp_mission')
         self.input_diagnostics=InputDiagnostics();self.stale_fault_reported=False
@@ -55,7 +67,7 @@ class Coordinator(Node):
         self.grip_observer=None;self.grip_log=None;self.grip_error=''
         # Diagnostics are isolated: setup or recording failure never changes readiness.
         try:
-            observation=self.cfg.get('gripper_observation',{})
+            observation=self.cfg['gripper_observation']
             if observation.get('enabled'):
                 from mission.gripper_observation import GripperObservation,ObservationLog
                 sdk=yaml.safe_load(Path(self.cfg['paths']['sdk_config']).read_text())
@@ -85,42 +97,51 @@ class Coordinator(Node):
         self.gids={};self.gid_since={};self.base_stamp=0;self.stop_home=None;self.stop_home_attempted=False;self.cancel_future=None;self.owner_cancel_ack=False
         self.home_dispatch=HomeDispatch();self.stop_home_status=None;self.stop_home_result='';self.cancel_retry_at=0.
         graph_topics=[*self.topics.values(),'/rars01/mission/computed','/rars01/mission/compute_receipt',
-            '/state_estimation','/go2/scene/leg_samples' if self.cfg['frames'].get('leg_state_transport','raw')=='native_batch' else '/lowstate']
-        self.publisher_cache=EndpointCache(graph_topics,self.cfg['execution'].get('coordinator_publisher_check_max_age_s',1.))
+            '/state_estimation','/go2/scene/leg_samples' if self.cfg['frames']['leg_state_transport']=='native_batch' else '/lowstate']
+        self.publisher_cache=EndpointCache(graph_topics,self.cfg['execution']['coordinator_publisher_check_max_age_s'])
         self.refresh_publisher_cache()
-        self.create_timer(self.cfg['execution'].get('coordinator_publisher_check_period_s',.1),self.refresh_publisher_cache)
+        self.prioritized_graph_refresh=(self.cfg['execution']['coordinator_publisher_check_period_s'],self.refresh_publisher_cache)
         self.status_subscriptions={}
         for name,topic in self.topics.items():
             kind=String
             if name=='owner' and self.arm_state_transport=='typed':
                 from rars01_state_interfaces.msg import ArmFastState
                 kind=ArmFastState
-            depth=self.cfg['frames'].get('arm_history_depth',1) if name=='owner' else 1
+            depth=self.cfg['frames']['arm_history_depth'] if name=='owner' else 1
             subscription=self.create_subscription(kind,topic,lambda msg,info,n=name:self.observe(n,msg,info),depth)
             self.status_subscriptions[name]=subscription
             if name=='owner':self.owner_subscription=subscription
-        self.create_subscription(String,'/rars01/mission/computed',self.result,1)
-        self.create_subscription(String,'/rars01/mission/compute_receipt',self.compute_receipt,10)
+        self.compute_result_subscription=self.create_subscription(String,'/rars01/mission/computed',self.result,1)
+        self.compute_receipt_subscription=self.create_subscription(String,'/rars01/mission/compute_receipt',self.compute_receipt,10)
         self.native_leg_input=None
-        if self.cfg['frames'].get('leg_state_transport','raw')=='native_batch':
+        if self.cfg['frames']['leg_state_transport']=='native_batch':
             from go2_scene_interfaces.msg import SceneLegBatch
             self.native_leg_input=NativeLegInput(self.scene_buffer,self.cfg)
             self.native_leg_subscription=self.create_subscription(SceneLegBatch,'/go2/scene/leg_samples',self.leg_batch,32)
         else:
             self.create_subscription(LowState,'/lowstate',self.legs,qos_profile_sensor_data,raw=True)
         self.odometry_subscription=self.create_subscription(Odometry,'/state_estimation',self.base,
-            QoSProfile(depth=self.cfg['frames'].get('scene_receive_depth',32),reliability=ReliabilityPolicy.BEST_EFFORT))
-        self.create_timer(self.cfg['execution']['tick_s'],self.tick)
+            QoSProfile(depth=self.cfg['frames']['scene_receive_depth'],reliability=ReliabilityPolicy.BEST_EFFORT))
+        self.prioritized_tick_period_s=self.cfg['execution']['tick_s']
         self.get_logger().info('Mission preloaded DISARMED; physical blockers: '+', '.join(self.blockers))
 
+    ## @brief Read publisher endpoints from the bounded graph cache rather than querying DDS in every
+    #   callback.
+    # @param topic_name ROS topic name used for cached publisher-identity lookup.
+    # @param no_mangle Whether the underlying graph lookup should retain an unmangled ROS topic name.
+    # @return The selected success/available result or the explicit fallback from the conditional branch.
     def get_publishers_info_by_topic(self,topic_name,no_mangle=False):
         # Only the refresh timer queries DDS. All admission paths retain GIDs.
         cache=getattr(self,'publisher_cache',None)
         return () if cache is None or no_mangle else cache.endpoints(topic_name,time.monotonic_ns())
 
+    ## @brief Count cached publishers for a mission-owned topic.
+    # @param topic_name ROS topic name used for cached publisher-identity lookup.
+    # @return Computed numeric value in the units of the corresponding input fields.
     def count_publishers(self,topic_name):
         return len(self.get_publishers_info_by_topic(topic_name))
 
+    ## @brief Refresh the graph evidence used to require one publisher per authoritative input.
     def refresh_publisher_cache(self):
         self.publisher_cache.refresh(lambda topic:super(Coordinator,self).get_publishers_info_by_topic(topic))
         for name,topic in self.topics.items():
@@ -142,6 +163,11 @@ class Coordinator(Node):
             response.success,response.message=self.engine.start_box(time.monotonic())
         return response
 
+
+    ## @brief Handle an explicit operator return request through the mission return state machine.
+    # @param request Identified compute/service request for the current operation.
+    # @param response Service response populated with the operation acceptance and diagnostic text.
+    # @return The computed or retained `response` value.
     def return_to_start(self, request, response):
         if not self.physical or self.blockers:
             response.success=False;response.message='RETURN_PHYSICAL_NOT_READY';return response
@@ -155,6 +181,13 @@ class Coordinator(Node):
         response.success,response.message=self.engine.return_navigation.request(self.engine,time.monotonic())
         return response
 
+    ## @brief Decode and admit one producer status without replacing its source timestamp.
+    # @param name Source, topic, operation or field identifier selecting the retained state entry.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `data`.
+    # @param info Middleware message metadata used for producer identity or source diagnostics.
+    # @throws ValueError when `oversized input`.
+    # @throws ValueError when `status must be a mapping`.
     def observe(self,name,msg,info):
         callback_cpu=time.thread_time()
         started=time.monotonic();value=None;outcome='decode_error';publisher_count=None;parse_error=None
@@ -177,8 +210,8 @@ class Coordinator(Node):
             # NAV and perception are JSON producers; C++ arm/R3 use flow YAML.
             owner_values=[]
             if name=='owner':
-                batch=take_batch(getattr(self,'owner_subscription',None),msg,self.cfg['frames'].get('arm_history_depth',1))
-                owner_values=[to_mapping(m) if typed else decode_status(m.data) for m in batch]
+                batch=take_batch(getattr(self,'owner_subscription',None),msg,self.cfg['frames']['arm_history_depth'])
+                owner_values=to_mapping_batch(batch) if typed else [decode_status(m.data) for m in batch]
                 value=owner_values[-1]
             else:value=json.loads(msg.data) if name in ('nav','perception') else decode_status(msg.data)
             if not isinstance(value,dict):raise ValueError('status must be a mapping')
@@ -220,6 +253,9 @@ class Coordinator(Node):
                     journal.put('mission_input_timing',source=name,started_ns=int(started*1e9),
                         wall_s=ended-started,thread_cpu_s=time.thread_time()-callback_cpu,outcome=outcome)
 
+    ## @brief Project measured gripper feedback into the informational observation stream.
+    # @param owner Measured arm-owner status, including feedback validity, sessions and grip evidence.
+    #   Reads `get`.
     def observe_gripper(self, owner):
         try:
             if self.grip_observer is not None:
@@ -232,6 +268,9 @@ class Coordinator(Node):
                     self.grip_log.put(row)
         except Exception as error:self.grip_error=str(error)
 
+    ## @brief Close bounded diagnostic workers before releasing this ROS node.
+    # @return The result produced by `super().destroy_node` after the preceding validation/projection
+    #   steps.
     def destroy_node(self):
         journal=getattr(self,'short_journal',None)
         if journal is not None:
@@ -239,6 +278,8 @@ class Coordinator(Node):
         if self.grip_log is not None:self.grip_log.close()
         return super().destroy_node()
 
+    ## @brief Drain a bounded typed leg-state batch while retaining causal measurement stamps.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative.
     def leg_batch(self,msg):
         if self.count_publishers('/go2/scene/leg_samples')!=1:return
         latest=None
@@ -251,6 +292,8 @@ class Coordinator(Node):
             stamp,q=latest
             self.engine.observe('legs',dict(observed_ns=stamp,q=list(q)),time.monotonic())
 
+    ## @brief Update the scene with measured leg joints from the original feedback frame.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative.
     def legs(self,msg):
         if self.count_publishers('/lowstate')!=1:return
         try:tick,q=self.leg_reader.read(msg)
@@ -262,15 +305,22 @@ class Coordinator(Node):
         except ValueError:return
         self.engine.observe('legs',dict(observed_ns=stamp,q=q),time.monotonic())
 
+    ## @brief Admit a measured body pose and retain its localization identity.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative.
     def base(self,msg):
         self.body_source.push_batch(self.odometry_subscription,msg)
 
+    ## @brief Select a coherent measured scene for readiness and mission decisions.
     def refresh_scene(self):
+        timing=TickTiming() if getattr(self,'short_journal',None) is not None else None
         try:
             bodies=self.body_source.select_many(self.engine.inputs.get('nav',{}).get('session_id',''))
             self.scene_buffer.bodies.extend(bodies)
+            if timing is not None:timing.mark('body_pairs')
             dispatch_pending(self.owner_subscription,lambda msg:self.observe('owner',msg,None))
+            if timing is not None:timing.mark('owner_updates')
             scene=self.scene_buffer.snapshot(time.monotonic_ns())
+            if timing is not None:timing.mark('joint_selection')
             body=scene.body
             rotation=Rotation.from_matrix(np.asarray(body.map_body)[:3,:3])
             tilt=float(np.arccos(np.clip(rotation.as_matrix()[2,2],-1,1)))
@@ -284,7 +334,13 @@ class Coordinator(Node):
             if self.body_source.provider.fault and self.engine.state not in ('IDLE',*TERMINAL):
                 self.engine.cancel(time.monotonic(),str(error),True)
         report_scene(self,self.scene_error or 'READY')
+        if timing is not None:
+            timing.mark('observations_and_report')
+            self.scene_stage_timing=timing.stages
 
+    ## @brief Match a planning receipt to the current pending request and record transport admission.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `data`.
     def compute_receipt(self,msg):
         if not self.physical or self.blockers or self.count_publishers('/rars01/mission/compute_receipt')!=1:return
         try:
@@ -294,6 +350,9 @@ class Coordinator(Node):
                 self.short_journal.put('compute_receipt',receipt=ack,handled=handled)
         except (ValueError,KeyError,TypeError):return
 
+    ## @brief Decode a completed planning result and dispatch it only to its still-current request.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `data`.
     def result(self,msg):
         if not self.physical or self.blockers:return
         if self.count_publishers('/rars01/mission/computed')!=1:return
@@ -334,39 +393,19 @@ class Coordinator(Node):
                 else:self.get_logger().warning(text)
         except (ValueError,TypeError,KeyError):self.engine.cancel(time.monotonic(),'INVALID_COMPUTE_RESULT',True)
 
-    def tick(self):
-        timing=TickTiming(scheduling=getattr(self,'short_journal',None) is not None)
-        tick_started=time.monotonic();self.input_diagnostics.tick(tick_started)
-        # Drain bounded queued source samples, never relax a freshness limit.
-        for name,subscription in self.status_subscriptions.items():
-            dispatch_pending(subscription,lambda msg,n=name:self.observe(n,msg,None))
-            timing.mark("input_"+name)
-        if self.native_leg_input is not None:
-            dispatch_pending(self.native_leg_subscription,self.leg_batch)
-        timing.mark("legs")
-        dispatch_pending(self.odometry_subscription,self.base)
-        timing.mark("odometry")
-        dispatch_pending(self.body_source.listener.tf_sub,self.body_source.listener.callback)
-        timing.mark("tf")
-        self.refresh_scene()
-        timing.mark("scene")
-        # Scene/TF batch processing may outlast a status lease. Consume samples
-        # that actually arrived during that work before deciding freshness.
-        # Keep producer stamps, graph identity and the normal callback checks.
-        for name,subscription in self.status_subscriptions.items():
-            dispatch_pending(subscription,lambda msg,n=name:self.observe(n,msg,None))
-        timing.mark("input_recheck")
-        now=time.monotonic();e=self.engine
-        effects=e.step(now,self.get_clock().now().nanoseconds) if self.physical and not self.blockers else e.drain()
-        timing.mark('engine_step')
-        journal=getattr(self,'short_journal',None)
-        if e.stale_input_diagnostic is not None and not self.stale_fault_reported:
-            detail=e.stale_input_diagnostic
-            detail['callbacks']=self.input_diagnostics.snapshot(now)
-            detail['scene_refresh_elapsed_s']=now-tick_started
-            detail['session_id']=e.session
-            self.get_logger().error('STALE_INPUT_DIAGNOSTIC '+json.dumps(detail,allow_nan=False))
-            self.stale_fault_reported=True
+    ## @brief Publish a new readiness decision from current original source leases.
+    # @param timing Local wall/thread-CPU measurements and original health publication stamps.
+    # @param stage Planning/health stage label retained in diagnostics.
+    # @return Tuple of `now`, `ready`.
+    def publish_health(self,timing,stage=''):
+        """Publish a new readiness decision from the original source leases.
+
+        This does not step the FSM, dispatch motion or renew input timestamps.
+        The decision timestamp precedes checking/encoding/publishing, so work
+        or descheduling inside this method remains part of its age.
+        """
+        e=self.engine;journal=getattr(self,'short_journal',None)
+        prefix=(stage+'_') if stage else ''
         now=time.monotonic() # Readiness uses current time after engine/diagnostics work.
         r3=e.inputs.get('r3',{})
         stop_phase=(e.fresh('r3',now) and r3.get('state')=='CONTROLLED_STOP'
@@ -390,7 +429,7 @@ class Coordinator(Node):
             self.get_logger().info('MISSION_READINESS '+json.dumps(detail,ensure_ascii=False))
             if journal is not None:journal.put('readiness_change',**detail)
             self.last_readiness_blockers=list(readiness_blockers)
-        timing.mark('readiness')
+        timing.mark(prefix+'readiness')
         health=dict(observed_ns=int(now*1e9),session_id=e.session,
                     navigation_session_id=e.inputs.get('nav',{}).get('session_id',''),
                     goal_revision=e.revision,phase=e.state,ready=bool(ready),physical=bool(self.physical),base_locked=e.state in ARM_PHASES|TERMINAL,blockers=self.blockers,
@@ -407,9 +446,86 @@ class Coordinator(Node):
                       arm_home_ready=e.fresh('owner',now) and e.inputs.get('owner',{}).get('arm_home_ready') is True)
         timing.health_observed_ns=health['observed_ns']
         health_message=String(data=json.dumps(health))
-        timing.mark('health_encode')
+        timing.mark(prefix+'health_encode')
         self.health_pub.publish(health_message)
-        timing.mark('health_publish')
+        timing.mark(prefix+'health_publish')
+        self._last_health_decision_ns=health['observed_ns']
+        timing.health_samples.append(dict(observed_ns=health['observed_ns'],stage=stage or 'engine',ready=bool(ready)))
+        return now,ready
+
+    ## @brief Yield a long coordinator tick to fresh supervision without a cached background keepalive.
+    # @param timing Local wall/thread-CPU measurements and original health publication stamps.
+    # @param stage Planning/health stage label retained in diagnostics.
+    def health_checkpoint(self,timing,stage):
+        """Yield long non-RT work to fresh supervision on this same executor.
+
+        Check between bounded batches. Never run a background keepalive against
+        cached permission. Each due checkpoint consumes the ordinary callbacks,
+        refreshes a due graph observation, then reruns the same readiness gates.
+        A single blocking operation can still expire the independent watchdog.
+        """
+        now_ns=time.monotonic_ns()
+        period_ns=round(self.cfg['execution']['mission_health_ttl_s']*1e9/5)
+        previous=getattr(self,'_last_health_decision_ns',None)
+        if previous is not None and 0<=now_ns-previous<period_ns:return
+        graph=getattr(self,'prioritized_graph_refresh',None)
+        if graph is not None:
+            observation=self.publisher_cache.observation
+            if observation is None or now_ns-observation[0]>=round(graph[0]*1e9):graph[1]()
+        for name,subscription in self.status_subscriptions.items():
+            dispatch_pending(subscription,lambda msg,n=name:self.observe(n,msg,None))
+        timing.mark(stage+'_health_inputs')
+        self.publish_health(timing,stage)
+
+    ## @brief Drain bounded input work, refresh supervision and advance the non-actuator mission engine.
+    def tick(self):
+        timing=TickTiming(scheduling=getattr(self,'short_journal',None) is not None)
+        tick_started=time.monotonic();self.input_diagnostics.tick(tick_started)
+        # Drain bounded queued source samples, never relax a freshness limit.
+        for name,subscription in self.status_subscriptions.items():
+            dispatch_pending(subscription,lambda msg,n=name:self.observe(n,msg,None))
+            timing.mark("input_"+name)
+        self.health_checkpoint(timing,'after_inputs')
+        # A ready answer must not sit behind scene/TF history work. Receipts
+        # and results retain their producer stamps and normal identity checks.
+        dispatch_pending(getattr(self,'compute_receipt_subscription',None),lambda msg:self.compute_receipt(msg))
+        dispatch_pending(getattr(self,'compute_result_subscription',None),lambda msg:self.result(msg))
+        timing.mark('compute_early')
+        self.health_checkpoint(timing,'after_compute_early')
+        if self.native_leg_input is not None:
+            dispatch_pending(self.native_leg_subscription,self.leg_batch)
+        timing.mark("legs")
+        self.health_checkpoint(timing,'after_legs')
+        dispatch_pending(self.odometry_subscription,self.base)
+        timing.mark("odometry")
+        self.health_checkpoint(timing,'after_odometry')
+        dispatch_pending(self.body_source.listener.tf_sub,self.body_source.listener.callback)
+        timing.mark("tf")
+        self.health_checkpoint(timing,'after_tf')
+        self.refresh_scene()
+        timing.mark("scene")
+        self.health_checkpoint(timing,'after_scene')
+        # Scene/TF batch processing may outlast a status lease. Consume samples
+        # that actually arrived during that work before deciding freshness.
+        # Keep producer stamps, graph identity and the normal callback checks.
+        for name,subscription in self.status_subscriptions.items():
+            dispatch_pending(subscription,lambda msg,n=name:self.observe(n,msg,None))
+        dispatch_pending(getattr(self,'compute_receipt_subscription',None),lambda msg:self.compute_receipt(msg))
+        dispatch_pending(getattr(self,'compute_result_subscription',None),lambda msg:self.result(msg))
+        timing.mark("input_recheck")
+        self.health_checkpoint(timing,'after_input_recheck')
+        now=time.monotonic();e=self.engine
+        effects=e.step(now,self.get_clock().now().nanoseconds) if self.physical and not self.blockers else e.drain()
+        timing.mark('engine_step')
+        journal=getattr(self,'short_journal',None)
+        if e.stale_input_diagnostic is not None and not self.stale_fault_reported:
+            detail=e.stale_input_diagnostic
+            detail['callbacks']=self.input_diagnostics.snapshot(now)
+            detail['scene_refresh_elapsed_s']=now-tick_started
+            detail['session_id']=e.session
+            self.get_logger().error('STALE_INPUT_DIAGNOSTIC '+json.dumps(detail,allow_nan=False))
+            self.stale_fault_reported=True
+        now,ready=self.publish_health(timing)
         if journal is not None:journal.transition(e,now)
         # X uses checked HOME, or the measured confirmed-scan HOME policy.
         # Owner acknowledges the HOME request, while R3 still waits for measured
@@ -460,6 +576,11 @@ class Coordinator(Node):
                 self.get_logger().info('STOP_HOME '+json.dumps(detail,ensure_ascii=False))
                 if journal is not None:journal.put('stop_home',**detail)
         for kind,data in effects:
+            if kind in ('compute','trajectory') and not e.effect_current(kind,data):
+                # A result ingested earlier in this tick may have lost its
+                # pending request during the subsequent health/scene checks.
+                if journal is not None:journal.put('effect_discarded',kind=kind,request_id=data.get('id'),reason='PENDING_REQUEST_REVOKED')
+                continue
             if kind=='invalidate_navigation_goal':
                 if self.invalidate_nav.service_is_ready():self.invalidate_nav.call_async(Trigger.Request())
             elif kind=='cancel_navigation':
@@ -483,6 +604,8 @@ class Coordinator(Node):
                 elif kind=='trajectory':self.trajectory_pub.publish(String(data=encode_plan(data)))
             else:e.cancel(now,'MISSION_HEALTH_INVALID',True)
         timing.mark('effects_and_home')
+        self.health_checkpoint(timing,'after_effects_and_home')
+        now=time.monotonic()
         status=e.status(now)
         status['localization_diagnostics']=dict(tf_pair=dict(self.body_source.diagnostics),streams=self.scene_buffer.diagnostics(time.monotonic_ns()))
         status['callback_timing']=dict(tick_gap_s=self.input_diagnostics.tick_gap_s,
@@ -498,15 +621,17 @@ class Coordinator(Node):
         status['gripper_collision_policy']=dict(model='open_gripper_approximation',
             actual_opening_collision_free_guaranteed=False,
             retreat_physical_clearance_qualified=physical_retreat_qualified(self.cfg['collision']))
-        status['payload_collision_enabled']=self.cfg['collision'].get('payload_enabled',True)
-        status['environment_collision_enabled']=self.cfg['collision'].get('environment_enabled',True)
+        status['payload_collision_enabled']=self.cfg['collision']['payload_enabled']
+        status['environment_collision_enabled']=self.cfg['collision']['environment_enabled']
         if self.blockers or not self.physical:
             status.update(state='BLOCKED',reason='PHYSICAL_NOT_READY',blockers=self.blockers+([] if self.physical else ['read_only_launch']))
         status_message=String(data=json.dumps(status))
         timing.mark('status_encode')
         self.status_pub.publish(status_message)
+        self.health_checkpoint(timing,'after_status')
         timing.finish(self)
 
+## @brief Run the coordinator through the shared bounded ROS startup and cleanup adapter.
 def main():
     from mission.ros_main import spin
     spin(Coordinator)

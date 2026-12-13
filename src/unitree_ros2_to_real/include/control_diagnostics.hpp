@@ -1,3 +1,7 @@
+/**
+ * @file control_diagnostics.hpp
+ * @brief Control diagnostics interfaces, state and value helpers.
+ */
 #pragma once
 
 #include "operation_profile.hpp"
@@ -13,6 +17,9 @@
 namespace sim2real {
 // Capture owned values while holding the control mutex; format and publish
 // afterwards. No references to the live supervisor escape the capture.
+/**
+ * @brief Control diagnostics state and value representation used by this component.
+ */
 class ControlDiagnostics {
  public:
   using Value = std::variant<bool, int64_t, uint64_t, double, std::string,
@@ -22,6 +29,12 @@ class ControlDiagnostics {
   // headroom without dropping fields or weakening any control deadline.
   static constexpr size_t capacity = 192;
 
+  /**
+   * @brief Capture one named diagnostic value in the bounded, owned snapshot.
+   * @param[in] key Stable diagnostic key whose character storage outlives the snapshot.
+   * @param value Value copied or moved into snapshot storage; live-state references are not retained.
+   * @throws std::length_error If the snapshot capacity has been reached.
+   */
   template<class T> void Add(const char* key, T&& value) {
     if (size_ == capacity) throw std::length_error("control diagnostic capacity exceeded");
     using U = std::remove_cvref_t<T>;
@@ -35,6 +48,11 @@ class ControlDiagnostics {
     else field.value = std::forward<T>(value);
   }
 
+  /**
+   * @brief Format the retained evidence as a serialized diagnostic value.
+   * @return The result of `output.c_str()`.
+   * @throws std::runtime_error when its explicit validation or runtime guard fails.
+   */
   std::string Serialize() const {
     YAML::Emitter output;
     output << YAML::Flow << YAML::BeginMap;
@@ -73,6 +91,9 @@ class ControlDiagnostics {
   }
 
  private:
+  /**
+   * @brief Field state and value representation used by this component.
+   */
   struct Field { const char* key = nullptr; Value value = false; };
   std::array<Field, capacity> fields_{};
   size_t size_ = 0;

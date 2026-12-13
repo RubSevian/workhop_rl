@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file validate_go2_rars01_model.py
+# @brief Validate mesh conversion and training-URDF dynamics independently.
 """Validate mesh conversion and training-URDF dynamics independently."""
 
 from __future__ import annotations
@@ -24,10 +26,18 @@ GRIPPER = ("gripper_left_joint", "gripper_right_joint")
 MOVABLE = LEG_DDS + ARM + GRIPPER
 
 
+## @brief Parse a whitespace-separated numeric vector or use the supplied default when the attribute is
+#   absent.
+# @param text Optional whitespace-separated numeric attribute text.
+# @param default Fallback numeric vector used only when text is None.
+# @return NumPy vector parsed from text or copied from the supplied fallback values.
 def vector(text: str | None, default: tuple[float, ...]) -> np.ndarray:
     return np.asarray(default if text is None else [float(value) for value in text.split()])
 
 
+## @brief Compose the URDF roll/pitch/yaw rotation as Rz times Ry times Rx.
+# @param rpy Three URDF roll, pitch and yaw angles in radians.
+# @return 3x3 rotation matrix for the URDF XYZ roll/pitch/yaw convention.
 def rpy_matrix(rpy: np.ndarray) -> np.ndarray:
     roll, pitch, yaw = rpy
     cr, sr = math.cos(roll), math.sin(roll)
@@ -39,18 +49,32 @@ def rpy_matrix(rpy: np.ndarray) -> np.ndarray:
     return rz @ ry @ rx
 
 
+## @brief Convert a MuJoCo scalar-first quaternion into its 3x3 rotation matrix.
+# @param quaternion MuJoCo rotation quaternion ordered (w,x,y,z).
+# @return 3x3 rotation matrix produced by MuJoCo from the scalar-first quaternion.
 def quaternion_matrix(quaternion: np.ndarray) -> np.ndarray:
     output = np.empty(9, dtype=np.float64)
     mujoco.mju_quat2Mat(output, np.asarray(quaternion, dtype=np.float64))
     return output.reshape(3, 3)
 
 
+## @brief Assert scalar/array parity using the caller's absolute and relative tolerances and diagnostic
+#   label.
+# @param label Diagnostic name included in a failed parity assertion.
+# @param actual Generated scalar or array, in the same units/shape as expected.
+# @param expected Canonical source scalar or array used as the parity reference.
+# @param atol Absolute comparison tolerance in the compared quantity's units.
+# @param rtol Dimensionless relative comparison tolerance.
+# @throws AssertionError when the explicit error branch is reached.
 def require_close(label: str, actual: np.ndarray | float, expected: np.ndarray | float,
                   atol: float = 1.0e-8, rtol: float = 5.0e-6) -> None:
     if not np.allclose(actual, expected, atol=atol, rtol=rtol):
         raise AssertionError(f"{label}: actual={actual!r}, expected={expected!r}")
 
 
+## @brief Map canonical joint names to the actuator names checked by the model ABI validator.
+# @param joint_name Canonical movable joint name from the expected leg/arm/gripper ABI.
+# @return Stable actuator name expected in the checked 12-leg/6-arm/2-gripper ordering.
 def actuator_name(joint_name: str) -> str:
     if joint_name in LEG_DDS:
         return joint_name.removesuffix("_joint")
@@ -59,6 +83,14 @@ def actuator_name(joint_name: str) -> str:
     return f"{joint_name}_motor"
 
 
+## @brief Require 11 passing high-detail OBJ conversion records and reject runtime STL or absolute mesh
+#   paths.
+# @param model_root Generated model directory with conversion report, MJCF, derivatives and RARS01 assets.
+# @return Mapping with unique_meshes and mount_faces counts after all stored conversion and runtime-path
+#   assertions pass.
+# @throws AssertionError when `conversion report must contain 11 passing unique meshes`.
+# @throws AssertionError when the explicit error branch is reached.
+# @throws AssertionError when `arm_mount_link regression mesh is no longer above the STL limit`.
 def validate_meshes(model_root: Path) -> dict[str, int]:
     report_path = model_root / "MESH_CONVERSION_REPORT.json"
     report = json.loads(report_path.read_text(encoding="utf-8"))
@@ -88,6 +120,9 @@ def validate_meshes(model_root: Path) -> dict[str, int]:
     return {"unique_meshes": len(records), "mount_faces": int(mount["source_faces"])}
 
 
+## @brief Read URDF mass/COM and rotate its full inertia tensor into the link frame.
+# @param inertial Parsed URDF inertial element with mass, inertia tensor and optional origin.
+# @return Tuple (mass in kilograms, link-frame COM in metres, link-frame 3x3 inertia tensor in kg*m^2).
 def source_inertia(inertial: ET.Element) -> tuple[float, np.ndarray, np.ndarray]:
     origin = inertial.find("origin")
     xyz = vector(origin.get("xyz") if origin is not None else None, (0.0, 0.0, 0.0))
@@ -103,6 +138,14 @@ def source_inertia(inertial: ET.Element) -> tuple[float, np.ndarray, np.ndarray]
     return mass, xyz, rotation @ matrix @ rotation.T
 
 
+## @brief Require the validator's 5-millisecond/27-position/26-velocity/20-actuator model contract and URDF
+#   dynamics/ABI parity.
+# @param urdf_path Canonical training URDF supplying link inertias, frame origins, joint axes and bounds.
+# @param scene_path Compiled MuJoCo scene checked against the validator's fixed dynamics and sensor-order
+#   contract.
+# @return Compiled MuJoCo scene model after dimensions, timestep, inertia, frame, joint, actuator and
+#   legacy sensor-order assertions pass.
+# @throws AssertionError when the explicit error branch is reached.
 def validate_dynamics(urdf_path: Path, scene_path: Path) -> mujoco.MjModel:
     urdf_root = ET.parse(urdf_path).getroot()
     model = mujoco.MjModel.from_xml_path(str(scene_path))
@@ -187,6 +230,9 @@ def validate_dynamics(urdf_path: Path, scene_path: Path) -> mujoco.MjModel:
     return model
 
 
+## @brief Validate generated mesh assets and the compiled scene against the selected training URDF, then
+#   print parity results.
+# @return Zero after mesh conversion and dynamics parity checks succeed.
 def main() -> int:
     tool_dir = Path(__file__).resolve().parent
     workhop_root = tool_dir.parents[2]

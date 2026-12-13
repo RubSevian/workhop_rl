@@ -1,3 +1,5 @@
+## @file system_output_lifecycle_test.py
+# @brief Check actual node transport wiring; never creates a ROS or LowCmd publisher.
 """Check actual node transport wiring; never creates a ROS or LowCmd publisher."""
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
@@ -15,7 +17,7 @@ assert 'motor_power_off_confirmed' in s and 'lowcmd_lease_present' in s
 print('PASS node stop/publisher/lease/ack and foreign-owner/acquire/create order, immutable trial/status/generation guards')
 
 import yaml
-for name in ('config/go2_rars01_real.yaml', 'config/profiles/go2_rars01_commissioning.yaml'):
+for name in ('tests/fixtures/r3_baseline/baseline_input.yaml', 'config/profiles/go2_rars01_commissioning.yaml'):
     r=yaml.safe_load((root/name).read_text())['real_deployment']['r3_commissioning']
     assert r['controlled_stop']['lie_down_trial'] is False
     assert r['lie_down']['operator_validated'] is False

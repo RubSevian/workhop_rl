@@ -1,3 +1,7 @@
+/**
+ * @file safety_io.cpp
+ * @brief Safety io component implementation and executable support.
+ */
 #include "safety_io.hpp"
 #include <cmath>
 #include <cstring>
@@ -13,16 +17,41 @@ static_assert(sizeof(unitree::common::REMOTE_DATA_RX)==40);
 static_assert(offsetof(unitree::common::xRockerBtnDataStruct,btn)==2);
 static_assert(offsetof(unitree::common::xRockerBtnDataStruct,lx)==4);
 namespace {
+/**
+ * @brief Require original evidence age to be nonnegative and within the seconds timeout.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @param[in] stamp Stamp value in the representation given by `SafetyTime stamp`.
+ * @param[in] timeout Configured timeout in the duration type or units of this interface.
+ * @return The result of `age>=0 && age<=timeout`.
+ */
 bool FreshAge(SafetyTime now, SafetyTime stamp, double timeout) {
  const double age=std::chrono::duration<double>(now-stamp).count();
  return age>=0 && age<=timeout;
 }
+/**
+ * @brief Load a named finite strictly positive scalar from YAML.
+ * @param[in] value Value value in the representation given by `double value`.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ */
 void Positive(double value) {
  if(!std::isfinite(value)||value<=0) throw std::invalid_argument("Timeout/hold must be finite and positive");
 }
 constexpr std::array<const char*,16> buttons{"R1","L1","start","select","R2","L2","F1","F2","A","B","X","Y","up","right","down","left"};
 }
+/**
+ * @brief Construct RemoteSafety from the supplied dependencies and initial configuration.
+ * @param[in] hold_s Time value in seconds used for hold.
+ * @param[in] stale_s Time value in seconds used for stale.
+ */
 RemoteSafety::RemoteSafety(double hold_s,double stale_s):hold_s_(hold_s),stale_s_(stale_s) { Positive(hold_s);Positive(stale_s); }
+/**
+ * @brief Validate and retain a newly received input while preserving ordering information.
+ * @param[in] raw Raw value in the representation given by `std::span<const uint8_t> raw`.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return Current `valid_` value.
+ */
 bool RemoteSafety::Receive(std::span<const uint8_t> raw,SafetyTime now) {
  if(seen_ && (!valid_ || !FreshAge(now,stamp_,stale_s_))) holding_=false;
  seen_=true; stamp_=now; valid_=false;
@@ -51,6 +80,12 @@ bool RemoteSafety::Receive(std::span<const uint8_t> raw,SafetyTime now) {
  status_.takeover_request_latched=fired_;
  return valid_;
 }
+/**
+ * @brief Re-evaluate remote age and consume a fresh qualified held takeover chord once.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool RemoteSafety::Poll(SafetyTime now) {
  status_.remote_age_ms=seen_?std::chrono::duration<double,std::milli>(now-stamp_).count():-1;
  status_.remote_valid=seen_&&valid_&&FreshAge(now,stamp_,stale_s_);
@@ -65,6 +100,11 @@ bool RemoteSafety::Poll(SafetyTime now) {
  status_.takeover_request_latched=fired_;
  return false;
 }
+/**
+ * @brief Return the diagnostic label for the low-level safety state.
+ * @param[in] s S value in the representation given by `SafetyState s`.
+ * @return The formatted or selected text value defined by this operation.
+ */
 const char* StateName(SafetyState s) {
  switch(s) {
  case SafetyState::DISARMED:return "DISARMED";
@@ -77,8 +117,17 @@ const char* StateName(SafetyState s) {
  case SafetyState::FAULT_LATCHED:return "FAULT_LATCHED";
  } return "UNKNOWN";
 }
+/**
+ * @brief Collect the currently unsatisfied readiness or authority conditions.
+ * @return Current `out` value.
+ */
 std::vector<std::string> SafetyReadiness::Blockers() const {
  std::vector<std::string> out;
+ /**
+  * @def CHECK
+  * @brief Append a readiness-member name when its boolean value is false.
+  * @param x Boolean readiness member whose token spelling is the blocker diagnostic.
+  */
  #define CHECK(x) if(!x) out.emplace_back(#x)
  CHECK(model_loaded); CHECK(config_valid); CHECK(lowstate_fresh); CHECK(motor_state_valid);
  CHECK(remote_fresh); CHECK(arm_feedback_ready); CHECK(arm_target_ready); CHECK(transport_ready);
@@ -86,13 +135,49 @@ std::vector<std::string> SafetyReadiness::Blockers() const {
  #undef CHECK
  return out;
 }
+/**
+ * @brief Construct SafetyFsm from the supplied dependencies and initial configuration.
+ * @param[in] timeout Configured timeout in the duration type or units of this interface.
+ */
 SafetyFsm::SafetyFsm(double timeout):sport_timeout_s_(timeout) { Positive(timeout); }
+/**
+ * @brief Replace the configured sport timeout.
+ * @param[in] timeout_s Maximum permitted wait or age in seconds.
+ */
 void SafetyFsm::SetSportTimeout(double timeout_s) { Positive(timeout_s); sport_timeout_s_=timeout_s; }
+/**
+ * @brief Record takeover intent from DISARMED when no fault is latched.
+ */
 void SafetyFsm::TakeoverRequest() { if(!fault_ && state_==SafetyState::DISARMED) state_=SafetyState::TAKEOVER_REQUESTED; }
+/**
+ * @brief Observe sport mode.
+ * @param[in] mode Mode value in the representation given by `SportMode mode`.
+ * @param[in] received Received value in the representation given by `SafetyTime received`.
+ */
 void SafetyFsm::ObserveSportMode(SportMode mode,SafetyTime received) { sport_=mode;sport_seen_=true;sport_stamp_=received; }
+/**
+ * @brief Require actually observed Sport RELEASED evidence within its original receipt-age limit.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The result of
+ *   `sport_seen_&&sport_==SportMode::RELEASED&&FreshAge(now,sport_stamp_,sport_timeout_s_)`.
+ */
 bool SafetyFsm::Released(SafetyTime now) const { return sport_seen_&&sport_==SportMode::RELEASED&&FreshAge(now,sport_stamp_,sport_timeout_s_); }
+/**
+ * @brief Latch the supplied failure and revoke the affected control authority.
+ */
 void SafetyFsm::Fault() { fault_=true;state_=SafetyState::FAULT_LATCHED; }
+/**
+ * @brief Return to DISARMED only when no fault is latched.
+ */
 void SafetyFsm::Disarm() { if(!fault_) state_=SafetyState::DISARMED; }
+/**
+ * @brief Collect the currently unsatisfied readiness or authority conditions.
+ * @param[in] r R exposing `Blockers`.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return Current `out` value.
+ */
 std::vector<std::string> SafetyFsm::Blockers(const SafetyReadiness& r,SafetyTime now) const {
  auto out=r.Blockers();
  if(!Released(now)) out.emplace_back("sport_mode_release_verified");
@@ -100,6 +185,12 @@ std::vector<std::string> SafetyFsm::Blockers(const SafetyReadiness& r,SafetyTime
  if(state_==SafetyState::DISARMED) out.emplace_back("takeover_not_requested");
  return out;
 }
+/**
+ * @brief Update this episode from the supplied measurements and return its current decision.
+ * @param[in] r R exposing `no_fault`, `Blockers`, `explicit_output_enable`.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ */
 void SafetyFsm::Update(const SafetyReadiness& r,SafetyTime now) {
  if(!r.no_fault) Fault();
  if(fault_ || state_==SafetyState::DISARMED) return;
@@ -114,13 +205,35 @@ void SafetyFsm::Update(const SafetyReadiness& r,SafetyTime now) {
  if(!r.explicit_output_enable) { state_=SafetyState::SPORT_RELEASE_VERIFIED;return; }
  if(state_!=SafetyState::RL_READY) state_=SafetyState::HOLD_READY;
 }
+/**
+ * @brief Require a ready output phase, complete readiness and fresh verified Sport-release
+ *   evidence.
+ * @param[in] r R exposing `Blockers`.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The result of
+ *   `!fault_&&(state_==SafetyState::HOLD_READY||state_==SafetyState::RL_READY)&&r.Blockers().empty()&&Released(now)`.
+ */
 bool SafetyFsm::AllowsOutput(const SafetyReadiness& r,SafetyTime now) const {
  return !fault_&&(state_==SafetyState::HOLD_READY||state_==SafetyState::RL_READY)&&r.Blockers().empty()&&Released(now);
 }
+/**
+ * @brief Request RL operation only after all profile and freshness gates pass.
+ * @param[in] r R value in the representation given by `const SafetyReadiness& r`.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool SafetyFsm::RequestRl(const SafetyReadiness& r,SafetyTime now) {
  if(state_!=SafetyState::HOLD_READY||!AllowsOutput(r,now)) return false;
  state_=SafetyState::RL_READY;return true;
 }
+/**
+ * @brief Convert a low-state validation rejection to its stable diagnostic string.
+ * @param[in] reason Diagnostic reason identifying why the operation is rejected, stopped or
+ *   invalidated.
+ * @return The formatted or selected text value defined by this operation.
+ */
 const char* LowStateRejectionName(LowStateRejection reason) {
  switch(reason) {
  case LowStateRejection::NONE:return "";
@@ -131,7 +244,19 @@ const char* LowStateRejectionName(LowStateRejection reason) {
  case LowStateRejection::NONFINITE_GYRO:return "nonfinite_gyro";
  } return "unknown";
 }
+/**
+ * @brief Construct LowStateReader from the supplied dependencies and initial configuration.
+ * @param[in] timeout Configured timeout in the duration type or units of this interface.
+ */
 LowStateReader::LowStateReader(double timeout):timeout_s_(timeout) { Positive(timeout); }
+/**
+ * @brief Validate and retain a newly received input while preserving ordering information.
+ * @param[in] msg Incoming middleware message or wire payload; fields are interpreted by this
+ *   callback.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool LowStateReader::Receive(const unitree_go::msg::LowState& msg,SafetyTime now) {
  LowStateSnapshot next{};next.received=now;
  auto reject=[&](LowStateRejection reason){next.rejection=reason;snapshot_=next;return false;};
@@ -151,8 +276,29 @@ bool LowStateReader::Receive(const unitree_go::msg::LowState& msg,SafetyTime now
  next.quaternion_xyzw={q[1],q[2],q[3],q[0]};next.gyro=msg.imu_state.gyroscope;
  next.valid=true;snapshot_=next;return true;
 }
+/**
+ * @brief Check that the accepted measurement remains within its configured age limit.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The result of `snapshot_.valid&&FreshAge(now,snapshot_.received,timeout_s_)`.
+ */
 bool LowStateReader::Fresh(SafetyTime now) const { return snapshot_.valid&&FreshAge(now,snapshot_.received,timeout_s_); }
+/**
+ * @brief Report milliseconds since the original accepted low-state receipt, or -1 without a valid
+ *   snapshot.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The result of
+ *   `snapshot_.valid?std::chrono::duration<double,std::milli>(now-snapshot_.received).count():-1`.
+ */
 double LowStateReader::AgeMs(SafetyTime now) const { return snapshot_.valid?std::chrono::duration<double,std::milli>(now-snapshot_.received).count():-1; }
+/**
+ * @brief Format low-state age, freshness, validation and retained motor/IMU evidence for
+ *   inspection.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The result of `o.str()`.
+ */
 std::string LowStateReader::Diagnostic(SafetyTime now) const {
  std::ostringstream o;o<<"lowstate_age_ms="<<AgeMs(now)<<" fresh="<<Fresh(now)<<" rejection="<<LowStateRejectionName(snapshot_.rejection);
  if(!snapshot_.valid) return o.str();
@@ -161,6 +307,11 @@ std::string LowStateReader::Diagnostic(SafetyTime now) const {
  for(size_t i=0;i<12;++i) o<<"\n motor["<<i<<"] "<<policy_joint_names[io_motor_to_policy[i]]<<" q="<<snapshot_.motor_q[i]<<" dq="<<snapshot_.motor_dq[i];
  return o.str();
 }
+/**
+ * @brief Serialize the native LowCmd packet layout used by CRC generation and transmission.
+ * @param[in] c C exposing `head`, `level_flag`, `frame_reserve`, `sn`, `version`.
+ * @return Current `b` value.
+ */
 LowCmdBytes SerializeLowCmd(const unitree_go::msg::LowCmd& c) {
  LowCmdBytes b{};
  auto u32=[&](size_t at,uint32_t v){for(int j=0;j<4;++j)b[at+j]=uint8_t(v>>(8*j));};
@@ -179,6 +330,12 @@ LowCmdBytes SerializeLowCmd(const unitree_go::msg::LowCmd& c) {
  std::copy(c.fan.begin(),c.fan.end(),b.begin()+800);b[802]=c.gpio;
  u32(804,c.reserve);u32(808,c.crc);return b;
 }
+/**
+ * @brief Compute the protocol CRC over the native Go2 command payload.
+ * @param[in] bytes Bytes value in the representation given by `std::span<const uint8_t> bytes`.
+ * @return Current `crc` value.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ */
 uint32_t Go2Crc(std::span<const uint8_t> bytes) {
  if(bytes.size()%4) throw std::invalid_argument("CRC requires complete little-endian words");
  uint32_t crc=0xffffffffU;
@@ -191,6 +348,15 @@ uint32_t Go2Crc(std::span<const uint8_t> bytes) {
   }
  }return crc;
 }
+/**
+ * @brief Build a leg command packet from the selected target, gains and current output policy.
+ * @param[in] q Joint or motor position values in radians, in the order and coordinates declared by
+ *   the interface.
+ * @param[in] kp Position-control gains in the declared motor order.
+ * @param[in] kd Velocity-control gains in the declared motor order.
+ * @return Current `cmd` value.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ */
 unitree_go::msg::LowCmd MakeLowCmd(const std::array<float,12>& q,const std::array<float,12>& kp,const std::array<float,12>& kd) {
  unitree_go::msg::LowCmd cmd{};cmd.head={0xfe,0xef};cmd.level_flag=0xff;
  for(size_t i=0;i<20;++i) {
@@ -203,6 +369,10 @@ unitree_go::msg::LowCmd MakeLowCmd(const std::array<float,12>& q,const std::arra
  }
  const auto bytes=SerializeLowCmd(cmd);cmd.crc=Go2Crc(std::span(bytes).first(808));return cmd;
 }
+/**
+ * @brief Build the bounded passive motor packet used by the output shutdown path.
+ * @return Current `cmd` value.
+ */
 unitree_go::msg::LowCmd MakePassiveLowCmd() {
  auto cmd=MakeLowCmd({}, {}, {});
  // Unused motor entries already carry the proven PosStopF/VelStopF convention.
@@ -210,6 +380,15 @@ unitree_go::msg::LowCmd MakePassiveLowCmd() {
  for(size_t i=0;i<12;++i){auto& m=cmd.motor_cmd[i];m.mode=0x00;m.q=sentinel.q;m.dq=sentinel.dq;m.kp=0;m.kd=0;m.tau=0;}
  const auto bytes=SerializeLowCmd(cmd);cmd.crc=Go2Crc(std::span(bytes).first(808));return cmd;
 }
+/**
+ * @brief Send the supplied command through this interface after its caller-side authority checks.
+ * @param[in] cmd Cmd exposing `motor_cmd`.
+ * @param[in] fsm Fsm exposing `AllowsOutput`.
+ * @param[in] r R value in the representation given by `const SafetyReadiness& r`.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool ActuatorTransport::Send(const unitree_go::msg::LowCmd& cmd,const SafetyFsm& fsm,const SafetyReadiness& r,SafetyTime now) {
  if(!Ready()||!fsm.AllowsOutput(r,now))return false;
  // Accept only a complete freshly constructed position+gains packet.

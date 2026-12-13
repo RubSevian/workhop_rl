@@ -1,3 +1,5 @@
+## @file runtime_probe_guards_test.py
+# @brief Reject every physical configuration before model/SDK/output construction.
 """Reject every physical configuration before model/SDK/output construction."""
 import os
 from pathlib import Path
@@ -8,7 +10,7 @@ import tempfile
 executable=Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(prefix='r3-probe-guards-') as logs:
     for domain,parameters in [('229',[]),('228',['network_interface:=enP8p1s0']),
-                             ('228',['operation_profile:=remote_test']),('228',['read_only:=false'])]:
+                             ('228',['operation_profile:=remote_rl']),('228',['read_only:=false'])]:
         env=dict(os.environ,ROS_DOMAIN_ID=domain,ROS_LOCALHOST_ONLY='1',
             RMW_IMPLEMENTATION='rmw_cyclonedds_cpp',ROS_LOG_DIR=logs,
             CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="lo" /></Interfaces></General></Domain></CycloneDDS>')

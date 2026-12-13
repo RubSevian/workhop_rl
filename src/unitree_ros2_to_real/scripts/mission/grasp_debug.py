@@ -1,3 +1,5 @@
+## @file grasp_debug.py
+# @brief One replaceable RGB-D/candidate snapshot; asynchronous and diagnostic only.
 """One replaceable RGB-D/candidate snapshot; asynchronous and diagnostic only."""
 import json
 from pathlib import Path
@@ -9,7 +11,10 @@ from .leg_plan_trace import diagnostic_json
 STAGES={'decoded':'decoded_grasps','cloud':'pre_bbox_grasps','bbox':'bbox_grasps',
         'width':'width_grasps','depth':'grasps'}
 
+## @brief Persist replaceable RGB-D/grasp diagnostics outside the planning admission path.
 class GraspDebug:
+    ## @brief Create bounded RGB-D/candidate and arm-snapshot diagnostic writers.
+    # @param directory Directory for bounded asynchronous diagnostics or cached geometry.
     def __init__(self,directory):
         from .arm_debug import ArmDebug
         self.arm = ArmDebug(directory)
@@ -19,6 +24,12 @@ class GraspDebug:
         self.thread=threading.Thread(target=self._write,daemon=True,name='grasp-snapshot')
         self.thread.start()
 
+    ## @brief Queue an isolated grasp snapshot with its measured image and request provenance.
+    # @param color RGB image, or rendering colour when used by a plotting helper.
+    # @param depth Measured depth image retained with its capture timing.
+    # @param K Camera intrinsic matrix for projecting the measured RGB-D observation.
+    # @param result Completed planning or diagnostic result to validate, project or record.
+    # @param metadata Diagnostic provenance attached to the measured snapshot.
     def submit(self,color,depth,K,result,metadata):
         if self.closed:return
         try:
@@ -36,6 +47,7 @@ class GraspDebug:
         except queue.Full:self.dropped+=1
         except Exception as error:self.error=str(error)
 
+    ## @brief Replace saved grasp arrays and metadata on the diagnostic writer thread.
     def _write(self):
         try:
             self.path.parent.mkdir(parents=True,exist_ok=True)
@@ -47,12 +59,14 @@ class GraspDebug:
                 temp.replace(self.path)
         except Exception as error:self.error=str(error)
 
+    ## @brief Release the resources owned by this component and stop its background work.
     def close(self):
         self.arm.close()
         self.closed=True
         try:self.queue.put_nowait(None)
         except queue.Full:
             # Drain the pending last snapshot on shutdown before the sentinel.
+            ## @brief Finalize the retained run observations and release this evaluator work.
             def finish():
                 while self.thread.is_alive():
                     try:self.queue.put(None,timeout=.1);return

@@ -1,3 +1,7 @@
+/**
+ * @file sdk_mode_session.hpp
+ * @brief Sdk mode session interfaces, state and value helpers.
+ */
 #pragma once
 // One SDK-only child, one request in flight; no ROS/SDK DDS library mixing.
 #include <spawn.h>
@@ -17,19 +21,45 @@ extern char** environ;
 #include <thread>
 
 namespace sim2real {
+/**
+ * @brief Mode session result state and value representation used by this component.
+ */
 struct ModeSessionResult {
  bool ok=false;
  std::string state="SPORT_ERROR",detail;
  int64_t started_ns=0,completed_ns=0;
 };
+/**
+ * @brief Owned SDK-only child process serving bounded stock-controller mode requests.
+ */
 class ModeSessionProcess final {
  public:
+ /**
+  * @brief Construct ModeSessionProcess from the supplied dependencies and initial configuration.
+  * @param[in] executable Executable path retained for the mode-session child. Initializes
+  *   `executable_`.
+  * @param[in] interface Network-interface name retained for the mode-session child. Initializes
+  *   `interface_`.
+  * @param[in] config Configuration path retained for the mode-session child. Initializes
+  *   `config_`.
+  */
  ModeSessionProcess(std::string executable,std::string interface,std::string config={})
    :executable_(std::move(executable)),interface_(std::move(interface)),config_(std::move(config)){}
+ /**
+  * @brief Release the resources owned by this ModeSessionProcess instance.
+  */
  ~ModeSessionProcess(){Close();}
  ModeSessionProcess(const ModeSessionProcess&)=delete;
  ModeSessionProcess& operator=(const ModeSessionProcess&)=delete;
  // Calls must be serialized by the caller. Poll/read/write never run on leg IO.
+ /**
+  * @brief Calls must be serialized by the caller.
+  *
+  * @details Calls must be serialized by the caller. Poll/read/write never run on leg IO.
+  * @param[in] release Whether release is selected for this operation.
+  * @param[in] timeout_ms Time value in milliseconds used for timeout.
+  * @return The `ModeSessionResult` result computed from the accepted input values.
+  */
  ModeSessionResult Request(bool release,int timeout_ms=2000) {
   if(timeout_ms<=0||interface_.empty())return Failure("invalid session request");
   if(fd_<0&&!Start())return Failure("SDK session spawn failed");
@@ -76,6 +106,14 @@ class ModeSessionProcess final {
   }
  }
  private:
+ /**
+  * @brief Wait for child-session descriptor activity until the supplied steady-clock deadline,
+  *   retrying interruption.
+  * @param[in] events Events value in the representation given by `short events`.
+  * @param[in] deadline Steady-clock instant; compare only with timestamps from the same clock
+  *   domain.
+  * @return True when the documented check or admission condition holds; false otherwise.
+  */
  bool Wait(short events,std::chrono::steady_clock::time_point deadline) {
   for(;;) {
    const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-std::chrono::steady_clock::now()).count();
@@ -86,6 +124,10 @@ class ModeSessionProcess final {
    return false;
   }
  }
+ /**
+  * @brief Start a new owned operation after its supplied inputs have been validated.
+  * @return True when the documented check or admission condition holds; false otherwise.
+  */
  bool Start() {
   int pair[2];if(socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,pair)!=0)return false;
   posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
@@ -102,6 +144,9 @@ class ModeSessionProcess final {
   fd_=pair[0];fcntl(fd_,F_SETFL,fcntl(fd_,F_GETFL)|O_NONBLOCK);
   return true;
  }
+ /**
+  * @brief Close the owned transport or worker and release its associated resources.
+  */
  void Close() noexcept {
   if(fd_>=0){close(fd_);fd_=-1;}
   if(pid_>0){
@@ -121,6 +166,11 @@ class ModeSessionProcess final {
   }
   buffer_.clear();
  }
+ /**
+  * @brief Close the mode-session process and return a SPORT_ERROR diagnostic.
+  * @param[in] message Diagnostic text or incoming middleware message handled by this interface.
+  * @return The `ModeSessionResult` result computed from the accepted input values.
+  */
  ModeSessionResult Failure(const std::string& message){Close();return {false,"SPORT_ERROR",message};}
  std::string executable_,interface_,config_,buffer_;
  pid_t pid_=-1;int fd_=-1;uint64_t request_id_=0;int64_t request_sent_ns_=0;

@@ -1,3 +1,7 @@
+/**
+ * @file stage4d_arm_shadow_checker.cc
+ * @brief Stage4d arm shadow checker component implementation and executable support.
+ */
 // Collision gate for simulation-only manual arm trajectories. Never changes live physics.
 #include <mujoco/mujoco.h>
 #include <rclcpp/rclcpp.hpp>
@@ -24,8 +28,17 @@ namespace {
 constexpr std::array<const char*, 8> kArmJoints = {
     "joint1", "joint2", "joint3", "joint4", "joint5", "joint6",
     "gripper_left_joint", "gripper_right_joint"};
+/**
+ * @brief Arm shadow checker state and value representation used by this component.
+ */
 class ArmShadowChecker final : public rclcpp::Node {
  public:
+  /**
+   * @brief Construct ArmShadowChecker from the supplied dependencies and initial configuration.
+   * @throws std::runtime_error when its explicit validation or runtime guard fails.
+   * @throws std::runtime_error when its explicit validation or runtime guard fails.
+   * @throws std::runtime_error when its explicit validation or runtime guard fails.
+   */
   ArmShadowChecker() : Node("stage4d_arm_shadow_checker") {
     const std::string path = std::string(mujoco_dir) + "/../unitree_robots/go2_rars01/scene_stage4d.xml";
     char error[1024] = {};
@@ -73,8 +86,37 @@ class ArmShadowChecker final : public rclcpp::Node {
         [this](std_msgs::msg::Float64MultiArray::SharedPtr request) { Check(request->data); });
   }
  private:
-  struct ModelDeleter { void operator()(mjModel* p) const { if (p) mj_deleteModel(p); } };
-  struct DataDeleter { void operator()(mjData* p) const { if (p) mj_deleteData(p); } };
+  /**
+   * @brief Model deleter state and value representation used by this component.
+   */
+  struct ModelDeleter {
+  /**
+   * @brief Delete an owned MuJoCo model when its unique pointer releases it.
+   * @param p P value in the representation given by `mjModel* p`.
+   */
+  void operator()(mjModel* p) const { if (p) mj_deleteModel(p); } };
+  /**
+   * @brief Data deleter state and value representation used by this component.
+   */
+  struct DataDeleter {
+  /**
+   * @brief Delete owned MuJoCo data when its unique pointer releases it.
+   * @param p P value in the representation given by `mjData* p`.
+   */
+  void operator()(mjData* p) const { if (p) mj_deleteData(p); } };
+  /**
+   * @brief Publish trajectory identity, closest geometry pair, minimum distance and checked sample
+   *   diagnostics.
+   * @param[in] id Id value in the representation given by `int id`.
+   * @param[in] ok Whether ok is selected for this operation.
+   * @param[in] reason Diagnostic reason identifying why the operation is rejected, stopped or
+   *   invalidated.
+   * @param[in] distance Distance value checked against `margin_`.
+   * @param[in] first First exposing `first`, `second`.
+   * @param[in] second Second exposing `distance`, `sample`.
+   * @param[in] sample Sample value in the representation given by `int sample`.
+   * @param[in] kind Kind text used by this operation.
+   */
   void Reply(int id, bool ok, const std::string& reason, double distance,
              int first, int second, int sample, const std::string& kind) {
     auto name = [this](int geom) {
@@ -127,9 +169,22 @@ class ArmShadowChecker final : public rclcpp::Node {
     RCLCPP_INFO(get_logger(), "SHADOW_CHECK_DONE id=%d ok=%d reason=%s elapsed_s=%.3f",
                 id, ok ? 1 : 0, reason.c_str(), elapsed_s);
   }
+  /**
+   * @brief Check membership in the resolved moving-arm collision geometry set.
+   * @param[in] geom Geom value in the representation given by `int geom`.
+   * @return The result of `std::find(arm_geoms_.begin(), arm_geoms_.end(), geom) !=
+   *   arm_geoms_.end()`.
+   */
   bool IsArm(int geom) const {
     return std::find(arm_geoms_.begin(), arm_geoms_.end(), geom) != arm_geoms_.end();
   }
+  /**
+   * @brief Recognize same/parent-child bodies and the explicitly whitelisted neighboring mount
+   *   pair.
+   * @param[in] a A value in the representation given by `int a`.
+   * @param[in] b B value in the representation given by `int b`.
+   * @return True when the documented check or admission condition holds; false otherwise.
+   */
   bool Adjacent(int a, int b) const {
     const int ba = model_->geom_bodyid[a], bb = model_->geom_bodyid[b];
     if (ba == bb || model_->body_parentid[ba] == bb || model_->body_parentid[bb] == ba)
@@ -140,6 +195,11 @@ class ArmShadowChecker final : public rclcpp::Node {
     return (ba == first_body_id_ && bb == mount_body_id_) ||
            (bb == first_body_id_ && ba == mount_body_id_);
   }
+  /**
+   * @brief Classify a collision geometry as arm, floor, environment, mount or remaining robot body.
+   * @param[in] geom Geom value in the representation given by `int geom`.
+   * @return The formatted or selected text value defined by this operation.
+   */
   std::string ClassOf(int geom) const {
     const int body = model_->geom_bodyid[geom];
     if (IsArm(geom)) return "SELF";
@@ -151,6 +211,11 @@ class ArmShadowChecker final : public rclcpp::Node {
     while (ancestor != 0 && ancestor != mount_body_id_) ancestor = model_->body_parentid[ancestor];
     return ancestor == mount_body_id_ ? "MOUNT" : "ROBOT_BODY";
   }
+  /**
+   * @brief Validate and sample a manual arm trajectory on isolated MuJoCo data using fresh
+   *   base/motor evidence.
+   * @param[in] request Request carrying the caller input and the identity needed for admission.
+   */
   void Check(const std::vector<double>& request) {
     if (request.size() < 2 || !std::isfinite(request[0]) || !std::isfinite(request[1])) return;
     self_minimum_ = std::numeric_limits<double>::infinity();
@@ -238,6 +303,9 @@ class ArmShadowChecker final : public rclcpp::Node {
   int mount_body_id_ = -1, first_body_id_ = -1;
   double margin_ = 0.01;
   bool monitor_self_collisions_ = false;
+  /**
+   * @brief Self pair record state and value representation used by this component.
+   */
   struct SelfPairRecord {
     double distance = std::numeric_limits<double>::infinity();
     int sample = -1;
@@ -257,6 +325,13 @@ class ArmShadowChecker final : public rclcpp::Node {
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr result_pub_;
 };
 }  // namespace
+/**
+ * @brief Initialize ROS and spin the isolated simulation arm-trajectory collision checker.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc, char** argv) {
   rclcpp::init(argc, argv);
   try { rclcpp::spin(std::make_shared<ArmShadowChecker>()); }

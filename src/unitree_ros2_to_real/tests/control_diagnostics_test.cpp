@@ -1,6 +1,14 @@
+/**
+ * @file control_diagnostics_test.cpp
+ * @brief Control diagnostics test assertion fixtures and regression contracts.
+ */
 #include "control_diagnostics.hpp"
 #include <cassert>
 
+/**
+ * @brief Run the assertions and fixtures for control diagnostics contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main() {
   static_assert(sim2real::ControlDiagnostics::capacity >= 169, "full compute probe status must fit");
   sim2real::ControlDiagnostics snapshot;

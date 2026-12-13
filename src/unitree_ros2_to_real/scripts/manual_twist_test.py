@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file manual_twist_test.py
+# @brief Manual Stage-4 publisher for the exact navigation-to-RL command contract.
 """Manual Stage-4 publisher for the exact navigation-to-RL command contract."""
 
 import argparse
@@ -22,6 +24,9 @@ COMMANDS = {
 }
 
 
+## @brief Publish the explicitly requested Stage4 planar test command for a bounded duration and finish with
+#   zero.
+# @details Uses existing ROS endpoints `/cmd_vel`, `/navigation_active`.
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=COMMANDS)

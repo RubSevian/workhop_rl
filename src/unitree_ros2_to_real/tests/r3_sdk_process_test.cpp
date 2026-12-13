@@ -1,9 +1,17 @@
+/**
+ * @file r3_sdk_process_test.cpp
+ * @brief R3 sdk process test assertion fixtures and regression contracts.
+ */
 #include "sdk_mode_process.hpp"
 #include <cassert>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 // Fake executables only: no Unitree SDK, DDS or robot connection.
+/**
+ * @brief Fake executables only: no Unitree SDK, DDS or robot connection.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){
  using namespace sim2real;
  const auto dir=std::filesystem::temp_directory_path()/("r3-helper-"+std::to_string(getpid()));

@@ -1,7 +1,13 @@
+## @file trajectory_copy.py
+# @brief Isolated copies of JSON trajectories without recursive dispatch for each scalar.
 """Isolated copies of JSON trajectories without recursive dispatch for each scalar."""
 import copy
 
 
+## @brief Copy JSON trajectory containers without per-scalar recursive dispatch.
+# @param value Measured/configured value checked or projected by this helper. Reads `get`, `items`.
+# @return The computed or retained `result` value. Independent container copy with the original measurement
+#   and identity fields retained.
 def copy_trajectory(value):
     points = value.get('points')
     # Only the validated JSON numeric matrix has the fast path. Unexpected

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file stage4b_navigation_test.py
+# @brief Deterministic Stage-4B ground-truth route publisher and evaluator.
 """Deterministic Stage-4B ground-truth route publisher and evaluator.
 
 The existing local_planner/pathFollower remains the command owner.  This node
@@ -21,15 +23,29 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Bool, String
 
 
+## @brief Normalize an angular difference to the signed principal interval in radians.
+# @param value Measured/configured value checked or projected by this helper.
+# @return The computed or retained `(value + math.pi) % (2.0 * math.pi) - math.pi` value.
 def wrap_pi(value: float) -> float:
     return (value + math.pi) % (2.0 * math.pi) - math.pi
 
 
+## @brief Compute yaw in radians from the supplied quaternion components.
+# @param q ROS orientation quaternion with x/y/z/w fields.
+# @return Planar yaw angle in radians.
 def yaw_from_quaternion(q) -> float:
     return math.atan2(2.0 * (q.w * q.z + q.x * q.y),
                       1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
 
+## @brief Measure planar distance from a point to the clamped nearest point on a route segment.
+# @param x Query point X coordinate in metres.
+# @param y Query point Y coordinate in metres.
+# @param ax Segment start X coordinate in metres.
+# @param ay Y coordinate of the route-segment first endpoint in metres.
+# @param bx X coordinate of the route-segment second endpoint in metres.
+# @param by Y coordinate of the route-segment second endpoint in metres.
+# @return Shortest planar distance to the finite segment in metres.
 def segment_distance(x, y, ax, ay, bx, by) -> float:
     dx, dy = bx - ax, by - ay
     length2 = dx * dx + dy * dy
@@ -39,7 +55,20 @@ def segment_distance(x, y, ax, ay, bx, by) -> float:
     return math.hypot(x - (ax + u * dx), y - (ay + u * dy))
 
 
+## @brief Evaluate an explicitly invoked deterministic simulator route using finite ground-truth odometry
+#   and command samples.
 class Stage4BNavigationTest(Node):
+    ## @brief Configure the explicit simulation route, ground-truth tracking and diagnostic report
+    #   destination.
+    # @details Uses existing ROS endpoints `/navigation_active`, `/goal_point`, `/path`,
+    #   `/state_estimation`, `/cmd_vel`, `/mujoco/collision_diagnostics`.
+    # @param goal_x Requested planar goal X coordinate in metres.
+    # @param goal_y Requested planar goal Y coordinate in metres.
+    # @param goal_yaw Requested planar goal yaw angle in radians.
+    # @param duration Requested operation/sample interval in seconds.
+    # @param report_path Explicit report destination for the retained evaluator evidence.
+    # @param stop_distance Configured planar goal-stop radius in metres.
+    # @param start_delay Configured startup delay before route publication in seconds.
     def __init__(self, goal_x: float, goal_y: float, goal_yaw: float,
                  duration: float, report_path: str, stop_distance: float,
                  start_delay: float):
@@ -77,6 +106,10 @@ class Stage4BNavigationTest(Node):
         self.timer = self.create_timer(0.1, self.tick)
         self.started_at = time.monotonic()
 
+    ## @brief Admit finite simulated odometry, anchor the local goal once and record goal/cross-track errors
+    #   and body velocity.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `pose`, `twist`.
     def odom_cb(self, msg: Odometry):
         values = (msg.pose.pose.position.x, msg.pose.pose.position.y,
                   msg.pose.pose.position.z, msg.pose.pose.orientation.x,
@@ -127,6 +160,9 @@ class Stage4BNavigationTest(Node):
                 self.get_logger().info(
                     f"Stage-4B arrival: goal_error_gt={goal_error:.3f} m; observing stop for 3 s")
 
+    ## @brief Record finite commanded planar velocities with elapsed host-monotonic trial time.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `twist`.
     def cmd_cb(self, msg: TwistStamped):
         values = (msg.twist.linear.x, msg.twist.linear.y, msg.twist.angular.z)
         if all(math.isfinite(float(value)) for value in values):
@@ -134,12 +170,17 @@ class Stage4BNavigationTest(Node):
             self.commands.append({"t": time.monotonic() - self.started_at,
                                   "vx": values[0], "vy": values[1], "wz": values[2]})
 
+    ## @brief Decode MuJoCo collision diagnostics and log malformed messages without replacing the last
+    #   valid report.
+    # @param msg Received ROS message; its original header/producer metadata remain authoritative. Reads
+    #   `data`.
     def collision_cb(self, msg: String):
         try:
             self.collision = json.loads(msg.data)
         except (TypeError, json.JSONDecodeError):
             self.get_logger().warning("Ignoring malformed MuJoCo collision diagnostics")
 
+    ## @brief Publish the explicitly selected route using this simulation/commissioning adapter.
     def publish_route(self):
         if self.start is None or self.goal is None or not self.active:
             return
@@ -169,6 +210,7 @@ class Stage4BNavigationTest(Node):
             route.poses.append(pose)
         self.path_pub.publish(route)
 
+    ## @brief Publish the configured simulation route and finish on its measured arrival or run deadline.
     def tick(self):
         if self.start is not None and not self.active and self.arrival_time is None and \
                 self.navigation_started is None and time.monotonic() - self.started_at >= self.start_delay:
@@ -189,6 +231,7 @@ class Stage4BNavigationTest(Node):
         if self.arrival_time is not None and now - self.arrival_time >= 3.0:
             self.finish()
 
+    ## @brief Finalize the retained run observations and release this evaluator work.
     def finish(self):
         if self.finished:
             return
@@ -197,6 +240,14 @@ class Stage4BNavigationTest(Node):
         errors = [sample["goal_error_gt_m"] for sample in self.samples]
         cross = [sample["cross_track_m"] for sample in self.samples]
         tracked = [sample for sample in self.samples if sample["cmd_vx"] is not None]
+        ## @brief Compare recorded commanded and ground-truth components using the selected tracking-error
+        #   metric.
+        # @param command_key Recorded command component selected for the tracking-error comparison.
+        # @param gt_key Separate simulated ground-truth component selected for the comparison.
+        # @param absolute Whether the metric uses absolute component values before comparing them.
+        # @return The computed or retained `sum((abs(value) for value in values)) / len(values)` value. The
+        #   result produced by `math.sqrt` after the preceding validation/projection steps. None on a
+        #   bare/no-result return or if execution falls through.
         def tracking_metric(command_key, gt_key, absolute=False):
             values = [sample[command_key] - sample[gt_key] for sample in tracked]
             if not values:
@@ -250,6 +301,8 @@ class Stage4BNavigationTest(Node):
         rclpy.shutdown()
 
 
+## @brief Run the explicitly invoked deterministic simulator-route trial and persist its navigation
+#   evaluation.
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--goal-x", type=float, default=1.0)

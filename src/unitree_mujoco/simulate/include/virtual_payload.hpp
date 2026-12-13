@@ -1,3 +1,7 @@
+/**
+ * @file virtual_payload.hpp
+ * @brief Virtual payload interfaces, state and value helpers.
+ */
 #pragma once
 #include <mujoco/mujoco.h>
 #include <array>
@@ -6,6 +10,9 @@
 #include <vector>
 
 namespace stage4d {
+/**
+ * @brief Payload settings state and value representation used by this component.
+ */
 struct PayloadSettings {
   bool enabled = false;
   double mass = 0.5;
@@ -13,14 +20,30 @@ struct PayloadSettings {
 };
 
 // Called exclusively by the physics owner under the simulator mutex.
+/**
+ * @brief Virtual payload state and value representation used by this component.
+ */
 class VirtualPayload {
  public:
+  /**
+   * @brief Construct VirtualPayload from the supplied dependencies and initial configuration.
+   * @param[in] settings Settings exposing `mass`, `offset`.
+   * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+   * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+   */
   explicit VirtualPayload(PayloadSettings settings) : settings_(settings) {
     if (!std::isfinite(settings.mass) || settings.mass < 0)
       throw std::invalid_argument("payload mass must be finite and nonnegative");
     for (double value : settings.offset)
       if (!std::isfinite(value)) throw std::invalid_argument("invalid payload offset");
   }
+  /**
+   * @brief Resolve payload model entities, configure its mass/inertia and allocate reusable
+   *   Jacobian storage.
+   * @param[in,out] model Model exposing `body_mass`, `body_inertia`, `body_gravcomp`, `geom_rgba`,
+   *   `eq_active0`.
+   * @throws std::runtime_error when its explicit validation or runtime guard fails.
+   */
   void Initialize(mjModel* model) {
     body_ = mj_name2id(model, mjOBJ_BODY, "virtual_payload");
     end_ = mj_name2id(model, mjOBJ_BODY, "End_link");
@@ -52,6 +75,13 @@ class VirtualPayload {
     last_time_ = -1;
     jacp_.resize(3*model->nv); jacr_.resize(3*model->nv);
   }
+  /**
+   * @brief Detect simulation reset, detach when needed and park inactive or zero-mass payload
+   *   state.
+   * @param model Model value in the representation given by `mjModel* model`.
+   * @param data Data exposing `time`, `eq_active`.
+   * @return True when the documented check or admission condition holds; false otherwise.
+   */
   bool Update(mjModel* model, mjData* data) {
     if (!available_) return false;
     const bool reset = data->time < last_time_ ||
@@ -61,6 +91,14 @@ class VirtualPayload {
     if (!attached_ || settings_.mass == 0) Park(model, data);
     return reset;
   }
+  /**
+   * @brief Match payload pose/velocity to the end link and activate the simulation-owned attachment
+   *   weld.
+   * @param[in,out] model Model exposing `jnt_qposadr`, `jnt_dofadr`, `nv`, `body_gravcomp`,
+   *   `geom_rgba`.
+   * @param[in,out] data Data exposing `xmat`, `qpos`, `xpos`, `xquat`, `qvel`.
+   * @throws std::runtime_error when its explicit validation or runtime guard fails.
+   */
   void Attach(mjModel* model, mjData* data) {
     if (!settings_.enabled || !available_) throw std::runtime_error("payload feature disabled/unavailable");
     if (attached_) return;
@@ -83,6 +121,11 @@ class VirtualPayload {
     attached_ = true;
     mj_forward(model, data);
   }
+  /**
+   * @brief Disable the payload weld, restore gravity compensation and park the detached body.
+   * @param[in,out] model Model exposing `body_gravcomp`, `geom_rgba`.
+   * @param[in,out] data Data exposing `eq_active`.
+   */
   void Detach(mjModel* model, mjData* data) {
     if (!available_) return;
     data->eq_active[weld_] = 0;
@@ -91,10 +134,27 @@ class VirtualPayload {
     model->geom_rgba[4*geom_+3] = 0;
     Park(model, data);
   }
+  /**
+   * @brief Read attached from the current stored state.
+   * @return Current `attached_` value.
+   */
   bool attached() const { return attached_; }
+  /**
+   * @brief Read reset count from the current stored state.
+   * @return Current `reset_count_` value.
+   */
   unsigned reset_count() const { return reset_count_; }
+  /**
+   * @brief Read settings from the current stored state.
+   * @return Current `settings_` value.
+   */
   const PayloadSettings& settings() const { return settings_; }
  private:
+  /**
+   * @brief Move the inactive payload below the scene and clear its free-joint velocity.
+   * @param[in] model Model exposing `jnt_qposadr`, `jnt_dofadr`.
+   * @param[in,out] data Data exposing `qpos`, `qvel`.
+   */
   void Park(const mjModel* model, mjData* data) {
     const int q = model->jnt_qposadr[joint_], v = model->jnt_dofadr[joint_];
     mju_zero(data->qpos+q, 7); data->qpos[q+2] = -10; data->qpos[q+3] = 1;

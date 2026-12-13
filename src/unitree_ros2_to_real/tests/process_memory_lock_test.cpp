@@ -1,3 +1,7 @@
+/**
+ * @file process_memory_lock_test.cpp
+ * @brief Process memory lock test assertion fixtures and regression contracts.
+ */
 #include "process_memory_lock.hpp"
 #include <cassert>
 #include <functional>
@@ -6,12 +10,20 @@
 #include <unistd.h>
 
 using namespace sim2real;
+/**
+ * @brief Run a memory-lock test in an isolated child process and require normal successful exit.
+ * @param[in] test Callable invoked by this operation for test.
+ */
 void Child(const std::function<void()>& test) {
   const auto pid=fork();assert(pid>=0);
   if(!pid){test();_exit(0);}
   int status=0;assert(waitpid(pid,&status,0)==pid);
   assert(WIFEXITED(status)&&WEXITSTATUS(status)==0);
 }
+/**
+ * @brief Run the assertions and fixtures for process memory lock contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main() {
   ProcessMemoryLock disabled;
   assert(disabled.allows_control()&&!disabled.ready());

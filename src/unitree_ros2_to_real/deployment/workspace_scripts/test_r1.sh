@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+## @file test_r1.sh
+# @brief Run the selected R1 regression checks against the existing build.
 set -eo pipefail
 R1_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$R1_ROOT/repos/workhop_rl/jazzy_setup.sh"

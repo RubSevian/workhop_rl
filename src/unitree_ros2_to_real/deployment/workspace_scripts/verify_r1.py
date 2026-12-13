@@ -1,3 +1,5 @@
+## @file verify_r1.py
+# @brief Offline identity/isolation check; imports no robot or ROS runtime.
 """Offline identity/isolation check; imports no robot or ROS runtime."""
 import hashlib
 from pathlib import Path

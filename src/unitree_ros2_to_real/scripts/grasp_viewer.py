@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file grasp_viewer.py
+# @brief Read-only GraspNet stage viewer. Reads one snapshot, never commands hardware.
 """Read-only GraspNet stage viewer. Reads one snapshot, never commands hardware."""
 import argparse
 import json
@@ -8,6 +10,12 @@ import numpy as np
 
 STAGES=('decoded','cloud','bbox','width','depth')
 
+## @brief Read a copied RGB-D NPZ snapshot without pickle and reject missing depth or inconsistent image
+#   ranks.
+# @param path Input/output file or resource path explicitly selected by the caller.
+# @return Independent snapshot arrays and decoded JSON metadata; depth remains in millimetres.
+# @throws ValueError when `Old snapshot has no RGB-D depth image; run a new GraspNet calculation`.
+# @throws ValueError when `Invalid RGB-D snapshot dimensions`.
 def load_snapshot(path):
     with np.load(path,allow_pickle=False) as data:
         snapshot={key:data[key].copy() for key in data.files}
@@ -18,6 +26,10 @@ def load_snapshot(path):
     snapshot['metadata']=json.loads(str(snapshot['metadata']))
     return snapshot
 
+## @brief Project positive-depth camera points into image pixels using the stored intrinsic matrix.
+# @param points Ordered trajectory or geometry samples used by the stated checker.
+# @param K Camera intrinsic matrix for projecting the measured RGB-D observation.
+# @return Tuple of `uv`, `valid`.
 def project(points,K):
     points=np.asarray(points)
     valid=np.isfinite(points).all(axis=1)&(points[:,2]>1e-6)
@@ -25,10 +37,21 @@ def project(points,K):
     uv[valid]=points[valid,:2]/points[valid,2,None]*[K[0,0],K[1,1]]+[K[0,2],K[1,2]]
     return uv,valid
 
+## @brief Select arm diagnostics only when their request/capture identity matches the RGB-D snapshot.
+# @param snapshot Saved measured/planning snapshot; this reader does not acquire a new hardware sample.
+# @param arm Saved arm diagnostics or the existing read-only arm model used by the viewer.
+# @return The selected success/available result or the explicit fallback from the conditional branch.
 def matched_arm(snapshot,arm):
     return arm if arm and arm.get('request_id')==snapshot['metadata'].get('request_id') else None
 
 
+## @brief Resolve the saved camera-to-display transform without creating a live camera or robot connection.
+# @param snapshot Saved measured/planning snapshot; this reader does not acquire a new hardware sample.
+# @param arm Saved arm diagnostics or the existing read-only arm model used by the viewer.
+# @return Validated rigid 4x4 display transform, or None when no display transform was supplied; malformed
+#   transforms raise ValueError.
+# @throws ValueError when `Invalid display transform`.
+# @throws ValueError when `Invalid display rotation`.
 def display_transform(snapshot,arm=None):
     arm=matched_arm(snapshot,arm)
     value=arm.get('camera_to_arm') if arm else snapshot['metadata'].get('camera_to_arm')
@@ -39,6 +62,10 @@ def display_transform(snapshot,arm=None):
     return t
 
 
+## @brief Back-project a subsampled saved depth image into its diagnostic camera point cloud.
+# @param snapshot Saved measured/planning snapshot; this reader does not acquire a new hardware sample.
+# @param step Depth-image subsampling stride in pixels.
+# @return Tuple of `xyz`, `rgb`, `target`.
 def snapshot_cloud(snapshot,step=4):
     depth=snapshot['rgbd_depth_mm'];K=snapshot['K'];meta=snapshot['metadata']
     v,u=np.mgrid[0:depth.shape[0]:step,0:depth.shape[1]:step];z=depth[::step,::step].astype(float)/1000
@@ -50,6 +77,14 @@ def snapshot_cloud(snapshot,step=4):
     return xyz,rgb,target
 
 
+## @brief Render saved target depth and grasp candidates in image and three-dimensional diagnostic views.
+# @param ax2 Image-plane diagnostic axes receiving target/candidate projections.
+# @param ax3 Three-dimensional diagnostic axes receiving saved depth/grasp geometry.
+# @param snapshot Saved measured/planning snapshot; this reader does not acquire a new hardware sample.
+# @param stage Planning/health stage label retained in diagnostics.
+# @param max_grasps Maximum number of saved grasp candidates to draw.
+# @param arm Saved arm diagnostics or the existing read-only arm model used by the viewer.
+# @param view Selected saved-data display coordinate convention.
 def draw_snapshot(ax2,ax3,snapshot,stage,max_grasps=80,*,arm=None,view='base_top'):
 
     from matplotlib.patches import Rectangle
@@ -94,6 +129,9 @@ def draw_snapshot(ax2,ax3,snapshot,stage,max_grasps=80,*,arm=None,view='base_top
     ax2.set_title(f'{stage}: {len(grasps)} candidates; projected origins\nYellow: YOLO; green: expanded filter');ax2.axis('off')
     xyz,rgb,target_mask=snapshot_cloud(snapshot)
     transform=display_transform(snapshot,arm) if view!='camera' else None
+    ## @brief Convert saved point coordinates through the selected snapshot display transform.
+    # @param points Ordered trajectory or geometry samples used by the stated checker.
+    # @return The selected success/available result or the explicit fallback from the conditional branch.
     def convert(points):
         return points if transform is None else np.asarray(points)@transform[:3,:3].T+transform[:3,3]
     xyz=convert(xyz)
@@ -139,6 +177,7 @@ def draw_snapshot(ax2,ax3,snapshot,stage,max_grasps=80,*,arm=None,view='base_top
     warning=' | No matching transform: camera frame' if view!='camera' and transform is None else ''
     ax3.set_title(f'{frame}: top {len(selected)}/{len(grasps)} schematic grippers\nSaved cloud; base Z is not gravity when body tilts'+warning)
 
+## @brief Open the read-only saved GraspNet snapshot viewer and render the selected candidate stages.
 def main():
     import matplotlib.pyplot as plt
     from matplotlib.widgets import RadioButtons
@@ -150,12 +189,16 @@ def main():
     fig=plt.figure(figsize=(14,7));ax2=fig.add_subplot(121);ax3=fig.add_subplot(122,projection='3d')
     fig.subplots_adjust(bottom=.23);selector=RadioButtons(fig.add_axes([.02,.02,.14,.18]),STAGES+('target_binding',))
     data=None;stamp=None
+    ## @brief Render the selected saved observation into the current viewer artists.
+    # @param _ Callback/service argument supplied by the existing interface; ignored when the body does not
+    #   inspect it.
     def render(_=None):
         if data is not None:
             draw_snapshot(ax2,ax3,data,selector.value_selected,args.max_grasps)
             meta=data['metadata'];counts=' -> '.join(f'{name}: {len(data[name])}' for name in STAGES)
             fig.suptitle(f'Request {meta["request_id"]} | {counts}\nSaved observation; not live camera or robot execution')
             fig.canvas.draw_idle()
+    ## @brief Refresh the viewer from saved observations rather than opening camera/motor interfaces.
     def refresh():
         nonlocal data,stamp
         try:

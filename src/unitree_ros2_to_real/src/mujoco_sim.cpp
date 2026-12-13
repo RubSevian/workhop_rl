@@ -1,4 +1,8 @@
 /**
+ * @file mujoco_sim.cpp
+ * @brief Mujoco sim component implementation and executable support.
+ */
+/**
  * This example demonstrates how to use ROS2 to send low-level motor commands of unitree go2 robot
  **/
 // Это комментарий, описывающий основную цель программы: продемонстрировать, как отправлять команды моторам Unitree Go2 с использованием ROS2.
@@ -15,6 +19,9 @@
 #define HIGH_FREQ 1  // Set 1 to subscribe to low states with high frequencies (500Hz) - Не используется в коде.  Предположительно, указывает на необходимость подписки на сообщения с высокой частотой.
 using std::placeholders::_1; //Для использования placeholders в лямбда-функциях (например, для std::bind)
 
+/**
+ * @brief Construct RobotController from the supplied dependencies and initial configuration.
+ */
 RobotController::RobotController():
     init_count(0),motiontime(0),runing_time(0.0),control_mode(MODE_IDEL),
     policy_dt(0.02),Go2_NUM_MOTOR(12),ROBOT_NAME("go2"),
@@ -23,13 +30,27 @@ RobotController::RobotController():
     std::fill(std::begin(qInit), std::end(qInit), 0.0f);
     std::fill(std::begin(qDes), std::end(qDes), 0.0f);
     }
+/**
+ * @brief Read get model name from the current stored state.
+ * @return The result of `std::string(agent.params.model_name)`.
+ */
 std::string RobotController::get_model_name() const {
     return std::string(agent.params.model_name);
 }
+/**
+ * @brief Read get robot name from the current stored state.
+ * @return Current `ROBOT_NAME` value.
+ */
 std::string RobotController::get_robot_name() const {
     return ROBOT_NAME;
 }
 
+/**
+ * @brief Replace the configured command.
+ * @param[in] x X value in the representation given by `float x`.
+ * @param[in] y Y value in the representation given by `float y`.
+ * @param[in] z Z value in the representation given by `float z`.
+ */
 void RobotController::set_command(float x, float y, float z) {
     // Phase-3 manual command safety envelope; navigation is intentionally not
     // connected in this phase.
@@ -39,12 +60,23 @@ void RobotController::set_command(float x, float y, float z) {
     agent.obs.command = torch::tensor({x, y, z});
 }
 
+/**
+ * @brief Replace the configured arm target.
+ * @param[in] target Target value or geometry evaluated by this operation; frame and ordering follow
+ *   the declared type.
+ */
 void RobotController::set_arm_target(const std::array<float, 6>& target) {
     for (size_t i = 0; i < target.size(); ++i) {
         agent.obs.arm_target.index({static_cast<int64_t>(i)}) = target[i];
     }
 }
 
+/**
+ * @brief Initialize rl.
+ * @param[in] config_path Config path text used by this operation.
+ * @param[in] model_path Model path text used by this operation.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 void RobotController::initializeRL(const std::string& config_path, const std::string& model_path) {
     try {
         if (!config_path.empty()) {
@@ -60,6 +92,11 @@ void RobotController::initializeRL(const std::string& config_path, const std::st
         throw;
     }
 }
+/**
+ * @brief Select the legacy simulation control mode and reset stand-up or policy history when
+ *   required.
+ * @param[in] m M value checked against `MODE_STANDUP`, `MODE_DAMPING`, `MODE_RL`.
+ */
 void RobotController::change_mode(ControlMode m)
 {
 
@@ -86,6 +123,12 @@ void RobotController::change_mode(ControlMode m)
     control_mode = MODE_IDEL;
 }
 
+/**
+ * @brief Update the retained state from the supplied measurement.
+ * @param[in] state State snapshot consumed or populated by this operation; ownership is determined
+ *   by the parameter qualifiers.
+ * @return Current `cmd` value.
+ */
 unitree_go::msg::LowCmd RobotController::update(const unitree_go::msg::LowState& state)
 {
     unitree_go::msg::LowCmd cmd;
@@ -286,10 +329,20 @@ unitree_go::msg::LowCmd RobotController::update(const unitree_go::msg::LowState&
 // }   
 
 
+/**
+ * @brief Read get num motors from the current stored state.
+ * @return Current `Go2_NUM_MOTOR` value.
+ */
 int RobotController::get_num_motors() const {
     return Go2_NUM_MOTOR;
 }
 
+/**
+ * @brief Capture measured legacy simulation leg positions during the first ten initialization
+ *   samples.
+ * @param[in] motor_state Motor state elements in the ordering required by the declared container
+ *   type.
+ */
 void RobotController::initial_positions(const std::array<unitree_go::msg::MotorState, 20>& motor_state) {
     if (init_count < 10) {
         for (int i = 0; i < Go2_NUM_MOTOR; i++) {
@@ -298,6 +351,11 @@ void RobotController::initial_positions(const std::array<unitree_go::msg::MotorS
         init_count++;
     }
 }
+/**
+ * @brief Update dof state.
+ * @param[in] motor_state Motor state elements in the ordering required by the declared container
+ *   type.
+ */
 void RobotController::update_dof_state(const std::array<unitree_go::msg::MotorState, 20>& motor_state) {
     for (int i = 0; i < Go2_NUM_MOTOR; i++) {
         agent.obs.dof_pos.index({net2joint_indexes[i]}) = motor_state[i].q;
@@ -310,10 +368,21 @@ void RobotController::update_dof_state(const std::array<unitree_go::msg::MotorSt
         agent.obs.arm_vel.index({i}) = motor_state[12 + i].dq;
     }
 }
+/**
+ * @brief Interpolate joint position with the blend fraction clamped to [0, 1].
+ * @param[in] initPos Init pos value in the representation given by `float initPos`.
+ * @param[in] targetPos Target pos value in the representation given by `float targetPos`.
+ * @param[in] rate Rate value in the representation given by `float rate`.
+ * @return The result of `initPos * (1 - rate) + targetPos * rate`.
+ */
 float RobotController::jointLinearInterpolation(float initPos, float targetPos, float rate) {
     rate = std::min(std::max(rate, 0.0f), 1.0f);
     return initPos * (1 - rate) + targetPos * rate;
 }
+/**
+ * @brief Replace the configured heightmap.
+ * @param[in] hm Hm elements in the ordering required by the declared container type.
+ */
 void RobotController::set_heightmap(const std::array<float, 17*11>& hm)
 {
   // <<<<<< ЭТО МЕСТО, ГДЕ МЫ ЗАПОЛНЯЕМ ТЕНЗОР ДЛЯ ПОЛИТИКИ
@@ -322,7 +391,11 @@ void RobotController::set_heightmap(const std::array<float, 17*11>& hm)
 }
 
 // InterfaceRos implementation
-InterfaceRos::InterfaceRos() : Node("low_level_cmd_sender"), command_adapter_(0.5) {
+/**
+ * @brief InterfaceRos implementation.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
+InterfaceRos::InterfaceRos() : Node("low_level_cmd_sender"), command_adapter_() {
     const std::string arm_config_path = declare_parameter<std::string>(
         "rars01_arm_sim_config",
         std::string(CONFIG_BASE_DIR) + "/../unitree_mujoco/simulate/rars01_arm_sim.yaml");
@@ -340,7 +413,11 @@ InterfaceRos::InterfaceRos() : Node("low_level_cmd_sender"), command_adapter_(0.
     // subscribe to heightmap image from real robot node
     heightmap_sub = create_subscription<sensor_msgs::msg::Image>(
     "/height_map/image", 10, std::bind(&InterfaceRos::HeightmapImageHandler, this, _1));
-    const double cmd_vel_timeout_sec = declare_parameter<double>("cmd_vel_timeout_sec", 0.5);
+    const auto motion_profile=declare_parameter<std::string>("motion_profile_path",std::string(CONFIG_BASE_DIR)+"/config/profiles/go2_rars01_commissioning.yaml");
+    const auto motion_config=YAML::LoadFile(motion_profile);
+    const auto motion=motion_config["motion_limits"]["full_navigation_mission"];
+    const double cmd_vel_timeout_sec=motion_config["real_deployment"]["cmd_vel_timeout_sec"].as<double>();
+    command_adapter_.SetLimits({motion["max_linear_speed"].as<float>(),motion["max_linear_speed"].as<float>(),motion["max_wz"].as<float>()});
     const bool initial_navigation_active = declare_parameter<bool>("initial_navigation_active", false);
     auto_start_rl_ = declare_parameter<bool>("auto_start_rl", false);
     const std::string cmd_vel_topic = declare_parameter<std::string>("cmd_vel_topic", "/cmd_vel");
@@ -384,6 +461,9 @@ InterfaceRos::InterfaceRos() : Node("low_level_cmd_sender"), command_adapter_(0.
     }
 }
 
+/**
+ * @brief Release the resources owned by this InterfaceRos instance.
+ */
 InterfaceRos::~InterfaceRos() {
     if (window) {
         glfwDestroyWindow(window);
@@ -391,6 +471,11 @@ InterfaceRos::~InterfaceRos() {
     }
 }
 
+/**
+ * @brief Initialize glfw.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 void InterfaceRos::init_glfw() {
     if (!glfwInit()) {
         RCLCPP_ERROR(this->get_logger(), "Failed to initialize GLFW");
@@ -409,6 +494,14 @@ void InterfaceRos::init_glfw() {
     glfwSetKeyCallback(window, key_callback);
 }
 
+/**
+ * @brief Translate GLFW key edges and the held space key into simulation operator-input state.
+ * @param window Window value in the representation given by `GLFWwindow* window`.
+ * @param[in] key Key value checked against `GLFW_KEY_SPACE`, `GLFW_KEY_Y`, `GLFW_KEY_T`.
+ * @param[in] scancode Unused by this implementation; retained by the declared interface.
+ * @param[in] action Action value checked against `GLFW_PRESS`, `GLFW_REPEAT`.
+ * @param[in] mods Unused by this implementation; retained by the declared interface.
+ */
 void InterfaceRos::key_callback(GLFWwindow* window, int key, int scancode, int action, int mods) {
     KeyboardState* state = static_cast<KeyboardState*>(glfwGetWindowUserPointer(window));
     bool pressed = (action == GLFW_PRESS || action == GLFW_REPEAT);
@@ -423,6 +516,11 @@ void InterfaceRos::key_callback(GLFWwindow* window, int key, int scancode, int a
     }
 }
 
+/**
+ * @brief Handle incoming cmd vel data and update the component state used by its processing loop.
+ * @param[in] msg Incoming middleware message or wire payload; fields are interpreted by this
+ *   callback.
+ */
 void InterfaceRos::CmdVelHandler(const geometry_msgs::msg::TwistStamped::SharedPtr msg) {
     if (!command_adapter_.Accept(static_cast<float>(msg->twist.linear.x),
                                  static_cast<float>(msg->twist.linear.y),
@@ -433,11 +531,23 @@ void InterfaceRos::CmdVelHandler(const geometry_msgs::msg::TwistStamped::SharedP
     }
 }
 
+/**
+ * @brief Handle incoming navigation active data and update the component state used by its
+ *   processing loop.
+ * @param[in] msg Incoming middleware message or wire payload; fields are interpreted by this
+ *   callback.
+ */
 void InterfaceRos::NavigationActiveHandler(const std_msgs::msg::Bool::SharedPtr msg) {
     navigation_active_ = msg->data;
     command_adapter_.SetNavigationActive(msg->data);
 }
 
+/**
+ * @brief Handle incoming arm target data and update the component state used by its processing
+ *   loop.
+ * @param[in] msg Incoming middleware message or wire payload; fields are interpreted by this
+ *   callback.
+ */
 void InterfaceRos::ArmTargetHandler(const sensor_msgs::msg::JointState::SharedPtr msg) {
     static constexpr std::array<const char*, 8> kNames = {
         "joint1", "joint2", "joint3", "joint4", "joint5", "joint6",
@@ -478,6 +588,11 @@ void InterfaceRos::ArmTargetHandler(const sensor_msgs::msg::JointState::SharedPt
     arm_target_stamp_ = std::chrono::steady_clock::now();
 }
 
+/**
+ * @brief Overlay fresh simulation arm targets or release their gains after navigation activation or
+ *   watchdog expiry.
+ * @param cmd Cmd exposing `motor_cmd`.
+ */
 void InterfaceRos::OverlayArmTarget(unitree_go::msg::LowCmd& cmd) {
     if (!arm_target_active_) return;
     const auto release_arm = [&cmd]() {
@@ -512,6 +627,9 @@ void InterfaceRos::OverlayArmTarget(unitree_go::msg::LowCmd& cmd) {
     }
 }
 
+/**
+ * @brief Initialize cmd.
+ */
 void InterfaceRos::init_cmd() {
     low_cmd.head[0] = 0xFE;
     low_cmd.head[1] = 0xEF;
@@ -528,6 +646,12 @@ void InterfaceRos::init_cmd() {
     low_cmd.crc = 0;
 }
 
+/**
+ * @brief Handle incoming heightmap image data and update the component state used by its processing
+ *   loop.
+ * @param[in] msg Incoming middleware message or wire payload; fields are interpreted by this
+ *   callback.
+ */
 void InterfaceRos::HeightmapImageHandler(const sensor_msgs::msg::Image::SharedPtr msg)
 {
   if (msg->encoding != "mono8") {
@@ -564,6 +688,11 @@ void InterfaceRos::HeightmapImageHandler(const sensor_msgs::msg::Image::SharedPt
 
 }
 
+/**
+ * @brief Handle incoming low state data and update the component state used by its processing loop.
+ * @param[in] msg Incoming middleware message or wire payload; fields are interpreted by this
+ *   callback.
+ */
 void InterfaceRos::LowStateHandler(const unitree_go::msg::LowState::SharedPtr msg) {
     latest_state = msg;
     publish_imu(msg->imu_state);
@@ -610,6 +739,12 @@ void InterfaceRos::LowStateHandler(const unitree_go::msg::LowState::SharedPtr ms
     // }
 }
 
+/**
+ * @brief Handle incoming physics dt data and update the component state used by its processing
+ *   loop.
+ * @param[in] msg Incoming middleware message or wire payload; fields are interpreted by this
+ *   callback.
+ */
 void InterfaceRos::PhysicsDtHandler(const std_msgs::msg::Float64::SharedPtr msg) {
     if (!std::isfinite(msg->data) || msg->data <= 0.0) {
         RCLCPP_ERROR(get_logger(), "Rejected invalid MuJoCo physics_dt=%g", msg->data);
@@ -627,6 +762,10 @@ void InterfaceRos::PhysicsDtHandler(const std_msgs::msg::Float64::SharedPtr msg)
                 msg->data, controller.policy_dt, physics_steps_per_policy_);
 }
 
+/**
+ * @brief Poll GLFW input and dispatch active simulation arm targets without running policy
+ *   inference.
+ */
 void InterfaceRos::timer_callback_cmd() {
     // The timer must never drive policy inference: it only dispatches GLFW
     // input, which is consumed by the next physics-scheduled policy tick.
@@ -639,6 +778,11 @@ void InterfaceRos::timer_callback_cmd() {
     }
 }
 
+/**
+ * @brief Run policy tick.
+ * @param[in] state State snapshot consumed or populated by this operation; ownership is determined
+ *   by the parameter qualifiers.
+ */
 void InterfaceRos::RunPolicyTick(const unitree_go::msg::LowState& state) {
 // Обновляем команду только при активных клавишах или сбросе
     // bool command_changed = false;
@@ -741,6 +885,10 @@ void InterfaceRos::RunPolicyTick(const unitree_go::msg::LowState& state) {
     // send_command(low_cmd);
     // glfwPollEvents();
 }
+/**
+ * @brief Publish imu.
+ * @param[in] imu_state Imu state exposing `quaternion`, `gyroscope`, `accelerometer`.
+ */
 void InterfaceRos::publish_imu(const unitree_go::msg::IMUState& imu_state) {
     sensor_msgs::msg::Imu msg;
     msg.header.stamp = this->now();
@@ -758,6 +906,11 @@ void InterfaceRos::publish_imu(const unitree_go::msg::IMUState& imu_state) {
     imu_pub->publish(msg);
 }
 
+/**
+ * @brief Publish motor state.
+ * @param[in] motor_state Motor state elements in the ordering required by the declared container
+ *   type.
+ */
 void InterfaceRos::publish_motor_state(const std::array<unitree_go::msg::MotorState, 20>& motor_state) {
     sensor_msgs::msg::JointState msg;
     msg.header.stamp = this->now();
@@ -780,12 +933,24 @@ void InterfaceRos::publish_motor_state(const std::array<unitree_go::msg::MotorSt
     motor_state_pub->publish(msg);
 }
 
+/**
+ * @brief Refresh command CRC and publish the simulation LowCmd through both configured publishers.
+ * @param cmd Cmd value in the representation given by `unitree_go::msg::LowCmd& cmd`.
+ */
 void InterfaceRos::send_command(unitree_go::msg::LowCmd& cmd) {
     get_crc(cmd);
     cmd_puber->publish(cmd);
     low_cmd_pub->publish(cmd);
 }
 // Главная функция программы
+/**
+ * @brief Initialize this executable and run the InterfaceRos component with its configured
+ *   interfaces.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc, char** argv) {
     rclcpp::init(argc, argv);
     auto node = std::make_shared<InterfaceRos>();

@@ -1,3 +1,5 @@
+## @file lowstate_inbox_ros_test.py
+# @brief Opt-in read-only integration: synthetic LowState on loopback, no actuators.
 """Opt-in read-only integration: synthetic LowState on loopback, no actuators."""
 import argparse
 import os
@@ -13,6 +15,9 @@ from unitree_go.msg import LowState
 from rclpy.qos import qos_profile_sensor_data
 
 
+## @brief Parse the command-line options and run the explicitly invoked component entry point.
+# @details Uses existing ROS endpoints `/offline/r3_status`, `/offline/lowstate`.
+# @throws RuntimeError when `Requires isolated domain 219 and explicit loopback interface`.
 def main():
     if os.environ.get('ROS_DOMAIN_ID') != '219' or 'name="lo"' not in os.environ.get('CYCLONEDDS_URI', ''):
         raise RuntimeError('Requires isolated domain 219 and explicit loopback interface')
@@ -31,6 +36,10 @@ def main():
              '-p','motion_diagnostics_enabled:=false','-p','config_path:='+str(args.config.resolve()),
              '-p','model_path:='+str(args.model.resolve()),'-r','/lowstate:=/offline/lowstate',
              '-r','/go2/locomotion_status:=/offline/r3_status']
+    ## @brief Supply the synthetic spin until behavior used by this regression fixture; delegates to
+    #   `time.monotonic`.
+    # @param predicate Selector deciding which named geometry bounds contribute to the diagnostic extent.
+    # @param timeout Optional bounded lookup timeout; no source timestamps are renewed.
     def spin_until(predicate,timeout):
         end=time.monotonic()+timeout
         while not predicate() and time.monotonic()<end:
@@ -57,6 +66,10 @@ def main():
             assert all(not v.get('fault_latched',False) for v in values)
             stopped_source_age=values[-1]['lowstate_age_s']
             assert values[-1]['lowstate_transport']=='latest_state_with_preserved_decisions'
+            ## @brief Feed synthetic LowState traffic while asserting the observer child remains alive and
+            #   owns no command publishers.
+            # @param seconds Synthetic seconds used to exercise this fixture specified acceptance/rejection
+            #   branch.
             def publish_for(seconds):
                 until=time.monotonic()+seconds
                 while time.monotonic()<until:

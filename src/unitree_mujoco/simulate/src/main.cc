@@ -1,3 +1,7 @@
+/**
+ * @file main.cc
+ * @brief Main component implementation and executable support.
+ */
 // Copyright 2021 DeepMind Technologies Limited
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -97,6 +101,9 @@ namespace
   // control noise variables
   mjtNum *ctrlnoise = nullptr;
 
+  /**
+   * @brief Simulation config state and value representation used by this component.
+   */
   struct SimulationConfig
   {
     std::string robot = "go2";
@@ -143,6 +150,11 @@ namespace
 
   rars01_sim::ArmGains rars01_arm_gains;
 
+  /**
+   * @brief Convert simulation seconds to a ROS stamp in the simulation clock domain.
+   * @param[in] seconds Seconds value in the representation given by `mjtNum seconds`.
+   * @return Current `stamp` value.
+   */
   builtin_interfaces::msg::Time SimStamp(mjtNum seconds) {
     const int64_t total_ns = static_cast<int64_t>(seconds * 1.0e9);
     builtin_interfaces::msg::Time stamp;
@@ -151,11 +163,22 @@ namespace
     return stamp;
   }
 
+  /**
+   * @brief Mujoco clock publisher state and value representation used by this component.
+   */
   class MujocoClockPublisher {
   public:
+    /**
+     * @brief Construct MujocoClockPublisher from the supplied dependencies and initial
+     *   configuration.
+     */
     MujocoClockPublisher() : node_(std::make_shared<rclcpp::Node>("mujoco_clock")) {
       pub_ = node_->create_publisher<rosgraph_msgs::msg::Clock>("/clock", 10);
     }
+    /**
+     * @brief Publish the current MuJoCo simulation time on /clock.
+     * @param[in] data Data exposing `time`.
+     */
     void Publish(const mjData* data) {
       rosgraph_msgs::msg::Clock msg;
       msg.clock = SimStamp(data->time);
@@ -170,8 +193,17 @@ namespace
 
   // Stage4D application bridge layered on top of the generic viewer click
   // event.  It is intentionally the only component that knows ROS topics.
+  /**
+   * @brief Mujoco navigation goal bridge state and value representation used by this component.
+   */
   class MujocoNavigationGoalBridge {
   public:
+    /**
+     * @brief Construct MujocoNavigationGoalBridge from the supplied dependencies and initial
+     *   configuration.
+     * @param[in] config Simulation/navigation bridge configuration retained for the node.
+     *   Initializes `world_frame_`, `walkable_geoms_`.
+     */
     explicit MujocoNavigationGoalBridge(const SimulationConfig& config)
         : world_frame_(config.world_frame), walkable_geoms_(config.goal_click_walkable_geoms),
           node_(std::make_shared<rclcpp::Node>("mujoco_click_goal_bridge")) {
@@ -190,10 +222,18 @@ namespace
       spin_thread_ = std::thread([this] { rclcpp::spin(node_); });
     }
 
+    /**
+     * @brief Release the resources owned by this MujocoNavigationGoalBridge instance.
+     */
     ~MujocoNavigationGoalBridge() {
       if (spin_thread_.joinable()) spin_thread_.join();
     }
 
+    /**
+     * @brief Cancel on a plain click or publish a Ctrl-click goal only on configured walkable scene
+     *   geometry.
+     * @param[in] event Pending control or transition event handled by this dispatch operation.
+     */
     void HandleSceneClick(const mj::Simulate::SceneClickEvent& event) {
       if (event.action == mj::Simulate::SceneClickEvent::Action::kPrimaryClick) {
         CancelNavigation();
@@ -230,6 +270,11 @@ namespace
                   event.geom_name.c_str());
     }
 
+    /**
+     * @brief Append the retained goal marker to scene visualization when marker and geometry
+     *   capacity permit.
+     * @param scene Scene exposing `ngeom`, `maxgeom`, `geoms`.
+     */
     void DrawMarker(mjvScene& scene) const {
       std::array<double, 3> point;
       {
@@ -246,6 +291,10 @@ namespace
     }
 
   private:
+    /**
+     * @brief Publish navigation cancellation once for an active task and clear its retained goal
+     *   marker.
+     */
     void CancelNavigation() {
       if (!navigation_active_.exchange(false)) {
         RCLCPP_DEBUG(node_->get_logger(), "[CLICK_GOAL][CANCEL] ignored: navigation is already inactive");
@@ -261,11 +310,25 @@ namespace
       RCLCPP_INFO(node_->get_logger(), "[CLICK_GOAL][CANCEL] navigation cancelled by plain left click");
     }
 
+    /**
+     * @brief Publish and log a rejected scene-goal gesture without admitting a new goal.
+     * @param[in] reason Diagnostic reason identifying why the operation is rejected, stopped or
+     *   invalidated.
+     * @param[in] geom Geom exposing `c_str`.
+     */
     void Reject(const char* reason, const std::string& geom) {
       PublishDiagnostic(reason, navigation_active_.load(), {0.0, 0.0, 0.0}, geom);
       RCLCPP_WARN(node_->get_logger(), "[CLICK_GOAL][REJECT] reason=%s geom=%s", reason, geom.c_str());
     }
 
+    /**
+     * @brief Publish the current goal action, activity and selected scene coordinates as JSON
+     *   diagnostics.
+     * @param[in] action Action text used by this operation.
+     * @param[in] active Whether the supplied operation or ownership evidence is currently active.
+     * @param[in] point Point elements in the ordering required by the declared container type.
+     * @param[in] geom Geom text used by this operation.
+     */
     void PublishDiagnostic(const std::string& action, bool active,
                            const std::array<double, 3>& point, const std::string& geom) {
       std_msgs::msg::String message;
@@ -296,8 +359,17 @@ namespace
 
   // M0.1 manual UI is a transport-only bridge: it publishes a picked world
   // point and renders status supplied by the manipulation state machine.
+  /**
+   * @brief Mujoco manual manip target bridge state and value representation used by this component.
+   */
   class MujocoManualManipTargetBridge {
   public:
+    /**
+     * @brief Construct MujocoManualManipTargetBridge from the supplied dependencies and initial
+     *   configuration.
+     * @param[in] config Manual simulation target-bridge configuration retained for the node.
+     *   Initializes `world_frame_`, `hud_enabled_`, `allow_during_navigation_`.
+     */
     explicit MujocoManualManipTargetBridge(const SimulationConfig& config)
         : world_frame_(config.world_frame), hud_enabled_(config.enable_mujoco_hud != 0),
           allow_during_navigation_(config.allow_manual_manip_during_navigation != 0),
@@ -321,10 +393,18 @@ namespace
       spin_thread_ = std::thread([this] { rclcpp::spin(node_); });
     }
 
+    /**
+     * @brief Release the resources owned by this MujocoManualManipTargetBridge instance.
+     */
     ~MujocoManualManipTargetBridge() {
       if (spin_thread_.joinable()) spin_thread_.join();
     }
 
+    /**
+     * @brief Admit an Alt-click manipulation target only for allowed scene geometry and navigation
+     *   state.
+     * @param[in] event Pending control or transition event handled by this dispatch operation.
+     */
     void HandleSceneClick(const mj::Simulate::SceneClickEvent& event) {
       if (event.action == mj::Simulate::SceneClickEvent::Action::kCancelManualTarget) {
         Cancel();
@@ -364,6 +444,10 @@ namespace
                   center[0], center[1], center[2], event.geom_name.c_str());
     }
 
+    /**
+     * @brief Append the retained manual target marker without changing simulation physics.
+     * @param scene Scene exposing `ngeom`, `maxgeom`, `geoms`.
+     */
     void DrawMarker(mjvScene& scene) const {
       std::array<double, 3> target;
       {
@@ -379,6 +463,12 @@ namespace
       mjv_initGeom(&scene.geoms[scene.ngeom++], mjGEOM_SPHERE, size, pos, mat, rgba);
     }
 
+    /**
+     * @brief Render retained navigation, manual manipulation and target diagnostics in the
+     *   simulation viewport.
+     * @param[in] rect Rect value in the representation given by `const mjrRect& rect`.
+     * @param context Context value in the representation given by `mjrContext& context`.
+     */
     void DrawHud(const mjrRect& rect, mjrContext& context) const {
       if (!hud_enabled_) return;
       std::string status;
@@ -416,6 +506,10 @@ namespace
     }
 
   private:
+    /**
+     * @brief Publish manual manipulation cancellation, clear the target and report the requested
+     *   safe HOME return.
+     */
     void Cancel() {
       cancel_pub_->publish(std_msgs::msg::Empty());
       {
@@ -426,6 +520,10 @@ namespace
       RCLCPP_INFO(node_->get_logger(), "[MANUAL_TARGET][CANCEL] requested safe return home");
     }
 
+    /**
+     * @brief Replace and log the manual-target diagnostic under its state mutex.
+     * @param[in] message Diagnostic text or incoming middleware message handled by this interface.
+     */
     void SetMessage(const std::string& message) {
       std::lock_guard<std::mutex> lock(mutex_);
       manual_status_ = message;
@@ -452,8 +550,15 @@ namespace
   // Stage-4 uses the native ROS message transport, not SDK2's private DDS
   // channel.  It prevents the SDK2 allocator crash on localhost and exactly
   // matches the topics used by the unified policy node.
+  /**
+   * @brief Mujoco ros low level bridge state and value representation used by this component.
+   */
   class MujocoRosLowLevelBridge {
   public:
+    /**
+     * @brief Construct MujocoRosLowLevelBridge from the supplied dependencies and initial
+     *   configuration.
+     */
     MujocoRosLowLevelBridge()
         : node_(std::make_shared<rclcpp::Node>("mujoco_ros_low_level_bridge")) {
       lowstate_pub_ = node_->create_publisher<unitree_go::msg::LowState>("lowstate", 10);
@@ -481,6 +586,9 @@ namespace
       spin_thread_ = std::thread([this] { rclcpp::spin(node_); });
     }
 
+    /**
+     * @brief Release the resources owned by this MujocoRosLowLevelBridge instance.
+     */
     ~MujocoRosLowLevelBridge() {
       if (spin_thread_.joinable()) spin_thread_.join();
     }
@@ -488,6 +596,16 @@ namespace
     // Called by the physics owner immediately before every mj_step.  The policy
     // holds q_des at 50 Hz; this method recomputes tau from the *current* q,dq
     // at the 500 Hz physics rate, rather than holding a stale torque.
+    /**
+     * @brief Apply fresh simulated leg PD/feedforward commands, substituting the standing fallback
+     *   after 100 ms.
+     *
+     * @details Called by the physics owner immediately before every mj_step.  The policy holds
+     *   q_des at 50 Hz; this method recomputes tau from the *current* q,dq at the 500 Hz physics
+     *   rate, rather than holding a stale torque.
+     * @param[in] model Model value in the representation given by `const mjModel* model`.
+     * @param[in,out] data Data exposing `sensordata`, `ctrl`.
+     */
     void Apply(const mjModel* model, mjData* data) {
       if (!Resolve(model)) return;
       unitree_go::msg::LowCmd command;
@@ -513,6 +631,17 @@ namespace
 
     // This is called by MuJoCo at 500 Hz.  A complete recent command owns
     // the arm; otherwise the existing home hold remains active.
+    /**
+     * @brief Apply bounded eight-slot simulated arm targets only while their original command age
+     *   is within 100 ms.
+     *
+     * @details This is called by MuJoCo at 500 Hz.  A complete recent command owns the arm;
+     *   otherwise the existing home hold remains active.
+     * @param[in] model Model exposing `jnt_range`, `jnt_qposadr`, `jnt_dofadr`,
+     *   `actuator_ctrlrange`.
+     * @param[in,out] data Data exposing `qpos`, `qvel`, `qfrc_bias`, `ctrl`.
+     * @return True when the documented check or admission condition holds; false otherwise.
+     */
     bool ApplyArm(const mjModel* model, mjData* data) {
       if (!Resolve(model)) return false;
       unitree_go::msg::LowCmd command;
@@ -551,6 +680,12 @@ namespace
       return true;
     }
 
+    /**
+     * @brief Publish combined simulated motor/IMU LowState evidence with the next physics-tick
+     *   sequence.
+     * @param[in] model Model exposing `jnt_qposadr`, `jnt_dofadr`.
+     * @param[in] data Data exposing `sensordata`, `qpos`, `qvel`, `qfrc_actuator`.
+     */
     void Publish(const mjModel* model, const mjData* data) {
       if (!Resolve(model)) return;
       unitree_go::msg::LowState state;
@@ -583,6 +718,15 @@ namespace
     }
 
   private:
+    /**
+     * @brief Resolve a named MuJoCo sensor and require its declared dimension before returning the
+     *   data address.
+     * @param[in] model Model exposing `sensor_dim`, `sensor_adr`.
+     * @param[in] name Name text used by this operation.
+     * @param[in] dimension Dimension value in the representation given by `int dimension`.
+     * @return The result of `model->sensor_adr[sensor]`.
+     * @throws std::runtime_error when its explicit validation or runtime guard fails.
+     */
     static int SensorAddress(const mjModel* model, const char* name, int dimension) {
       const int sensor = mj_name2id(model, mjOBJ_SENSOR, name);
       if (sensor < 0 || model->sensor_dim[sensor] != dimension) {
@@ -591,6 +735,11 @@ namespace
       return model->sensor_adr[sensor];
     }
 
+    /**
+     * @brief Construct the zero-feedforward standing-pose fallback with configured simulation
+     *   gains.
+     * @return Current `command` value.
+     */
     static unitree_go::msg::LowCmd SafeStandingCommand() {
       unitree_go::msg::LowCmd command;
       // FR, FL, RR, RL; a bounded pose avoids a limp free-fall after /lowcmd
@@ -608,6 +757,13 @@ namespace
       return command;
     }
 
+    /**
+     * @brief Resolve and retain named leg/arm actuator and sensor indices when the model changes.
+     * @param[in] model Model exposing `opt`.
+     * @return Current `ready_` value.
+     * @throws std::runtime_error when its explicit validation or runtime guard fails.
+     * @throws std::runtime_error when its explicit validation or runtime guard fails.
+     */
     bool Resolve(const mjModel* model) {
       if (resolved_model_ == model) return ready_;
       resolved_model_ = model;
@@ -679,14 +835,27 @@ namespace
   // Publishes only while the physics thread owns the MuJoCo lock, so the pose
   // and velocity describe one consistent physics state.  Twist is explicitly
   // body-frame: mj_objectVelocity(..., flg_local=1) returns [angular, linear].
+  /**
+   * @brief Mujoco ground truth odom state and value representation used by this component.
+   */
   class MujocoGroundTruthOdom {
   public:
+    /**
+     * @brief Construct MujocoGroundTruthOdom from the supplied dependencies and initial
+     *   configuration.
+     */
     MujocoGroundTruthOdom()
         : node_(std::make_shared<rclcpp::Node>("mujoco_ground_truth_odom")) {
       odom_pub_ = node_->create_publisher<nav_msgs::msg::Odometry>(config.odom_topic, 10);
       arm_base_pub_ = node_->create_publisher<geometry_msgs::msg::PoseStamped>("/sim/rars_base_pose", 10);
     }
 
+    /**
+     * @brief Publish simulated base pose/velocity as ground-truth odometry in the configured world
+     *   frame.
+     * @param[in] model Model exposing `jnt_qposadr`.
+     * @param[in] data Data exposing `time`, `qpos`, `xpos`, `xquat`.
+     */
     void Publish(const mjModel* model, const mjData* data) {
       if (!Resolve(model)) return;
       // Reset only on an actual simulation-time rollback.  Ordinary 2 ms
@@ -739,6 +908,12 @@ namespace
     }
 
   private:
+    /**
+     * @brief Resolve the configured base body and its frame sensor indices for this simulation
+     *   model.
+     * @param[in] model Model exposing `jnt_type`.
+     * @return True when the documented check or admission condition holds; false otherwise.
+     */
     bool Resolve(const mjModel* model) {
       if (resolved_model_ == model) return freejoint_id_ >= 0 && base_body_id_ >= 0 && arm_base_body_id_ >= 0;
       resolved_model_ = model;
@@ -775,8 +950,15 @@ namespace
   // (body id 0) contains environment geometry; robot geometry is attached to
   // descendant bodies.  Floor/foot contacts are expected and excluded from
   // the obstacle counter, while robot/world contacts are reported explicitly.
+  /**
+   * @brief Mujoco collision diagnostics state and value representation used by this component.
+   */
   class MujocoCollisionDiagnostics {
   public:
+    /**
+     * @brief Construct MujocoCollisionDiagnostics from the supplied dependencies and initial
+     *   configuration.
+     */
     MujocoCollisionDiagnostics()
         : node_(std::make_shared<rclcpp::Node>("mujoco_collision_diagnostics")) {
       auto qos = rclcpp::QoS(1).transient_local();
@@ -788,6 +970,12 @@ namespace
           "/mujoco/collision_diagnostics", qos);
     }
 
+    /**
+     * @brief Inspect current physics contacts and report unexpected robot/environment collision
+     *   evidence.
+     * @param[in] model Model value in the representation given by `const mjModel* model`.
+     * @param[in] data Data exposing `ncon`, `contact`, `time`.
+     */
     void Observe(const mjModel* model, const mjData* data) {
       if (!Resolve(model)) return;
       bool environment_contact = false;
@@ -845,6 +1033,12 @@ namespace
     }
 
   private:
+    /**
+     * @brief Resolve retained robot, terrain and expected-contact geometry identities when the
+     *   model changes.
+     * @param[in] model Model value in the representation given by `const mjModel* model`.
+     * @return The result of `floor_geom_id_ >= 0`.
+     */
     bool Resolve(const mjModel* model) {
       if (resolved_model_ == model) return floor_geom_id_ >= 0;
       resolved_model_ = model;
@@ -853,10 +1047,24 @@ namespace
       return floor_geom_id_ >= 0;
     }
 
+    /**
+     * @brief Check whether robot geom holds for the supplied state.
+     * @param[in] model Model exposing `ngeom`, `geom_bodyid`.
+     * @param[in] geom_id Geom id value checked against `model`.
+     * @return The result of `geom_id >= 0 && geom_id < model->ngeom && model->geom_bodyid[geom_id]
+     *   > 0`.
+     */
     static bool IsRobotGeom(const mjModel* model, int geom_id) {
       return geom_id >= 0 && geom_id < model->ngeom && model->geom_bodyid[geom_id] > 0;
     }
 
+    /**
+     * @brief Format a geometry name together with its owning body for collision diagnostics.
+     * @param[in] model Model exposing `geom_bodyid`.
+     * @param[in] geom_id Geom id value in the representation given by `int geom_id`.
+     * @return The result of `result + "@" + (body ? std::string(body) : "body_" +
+     *   std::to_string(model->geom_bodyid[geom_id]))`.
+     */
     static std::string GeomName(const mjModel* model, int geom_id) {
       const char* name = mj_id2name(model, mjOBJ_GEOM, geom_id);
       const char* body = mj_id2name(model, mjOBJ_BODY, model->geom_bodyid[geom_id]);
@@ -864,6 +1072,12 @@ namespace
       return result + "@" + (body ? std::string(body) : "body_" + std::to_string(model->geom_bodyid[geom_id]));
     }
 
+    /**
+     * @brief Check whether expected foot holds for the supplied state.
+     * @param[in] model Model exposing `geom_bodyid`.
+     * @param[in] geom_id Geom id value in the representation given by `int geom_id`.
+     * @return The result of `has_foot_token(geom) || has_foot_token(body)`.
+     */
     static bool IsExpectedFoot(const mjModel* model, int geom_id) {
       const std::string geom = GeomName(model, geom_id);
       const int body_id = model->geom_bodyid[geom_id];
@@ -895,8 +1109,18 @@ namespace
   // Minimal deterministic simulated UNILIDAR + IMU bridge.  It samples the
   // existing MuJoCo imu sensors and raycasts from the model's radar body; no
   // ground-truth pose is used to fabricate points or estimator output.
+  /**
+   * @brief Mujoco point lio sensor bridge state and value representation used by this component.
+   */
   class MujocoPointLioSensorBridge {
   public:
+    /**
+     * @brief Construct MujocoPointLioSensorBridge from the supplied dependencies and initial
+     *   configuration.
+     * @param[in] cfg Simulation sensor-bridge configuration retained for the node. Initializes
+     *   `lidar_rate_`, `horizontal_samples_`, `vertical_lines_`, `min_range_`, `max_range_`,
+     *   `sensor_start_delay_`.
+     */
     explicit MujocoPointLioSensorBridge(const SimulationConfig& cfg)
         : node_(std::make_shared<rclcpp::Node>("mujoco_pointlio_sensor_bridge")),
           lidar_rate_(cfg.lidar_rate), horizontal_samples_(cfg.lidar_horizontal_samples),
@@ -920,10 +1144,19 @@ namespace
       spin_thread_ = std::thread([this] { rclcpp::spin(node_); });
     }
 
+    /**
+     * @brief Release the resources owned by this MujocoPointLioSensorBridge instance.
+     */
     ~MujocoPointLioSensorBridge() {
       if (spin_thread_.joinable()) spin_thread_.join();
     }
 
+    /**
+     * @brief Advance simulation-time IMU and scanning-LiDAR publication while retaining per-ray
+     *   acquisition time.
+     * @param[in] model Model value in the representation given by `const mjModel* model`.
+     * @param[in] data Data exposing `time`.
+     */
     void Publish(const mjModel* model, const mjData* data) {
       if (!Resolve(model)) return;
       if (data->time + 1.0e-9 < last_sim_time_) {
@@ -950,11 +1183,25 @@ namespace
     }
 
   private:
+    /**
+     * @brief Resolve a named MuJoCo sensor and require its declared dimension before returning the
+     *   data address.
+     * @param[in] model Model exposing `sensor_dim`, `sensor_adr`.
+     * @param[in] name Name text used by this operation.
+     * @param[in] dimension Dimension value in the representation given by `int dimension`.
+     * @return The `int` result computed from the accepted input values.
+     */
     static int SensorAddress(const mjModel* model, const char* name, int dimension) {
       const int sensor = mj_name2id(model, mjOBJ_SENSOR, name);
       if (sensor < 0 || model->sensor_dim[sensor] != dimension) return -1;
       return model->sensor_adr[sensor];
     }
+    /**
+     * @brief Multiply two quaternions in MuJoCo w,x,y,z ordering.
+     * @param[in] a A elements in the ordering required by the declared container type.
+     * @param[in] b B elements in the ordering required by the declared container type.
+     * @return The computed values in the declared result-container order.
+     */
     static std::array<double, 4> MultiplyQuaternion(const std::array<double, 4>& a,
                                                       const std::array<double, 4>& b) {
       // MuJoCo sensor order is w,x,y,z.
@@ -963,6 +1210,12 @@ namespace
               a[0]*b[2] - a[1]*b[3] + a[2]*b[0] + a[3]*b[1],
               a[0]*b[3] + a[1]*b[2] - a[2]*b[1] + a[3]*b[0]};
     }
+    /**
+     * @brief Apply the inverse fixed LiDAR mount transform used by the existing raw-to-body
+     *   conversion.
+     * @param[in] body Body elements in the ordering required by the declared container type.
+     * @return The computed values in the declared result-container order.
+     */
     static std::array<double, 3> BodyToRawVector(const std::array<double, 3>& body) {
       // Inverse of transform_everything.py: Ry(15.1 deg) * diag(1,-1,-1).
       constexpr double theta = 15.1 * M_PI / 180.0;
@@ -971,6 +1224,12 @@ namespace
       const double z = -std::sin(theta) * body[0] + std::cos(theta) * body[2];
       return {x, -y, -z};
     }
+    /**
+     * @brief Resolve radar/floor/IMU model entities and reset sensor scheduling when the model
+     *   changes.
+     * @param[in] model Model value in the representation given by `const mjModel* model`.
+     * @return Current `ready_` value.
+     */
     bool Resolve(const mjModel* model) {
       if (resolved_model_ == model) return ready_;
       resolved_model_ = model;
@@ -994,6 +1253,11 @@ namespace
       }
       return ready_;
     }
+    /**
+     * @brief Publish simulation-time IMU evidence with the inverse mount transform applied exactly
+     *   once.
+     * @param[in] data Data exposing `time`, `sensordata`.
+     */
     void PublishImu(const mjData* data) {
       sensor_msgs::msg::Imu msg;
       msg.header.stamp = SimStamp(data->time);
@@ -1018,8 +1282,17 @@ namespace
       msg.linear_acceleration.x = raw_a[0]; msg.linear_acceleration.y = raw_a[1]; msg.linear_acceleration.z = raw_a[2];
       imu_pub_->publish(msg);
     }
+    /**
+     * @brief Lidar hit state and value representation used by this component.
+     */
     struct LidarHit { float x, y, z, intensity, time; uint16_t ring; };
 
+    /**
+     * @brief Accumulate time-ordered ray intersections into one LiDAR scan with original point
+     *   acquisition offsets.
+     * @param[in] model Model value in the representation given by `const mjModel* model`.
+     * @param[in] data Data exposing `time`, `xmat`, `xpos`.
+     */
     void PublishLidar(const mjModel* model, const mjData* data) {
       const int rows = std::max(1, vertical_lines_);
       const int cols = std::max(1, horizontal_samples_);
@@ -1140,6 +1413,14 @@ namespace
 
   // The Unitree bridge owns ctrl[0:12]. This callback owns only the dedicated
   // arm/gripper actuators in the combined model at every MuJoCo physics step.
+  /**
+   * @brief Apply simulation arm HOME PD when no fresh admitted ROS arm target owns those actuators.
+   *
+   * @details The Unitree bridge owns ctrl[0:12]. This callback owns only the dedicated arm/gripper
+   *   actuators in the combined model at every MuJoCo physics step.
+   * @param[in] model Model exposing `nu`, `jnt_qposadr`, `jnt_dofadr`, `actuator_ctrlrange`.
+   * @param[in,out] data Data exposing `qpos`, `qvel`, `ctrl`.
+   */
   void Go2Rars01HomeHold(const mjModel* model, mjData* data) {
     if (model->nu < 20) return;
     if (ros_low_level_bridge && ros_low_level_bridge->ApplyArm(model, data)) return;
@@ -1163,6 +1444,11 @@ namespace
 
   // return the path to the directory containing the current executable
   // used to determine the location of auto-loaded plugin libraries
+  /**
+   * @brief plugin handling   return the path to the directory containing the current executable
+   *   used to determine the location of auto-loaded plugin libraries.
+   * @return The formatted or selected text value defined by this operation.
+   */
   std::string getExecutableDir()
   {
 #if defined(_WIN32) || defined(__CYGWIN__)
@@ -1280,6 +1566,9 @@ namespace
   }
 
   // scan for libraries in the plugin directory to load additional plugins
+  /**
+   * @brief scan for libraries in the plugin directory to load additional plugins.
+   */
   void scanPluginLibraries()
   {
     // check and print plugins that are linked directly into the executable
@@ -1320,6 +1609,12 @@ namespace
 
   //------------------------------------------- simulation -------------------------------------------
 
+  /**
+   * @brief Load the requested MuJoCo XML/binary model and report parse/allocation diagnostics.
+   * @param[in] file File text used by this operation.
+   * @param[in,out] sim Sim exposing `load_error`, `run`.
+   * @return The `mjModel` result computed from the accepted input values.
+   */
   mjModel *LoadModel(const char *file, mj::Simulate &sim)
   {
     // this copy is needed so that the mju::strlen call below compiles
@@ -1387,6 +1682,11 @@ namespace
   }
 
   // simulate in background thread (while rendering in main thread)
+  /**
+   * @brief simulate in background thread (while rendering in main thread).
+   * @param[in,out] sim Sim exposing `exitrequest`, `droploadrequest`, `LoadMessage`,
+   *   `dropfilename`, `Load`.
+   */
   void PhysicsLoop(mj::Simulate &sim)
   {
     // cpu-sim syncronization point
@@ -1617,6 +1917,13 @@ namespace
 
 //-------------------------------------- physics_thread --------------------------------------------
 
+/**
+ * @brief Initialize physics from the requested model and run the background simulation owner.
+ *
+ * @details namespace   physics_thread
+ * @param sim Sim exposing `LoadMessage`, `Load`, `LoadMessageClear`.
+ * @param[in] filename Filesystem path read or written by this operation.
+ */
 void PhysicsThread(mj::Simulate *sim, const char *filename)
 {
   // request loadmodel if file given (otherwise drag-and-drop)
@@ -1663,6 +1970,12 @@ void PhysicsThread(mj::Simulate *sim, const char *filename)
   return;
 }
 
+/**
+ * @brief Wait for initialized physics, resolve the configured base and run the simulation-only DDS
+ *   bridge.
+ * @param arg Unused by this implementation; retained by the declared interface.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 void *UnitreeSdk2BridgeThread(void *arg)
 {
   // Wait for mujoco data
@@ -1701,15 +2014,34 @@ void *UnitreeSdk2BridgeThread(void *arg)
 
 // machinery for replacing command line error by a macOS dialog box when running under Rosetta
 #if defined(__APPLE__) && defined(__AVX__)
+/**
+ * @brief Display the platform error dialog with the supplied diagnostic text.
+ * @param[in] title Title text used by this operation.
+ * @param[in] msg Incoming middleware message or wire payload; fields are interpreted by this
+ *   callback.
+ */
 extern void DisplayErrorDialogBox(const char *title, const char *msg);
 static const char *rosetta_error_msg = nullptr;
-__attribute__((used, visibility("default"))) extern "C" void _mj_rosettaError(const char *msg)
+__attribute__((used, visibility("default"))) extern "C"
+/**
+ * @brief Report the unsupported Rosetta execution mode through the application error dialog.
+ * @param[in] msg Incoming middleware message or wire payload; fields are interpreted by this
+ *   callback.
+ */
+void _mj_rosettaError(const char *msg)
 {
   rosetta_error_msg = msg;
 }
 #endif
 
 // run event loop
+/**
+ * @brief run event loop.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc, char **argv)
 {
   rclcpp::init(argc, argv);

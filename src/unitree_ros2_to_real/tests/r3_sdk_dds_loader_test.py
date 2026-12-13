@@ -1,3 +1,5 @@
+## @file r3_sdk_dds_loader_test.py
+# @brief Inspect loader resolution with Jazzy first in LD_LIBRARY_PATH. No SDK RPC.
 """Inspect loader resolution with Jazzy first in LD_LIBRARY_PATH. No SDK RPC."""
 import os
 from pathlib import Path

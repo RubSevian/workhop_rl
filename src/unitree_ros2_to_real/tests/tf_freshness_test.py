@@ -1,9 +1,12 @@
+## @file tf_freshness_test.py
+# @brief Offline regression helpers and assertions for tf freshness.
 import copy
 import pytest
 from first_grasp_mission_test import Fixture
 from mission.scene import validate_scene_data
 
 
+## @brief Verify that body measurement age two seconds without relaxing live feedback.
 def test_body_measurement_age_two_seconds_without_relaxing_live_feedback():
     f=Fixture();f.feed();cfg=f.m.cfg
     assert cfg['limits']['sensor_age_s']==2.

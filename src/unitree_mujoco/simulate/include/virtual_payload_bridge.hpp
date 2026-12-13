@@ -1,3 +1,7 @@
+/**
+ * @file virtual_payload_bridge.hpp
+ * @brief Virtual payload bridge interfaces, state and value helpers.
+ */
 #pragma once
 #include "virtual_payload.hpp"
 #include <rclcpp/rclcpp.hpp>
@@ -9,8 +13,15 @@
 #include <sstream>
 #include <thread>
 
+/**
+ * @brief Mujoco virtual payload bridge state and value representation used by this component.
+ */
 class MujocoVirtualPayloadBridge {
  public:
+  /**
+   * @brief Construct MujocoVirtualPayloadBridge from the supplied dependencies and initial
+   *   configuration.
+   */
   MujocoVirtualPayloadBridge() : payload_(Settings()),
       node_(std::make_shared<rclcpp::Node>("mujoco_virtual_payload")) {
     pub_ = node_->create_publisher<std_msgs::msg::String>(
@@ -21,12 +32,28 @@ class MujocoVirtualPayloadBridge {
         });
     thread_ = std::thread([this] { rclcpp::spin(node_); });
   }
+  /**
+   * @brief Release the resources owned by this MujocoVirtualPayloadBridge instance.
+   */
   ~MujocoVirtualPayloadBridge() { if (thread_.joinable()) thread_.join(); }
+  /**
+   * @brief Initialize the payload model and reset pending requests, publication cadence and
+   *   diagnostics.
+   * @param model Model value in the representation given by `mjModel* model`.
+   */
   void Initialize(mjModel* model) {
     payload_.Initialize(model); request_.store(-1); attached_.store(false);
     next_publish_=0; error_.clear();
   }
   // Physics owner only, inside sim.mtx, before every mj_step.
+  /**
+   * @brief Consume pending attachment requests on the physics owner and publish measured simulation
+   *   payload status.
+   *
+   * @details Physics owner only, inside sim.mtx, before every mj_step.
+   * @param model Model value in the representation given by `mjModel* model`.
+   * @param[in,out] data Data exposing `time`.
+   */
   void Apply(mjModel* model, mjData* data) {
     if (payload_.Update(model, data)) {
       request_.store(-1); error_.clear(); next_publish_=0;
@@ -66,6 +93,11 @@ class MujocoVirtualPayloadBridge {
       std_msgs::msg::String msg; msg.data=json.str(); pub_->publish(msg);
     }
   }
+  /**
+   * @brief Render the retained attachment state and configured payload mass in the simulation HUD.
+   * @param[in] rect Rect value in the representation given by `const mjrRect& rect`.
+   * @param context Context value in the representation given by `mjrContext& context`.
+   */
   void DrawHud(const mjrRect& rect, mjrContext& context) const {
     std::ostringstream text;
     text << "PAYLOAD: " << (attached_.load() ? "ON" : "OFF") << "\nMASS: "
@@ -73,6 +105,14 @@ class MujocoVirtualPayloadBridge {
     mjr_overlay(mjFONT_NORMAL, mjGRID_BOTTOMLEFT, rect, text.str().c_str(), "", &context);
   }
  private:
+  /**
+   * @brief Load and validate simulation payload enable, mass and offset settings from environment
+   *   variables.
+   * @return Current `settings` value.
+   * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+   * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+   * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+   */
   static stage4d::PayloadSettings Settings() {
     stage4d::PayloadSettings settings;
     const char* enabled=std::getenv("STAGE4D_VIRTUAL_PAYLOAD_ENABLED");

@@ -1,7 +1,14 @@
+/**
+ * @file go2_heightmap_node.cpp
+ * @brief Go2 heightmap node component implementation and executable support.
+ */
 #include "go2_heightmap_node.hpp"
 
 using std::placeholders::_1;
 
+/**
+ * @brief Construct Go2HeightmapNode from the supplied dependencies and initial configuration.
+ */
 Go2HeightmapNode::Go2HeightmapNode()
 : Node("go2_heightmap_node")
 {
@@ -46,6 +53,11 @@ Go2HeightmapNode::Go2HeightmapNode()
               "Go2HeightmapNode started. input=rt/utlidar/cloud, image=/height_map/image, points=/go2/heightmap_17x11");
 }
 
+/**
+ * @brief Handle incoming cloud data and update the component state used by its processing loop.
+ * @param[in] msg Incoming middleware message or wire payload; fields are interpreted by this
+ *   callback.
+ */
 void Go2HeightmapNode::cloudCallback(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
 {
   // heightmap как у python: стартуем min_height, потом max(z)
@@ -94,6 +106,11 @@ void Go2HeightmapNode::cloudCallback(const sensor_msgs::msg::PointCloud2::Shared
   }
 }
 
+/**
+ * @brief Publish image.
+ * @param[in] hm Hm elements in the ordering required by the declared container type.
+ * @param[in] stamp Stamp value in the representation given by `const rclcpp::Time& stamp`.
+ */
 void Go2HeightmapNode::publishImage(const std::vector<float>& hm, const rclcpp::Time& stamp)
 {
   // MONO8 для RViz Image [web:242]
@@ -134,6 +151,11 @@ void Go2HeightmapNode::publishImage(const std::vector<float>& hm, const rclcpp::
   image_pub_->publish(img);
 }
 
+/**
+ * @brief Publish points3 d.
+ * @param[in] hm Hm elements in the ordering required by the declared container type.
+ * @param[in] stamp Stamp value in the representation given by `const rclcpp::Time& stamp`.
+ */
 void Go2HeightmapNode::publishPoints3D(const std::vector<float>& hm, const rclcpp::Time& stamp)
 {
   sensor_msgs::msg::PointCloud2 out;
@@ -172,6 +194,14 @@ void Go2HeightmapNode::publishPoints3D(const std::vector<float>& hm, const rclcp
   heightmap_pub_->publish(out);
 }
 
+/**
+ * @brief Initialize this executable and run the Go2HeightmapNode component with its configured
+ *   interfaces.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc, char **argv)
 {
   rclcpp::init(argc, argv);

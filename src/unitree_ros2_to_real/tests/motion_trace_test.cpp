@@ -1,3 +1,7 @@
+/**
+ * @file motion_trace_test.cpp
+ * @brief Motion trace test assertion fixtures and regression contracts.
+ */
 #include "motion_trace.hpp"
 #include <cassert>
 #include <algorithm>
@@ -7,6 +11,10 @@
 #include <vector>
 #include <sstream>
 using namespace sim2real;
+/**
+ * @brief Run the assertions and fixtures for motion trace contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){
  const auto base="/tmp/go2-motion-trace-test-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
  MotionTraceSample sample;sample.kind=1;sample.accepted=1;sample.command={.5,.1,-.2};sample.target[0]=1.25;

@@ -1,3 +1,7 @@
+/**
+ * @file rars01_arm_sim_gains.hpp
+ * @brief Rars01 arm sim gains interfaces, state and value helpers.
+ */
 #pragma once
 
 #include <yaml-cpp/yaml.h>
@@ -14,11 +18,23 @@ namespace rars01_sim {
 inline constexpr double kGripperKp = 20.0;
 inline constexpr double kGripperKd = 0.2;
 
+/**
+ * @brief Arm gains state and value representation used by this component.
+ */
 struct ArmGains {
   std::array<double, 7> position_kp{};
   std::array<double, 7> position_kd{};
 };
 
+/**
+ * @brief Load and validate seven-element simulation arm gain arrays from the dedicated rars01_arm
+ *   YAML section.
+ * @param[in] path Path geometry or filesystem path handled by this operation, as identified by its
+ *   declared type.
+ * @return Current `gains` value.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 inline ArmGains LoadArmGains(const std::string& path) {
   try {
     const YAML::Node arm = YAML::LoadFile(path)["rars01_arm"];

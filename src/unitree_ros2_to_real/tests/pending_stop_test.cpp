@@ -1,7 +1,15 @@
+/**
+ * @file pending_stop_test.cpp
+ * @brief Pending stop test assertion fixtures and regression contracts.
+ */
 #include "pending_stop.hpp"
 #include <cassert>
 #include <thread>
 using namespace sim2real;
+/**
+ * @brief Run the assertions and fixtures for pending stop contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main() {
  PendingStopLatch latch;
  assert(latch.Take()==PendingStop::NONE);

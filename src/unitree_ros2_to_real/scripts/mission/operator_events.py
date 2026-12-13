@@ -1,3 +1,5 @@
+## @file operator_events.py
+# @brief Semantic diagnostic events only; no actuator effects or FSM ownership.
 """Semantic diagnostic events only; no actuator effects or FSM ownership."""
 import json
 import re
@@ -45,6 +47,13 @@ NESTED = {
 _DYNAMIC = re.compile(r'\b((?:[A-Za-z_]*(?:age|elapsed|timestamp|stamp|duration|count|frames|counter)[A-Za-z_]*|since|retries)\s*[=:]\s*)[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?', re.IGNORECASE)
 
 
+## @brief Normalize diagnostic values into stable comparison keys without changing producer state.
+# @param value Measured/configured value checked or projected by this helper. Reads `items`.
+# @return The computed or retained `{key: semantic(item) for key, item in sorted(value.items()) if key in
+#   SEMANTIC_KEYS}` value. Ordered values selected from the supplied samples by the documented
+#   comprehension/filter. The result produced by `_DYNAMIC.sub` after the preceding validation/projection
+#   steps. The result produced by `str` after the preceding validation/projection steps. The computed or
+#   retained `value` value.
 def semantic(value):
     if isinstance(value, dict):
         return {key: semantic(item) for key,item in sorted(value.items()) if key in SEMANTIC_KEYS}
@@ -58,6 +67,12 @@ def semantic(value):
     return value
 
 
+## @brief Select the meaningful published fields used to detect operator-visible state changes.
+# @param name Source, topic, operation or field identifier selecting the retained state entry.
+# @param data Status/measurement mapping accepted by the surrounding adapter. Reads `get`.
+# @return The computed or retained `fields` value.
+# @throws ValueError when `STATUS_MAPPING_REQUIRED`.
+# @throws ValueError when the explicit error branch is reached.
 def projection(name, data):
     if not isinstance(data,dict):raise ValueError('STATUS_MAPPING_REQUIRED')
     for key in (*NESTED,'availability','startup_checks'):
@@ -74,10 +89,19 @@ def projection(name, data):
     return fields
 
 
+## @brief Derive semantic diagnostic events from observed producer status transitions.
 class OperatorEvents:
     FIELDS=FIELDS
+    ## @brief Initialize per-producer previous projections and diagnostic severity state.
     def __init__(self):self.last={};self.levels={}
 
+    ## @brief Retain an ordered measured input for subsequent validation or diagnostics.
+    # @param name Source, topic, operation or field identifier selecting the retained state entry.
+    # @param data Status/measurement mapping accepted by the surrounding adapter.
+    # @param now_ns Current host MONOTONIC time in nanoseconds.
+    # @param ros_ns ROS clock time in nanoseconds, distinct from host-monotonic receipt time.
+    # @return Semantic event mapping with changed fields, original timestamps and evidence; None when the
+    #   projected view is unchanged.
     def observe(self, name, data, now_ns, ros_ns):
         fields=projection(name,data)
         previous_view=self.last.get(name)
@@ -97,6 +121,11 @@ class OperatorEvents:
                         'navigation_session_id','goal_revision','input_rejections','stale_input_diagnostic','streams','tf_pair') if key in data})
 
 
+## @brief Report observed operation boundaries, without inferring physical success.
+# @param name Source, topic, operation or field identifier selecting the retained state entry.
+# @param previous Earlier observed producer projection used only to detect meaningful changes.
+# @param current Current measured joint configuration or retained observation.
+# @return The computed or retained `out` value.
 def operation_changes(name,previous,current):
     """Report observed operation boundaries, without inferring physical success."""
     previous=previous or {};out=[]
@@ -116,6 +145,18 @@ def operation_changes(name,previous,current):
     return out
 
 
+## @brief Project published owner facts; never request or manufacture a transition.
+# @param name Source, topic, operation or field identifier selecting the retained state entry.
+# @param view Selected saved-data display coordinate convention.
+# @return Tuple of `'FAULT'`, `view.get('fault') or view.get('last_error') or 'fault_latched'`. Tuple of
+#   `'BLOCKED'`, `view['decode_error']`. Tuple of `'BLOCKED'`, `view[key]`. Tuple of `'BLOCKED'`,
+#   `view.get('reason') or 'operation_blocked'`. Tuple of `'BLOCKED'`, `view.get('mission_error') or
+#   'arm_operation_failed'`. Tuple of `'BLOCKED'`, `goal.get('far_reason') or goal.get('reason') or
+#   goal['state']`. Tuple of `'BLOCKED'`, `view.get('tf_error') or 'navigation_unavailable'`. Tuple of
+#   `'BLOCKED'`, `view.get('reason') or view.get('scene_error') or 'perception_unavailable'`. Tuple of
+#   `'BLOCKED'`, `view.get('last_error') or 'arm_feedback_unavailable'`. Tuple of `'BLOCKED'`,
+#   `view.get('reason') or 'navigation_unavailable'`. Tuple of `'WARNING'`, `view.get('reason') or
+#   'manipulation_unavailable'`. Tuple of `'WARNING'`, `view[key]`. Tuple of `'OK'`, `''`.
 def classify(name,view):
     """Project published owner facts; never request or manufacture a transition."""
     if view.get('fault_latched') or view.get('state')=='EMERGENCY_FAULT' or view.get('owner_state')=='FAULT_LATCHED':
@@ -144,6 +185,9 @@ def classify(name,view):
     return 'OK',''
 
 
+## @brief Format one observed semantic event as a concise operator-readable terminal line.
+# @param event Observed event or retained journal-event identifier.
+# @return The result produced by `' | '.join` after the preceding validation/projection steps.
 def render_event(event):
     parts=[event['subsystem'].upper(),event['event_type']]
     changes=event.get('changes',{})

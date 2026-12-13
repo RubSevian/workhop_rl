@@ -1,3 +1,7 @@
+/**
+ * @file unitree_sdk2_bridge.h
+ * @brief Unitree sdk2 bridge interfaces, state and value helpers.
+ */
 #ifndef UNITREE_SDK2_BRIDGE_H
 #define UNITREE_SDK2_BRIDGE_H
 
@@ -68,6 +72,9 @@ typedef struct
 } xRockerBtnDataStruct;
 
 // Defaults to xbox gamepad
+/**
+ * @brief Joystick id state and value representation used by this component.
+ */
 struct JoystickId
 {
 
@@ -96,22 +103,76 @@ struct JoystickId
     };
 };
 
+/**
+ * @brief Unitree sdk2 bridge state and value representation used by this component.
+ */
 class UnitreeSdk2Bridge
 {
 public:
+    /**
+     * @brief Construct UnitreeSdk2Bridge from the supplied dependencies and initial configuration.
+     * @param model MuJoCo model used by the SDK simulation bridge. Initializes `mj_model_`.
+     * @param data MuJoCo state used by the SDK simulation bridge. Initializes `mj_data_`.
+     */
     UnitreeSdk2Bridge(mjModel *model, mjData *data);
+    /**
+     * @brief Release the resources owned by this UnitreeSdk2Bridge instance.
+     */
     ~UnitreeSdk2Bridge();
 
+    /**
+     * @brief Apply Go-layout DDS motor feedforward/PD commands to the resolved simulation
+     *   actuators.
+     * @param[in] msg Incoming middleware message or wire payload; fields are interpreted by this
+     *   callback.
+     */
     void LowCmdGoHandler(const void *msg);
+    /**
+     * @brief Apply Hg-layout DDS motor feedforward/PD commands to the resolved simulation
+     *   actuators.
+     * @param[in] msg Incoming middleware message or wire payload; fields are interpreted by this
+     *   callback.
+     */
     void LowCmdHgHandler(const void *msg);
 
+    /**
+     * @brief Publish simulated Go2 and optional RARS motor/IMU state through the Go DDS message
+     *   layout.
+     */
     void PublishLowStateGo();
+    /**
+     * @brief Publish simulated motor/IMU state through the Hg DDS message layout.
+     */
     void PublishLowStateHg();
+    /**
+     * @brief Publish simulated base position and velocity when the required frame sensors are
+     *   available.
+     */
     void PublishHighState();
+    /**
+     * @brief Sample the mapped joystick and publish its normalized DDS remote-controller message.
+     */
     void PublishWirelessController();
+    /**
+     * @brief Run the owned processing loop until its configured completion or stop condition.
+     */
     void Run();
+    /**
+     * @brief Print retained model body, joint, actuator and sensor names with their indices.
+     */
     void PrintSceneInformation();
+    /**
+     * @brief Validate named leg actuator order and resolve the combined-model motor/frame sensor
+     *   contract.
+     */
     void CheckSensor();
+    /**
+     * @brief Open the selected joystick and configure its axis/button mapping and bit-depth
+     *   normalization.
+     * @param[in] device Device text used by this operation.
+     * @param[in] js_type Js type text used by this operation.
+     * @param[in] bits Bits value in the representation given by `int bits`.
+     */
     void SetupJoystick(string device, string js_type, int bits);
 
     ChannelSubscriberPtr<unitree_go::msg::dds_::LowCmd_> low_cmd_go_suber_;
@@ -162,6 +223,9 @@ public:
     int frame_vel_adr_ = -1;
 
 private:
+    /**
+     * @brief Sample the mapped joystick into the retained 40-byte Go2 remote representation.
+     */
     void GetWirelessRemote();
 };
 

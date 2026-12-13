@@ -1,33 +1,182 @@
+/**
+ * @file rars_auto_home_test.cpp
+ * @brief Rars auto home test assertion fixtures and regression contracts.
+ */
 #include "rars_auto_home.hpp"
 #include "rars_mission_stream.hpp"
 #include <cassert>
+#include <cmath>
 #include <iostream>
 #include <vector>
 #include <filesystem>
 #include <fstream>
 #include <unistd.h>
 using namespace sim2real;
+/**
+ * @brief Construct a synthetic steady-clock instant at the supplied elapsed seconds for offline
+ *   evidence checks.
+ * @param[in] value Value value in the representation given by `double value`.
+ * @return The `ArmTime` result computed from the accepted input values.
+ */
 ArmTime t(double value){return ArmTime{}+std::chrono::duration_cast<ArmClock::duration>(std::chrono::duration<double>(value));}
+/**
+ * @brief Journal state and value representation used by this component.
+ */
 struct Journal:AutoHomeJournal {
  int attempts=0,faults=0;bool writable=true;
+ /**
+  * @brief Record enable attempt.
+  * @return Current `writable` value.
+  */
  bool RecordEnableAttempt() override{++attempts;return writable;}
+ /**
+  * @brief Record fault.
+  * @return Current `writable` value.
+  */
  bool RecordFault(const std::string&) override{++faults;return writable;}
 };
+/**
+ * @brief Transport state and value representation used by this component.
+ */
 struct Transport:AutoHomeTransport {
  rars_arm::JointState joints;rars_arm::CommunicationStatus comm;
+ std::optional<rars_arm::FeedbackFrame> frame;
+ std::optional<ArmTime> stream_start;
+ ArmTime observed{};
+ ArmClock::duration read_delay{};
+ uint64_t sequence=0;
  int connects=0,enables=0,sends=0,disables=0;bool connect_ok=true,enable_ok=true,send_ok=true,read_ok=true,reset_on_enable=false,disable_ok=true;
  std::vector<rars_arm::RarsArm::MotorValues> targets;
+ /**
+  * @brief Construct Transport from the supplied dependencies and initial configuration.
+  */
  Transport(){comm.connected=comm.feedback_received=true;for(size_t i=0;i<7;++i){joints.valid[i]=true;joints.motor_id[i]=i+1;joints.error[i]=0;joints.position[i]=.02F;}}
+ /**
+  * @brief Simulate connection and count the attempted transport operation.
+  * @return Current `connect_ok` value.
+  */
  bool Connect() override{++connects;comm.connected=connect_ok;return connect_ok;}
+ /**
+  * @brief Simulate motor enable and optionally invalidate feedback to exercise post-enable
+  *   freshness checks.
+  * @return Current `enable_ok` value.
+  */
  bool Enable() override{++enables;comm.enabled=enable_ok;if(reset_on_enable){read_ok=false;comm.feedback_received=false;}if(enable_ok)joints.error.fill(1);return enable_ok;}
+ /**
+  * @brief Simulate motor disable and count attempts without interacting with a physical transport.
+  * @return Current `disable_ok` value.
+  */
  bool Disable() override{++disables;if(disable_ok)comm.enabled=false;return disable_ok;}
- bool Send(const rars_arm::RarsArm::MotorValues& target) override{++sends;targets.push_back(target);return send_ok;}
- bool Read(rars_arm::JointState& out) override{if(!read_ok)return false;out=joints;return true;}
+ /**
+  * @brief Send the supplied command through this interface after its caller-side authority checks.
+  * @param[in] target Target value or geometry evaluated by this operation; frame and ordering
+  *   follow the declared type.
+  * @return Current `send_ok` value.
+  */
+ bool Send(const rars_arm::RarsArm::MotorValues& target) override{
+  ++sends;targets.push_back(target);
+  if(send_ok&&!stream_start)stream_start=observed;
+  return send_ok;
+ }
+ std::optional<ArmTime> ControlStreamStartedAt() const override{return stream_start;}
+ /**
+  * @brief Read the current accepted data through this transport or snapshot interface.
+  * @param[in,out] out Out exposing `joints`, `frame`.
+  * @param[out] communication Communication/watchdog evidence returned by the transport, with its
+  *   original feedback age.
+  * @param[out] observed_at Output host-steady-clock time sampled after the transport read.
+  * @return True when the documented check or admission condition holds; false otherwise.
+  */
+ bool Read(rars_arm::JointFeedback& out,rars_arm::CommunicationStatus& communication,ArmTime& observed_at) override {
+  communication=comm;
+  observed_at+=read_delay;
+  observed=observed_at;
+  if(!read_ok)return false;
+  out.joints=joints;
+  out.frame=frame?*frame:rars_arm::FeedbackFrame{++sequence,observed_at-comm.feedback_age};
+  return true;
+ }
+ /**
+  * @brief Read status from the current stored state.
+  * @return Current `comm` value.
+  */
  rars_arm::CommunicationStatus Status() const override{return comm;}
+ /**
+  * @brief Read error from the current stored state.
+  * @return The result of `"mock_error"`.
+  */
  std::string Error() const override{return "mock_error";}
 };
+/**
+ * @brief Construct the arm HOME fixture with its automatic startup path explicitly enabled.
+ * @return Current `c` value.
+ */
 AutoHomeConfig config(){AutoHomeConfig c;c.enabled=true;return c;}
-void start(AutoHomeController& c){c.Tick(t(0));c.Tick(t(9.999));assert(c.status().state==AutoHomeState::STARTUP_DELAY);c.Tick(t(10));c.Tick(t(10.01));assert(c.status().arm_home_ready);}
+/**
+ * @brief Verify the configured startup delay precedes measured arm HOME readiness.
+ * @param c C exposing `Tick`, `status`.
+ */
+void start(AutoHomeController& c){
+ c.Tick(t(0));c.Tick(t(9.999));assert(c.status().state==AutoHomeState::STARTUP_DELAY);
+ c.Tick(t(10));c.Tick(t(10.01));assert(!c.status().arm_home_ready);
+ c.Tick(t(10.011));assert(c.status().arm_home_ready);
+}
+
+// A healthy-looking reply to enable must not authorize the mission or end startup.
+void early_enable_feedback(){
+ auto cfg=config();cfg.enable_feedback_grace_s=1.5;
+ Transport tr;Journal j;AutoHomeController c(cfg,tr,j);
+ int provider_calls=0;
+ c.SetMissionProvider([&](ArmTime,const AutoHomeStatus&){++provider_calls;return std::nullopt;});
+ c.Tick(t(0));c.Tick(t(10));
+ tr.frame=rars_arm::FeedbackFrame{1,t(10.010)};
+ c.Tick(t(10.200),true,true);
+ assert(!c.status().arm_home_ready&&!c.status().feedback_ready&&tr.sends==1&&provider_calls==0);
+ assert(c.status().feedback_stamp==t(10.010)&&!c.ReturnHome(t(10.201)));
+ tr.read_ok=false;
+ for(double now:{10.300,10.400,10.500}){
+  c.Tick(t(now),true,true);
+  assert(c.status().state==AutoHomeState::HOLD_HOME&&!c.status().feedback_ready&&provider_calls==0);
+ }
+ tr.read_ok=true;tr.frame=rars_arm::FeedbackFrame{2,t(10.509)};
+ c.Tick(t(10.510),true,true);
+ assert(c.status().arm_home_ready&&provider_calls==1);
+ tr.read_ok=false;
+ c.Tick(t(10.700),true,true);
+ c.Tick(t(10.770),true,true);
+ assert(c.status().state==AutoHomeState::FAULT_LATCHED);
+ assert(c.status().last_error=="runtime_feedback_invalid_stale_or_watchdog");
+}
+
+void startup_boundaries(){
+ auto cfg=config();cfg.enable_feedback_grace_s=1.5;
+ Transport tr;Journal j;AutoHomeController c(cfg,tr,j);
+ c.Tick(t(0));c.Tick(t(10));
+ // A frame arriving between the owner's read and the first SDK send is early.
+ tr.stream_start=t(10.205);
+ c.Tick(t(10.200),true,true);
+ tr.frame=rars_arm::FeedbackFrame{2,t(10.203)};
+ c.Tick(t(10.210),true,true);
+ assert(c.status().first_accepted_stamp==tr.stream_start&&!c.status().feedback_ready);
+ tr.read_ok=false;
+ for(double now:{10.4,10.6,10.8,11.,11.2,11.4,11.5}){
+  c.Tick(t(now),true,true);
+  assert(c.status().state==AutoHomeState::HOLD_HOME&&!c.status().arm_home_ready);
+ }
+ // The owner measures from enable, even though the SDK started 205 ms later.
+ c.Tick(t(11.501),true,true);
+ assert(c.status().state==AutoHomeState::FAULT_LATCHED);
+ assert(c.status().last_error=="runtime_feedback_invalid_stale_or_watchdog");
+
+ Transport old;Journal j2;AutoHomeController invalid(cfg,old,j2);
+ invalid.Tick(t(0));invalid.Tick(t(10));old.stream_start=t(9);
+ invalid.Tick(t(10.200),true,true);
+ assert(invalid.status().state==AutoHomeState::FAULT_LATCHED);
+ assert(invalid.status().last_error=="invalid_home_stream_start");
+}
+/**
+ * @brief Verify startup with the assertions in this regression fixture.
+ */
 void startup(){
  Transport transport;Journal journal;AutoHomeController c(config(),transport,journal);
  c.Tick(t(0));c.Tick(t(9.999));assert(transport.enables==0&&transport.sends==0);
@@ -51,6 +200,9 @@ void startup(){
  Transport ro;Journal jro;auto disabled=config();disabled.enabled=false;AutoHomeController readonly(disabled,ro,jro);
  readonly.Tick(t(0));readonly.Tick(t(100));assert(ro.enables==0&&ro.sends==0&&!readonly.status().arm_home_ready);
 }
+/**
+ * @brief Verify readiness with the assertions in this regression fixture.
+ */
 void readiness(){
  for(int axis=0;axis<7;++axis)for(double sign:{-1.,1.}){
   Transport tr;Journal j;auto cfg=config();
@@ -100,6 +252,9 @@ void readiness(){
  assert(si.status().state==AutoHomeState::FAULT_LATCHED&&!si.status().arm_home_ready&&silent.enables==1);
  const int silent_sends=silent.sends;si.Tick(t(50));assert(silent.sends==silent_sends&&silent.enables==1);
 }
+/**
+ * @brief Verify incomplete startup frame with the assertions in this regression fixture.
+ */
 void incomplete_startup_frame(){
  // Reproduce real first SDK frame: v2 USB payload exists; no motor CAN IDs yet.
  Transport tr;tr.joints.motor_id.fill(0);tr.joints.valid.fill(false);tr.joints.position.fill(-12.5F);
@@ -122,6 +277,9 @@ void incomplete_startup_frame(){
   fc.Tick(t(10.01));assert(fc.status().state==AutoHomeState::FAULT_LATCHED&&faulty.sends==0);
  }
 }
+/**
+ * @brief Verify external timer jitter with the assertions in this regression fixture.
+ */
 void external_timer_jitter(){
  Transport tr;Journal j;AutoHomeController c(config(),tr,j);c.Tick(t(0),true,true);c.Tick(t(10),true,true);
  for(int i=1;i<=100;++i){const double jitter=i%2?.0002:-.0002;c.Tick(t(10+i*.01+jitter),true,true);}
@@ -134,6 +292,9 @@ void external_timer_jitter(){
  Transport slow;Journal js;AutoHomeController s(config(),slow,js);s.Tick(t(0),true,true);s.Tick(t(10),true,true);
  s.Tick(t(10.01),true,true);s.Tick(t(10.09),true,true);assert(slow.sends==2);
 }
+/**
+ * @brief Verify journal with the assertions in this regression fixture.
+ */
 void journal(){
  auto directory=std::filesystem::temp_directory_path()/("rars-journal-"+std::to_string(getpid()));std::filesystem::create_directory(directory);
  const auto path=(directory/"state").string();
@@ -144,7 +305,7 @@ void journal(){
   {std::ofstream f(path);f<<record;}
   FileAutoHomeJournal logger(path,"boot1");Transport tr;AutoHomeController c(config(),tr,logger);
   assert(bytes()==record);c.Tick(t(0));assert(tr.enables==0);
-  c.Tick(t(10));assert(tr.enables==1);c.Tick(t(10.01));assert(c.status().arm_home_ready);
+  c.Tick(t(10));assert(tr.enables==1);c.Tick(t(10.01));c.Tick(t(10.011));assert(c.status().arm_home_ready);
   assert(bytes()=="ENABLE_ATTEMPT\nboot1\n");
   tr.comm.watchdog_tripped=true;c.Tick(t(10.02));
   assert(c.status().state==AutoHomeState::FAULT_LATCHED&&c.status().last_error=="runtime_watchdog");
@@ -154,6 +315,9 @@ void journal(){
  std::filesystem::remove_all(directory);
 }
 
+/**
+ * @brief Verify control ports with the assertions in this regression fixture.
+ */
 void control_ports(){
  Transport tr;Journal j;AutoHomeController home(config(),tr,j);assert(!home.ReturnHome(t(0))&&tr.enables==0);start(home);
  const auto sends=tr.sends;assert(home.ReturnHome(t(10.011))&&home.ReturnHome(t(10.012))&&tr.enables==1&&tr.sends==sends);
@@ -163,6 +327,9 @@ void control_ports(){
  arm.Tick(t(11));assert(arm.status().state==AutoHomeState::FAULT_LATCHED&&eligible.sends==before&&eligible.enables==1&&!arm.ReturnHome(t(11)));
  c.enabled=false;Transport ro;Journal jr;AutoHomeController readonly(c,ro,jr);assert(!readonly.EmergencyDisable()&&ro.disables==0);
 }
+/**
+ * @brief Verify mission startup home with the assertions in this regression fixture.
+ */
 void mission_startup_home(){
  Transport tr;Journal j;AutoHomeController home(config(),tr,j);
  MissionStreamConfig cfg;cfg.lower.fill(-3);cfg.upper.fill(3);cfg.velocity.fill(1);
@@ -189,6 +356,9 @@ void mission_startup_home(){
  assert(stream.home6(home.status(),.15)); // Within this legacy fixture tolerance.
  assert(!stream.home6(home.status(),.02)); // Outside a stricter, independent HOME tolerance.
 }
+/**
+ * @brief Verify planned disable with the assertions in this regression fixture.
+ */
 void planned_disable(){
  Transport tr;Journal j;AutoHomeController c(config(),tr,j);start(c);
  assert(!c.PlannedDisable(false)&&tr.disables==0&&!c.planned_disable_attempted());
@@ -211,6 +381,9 @@ void planned_disable(){
  Transport ro;Journal jro;AutoHomeConfig cfg;AutoHomeController read_only(cfg,ro,jro);assert(!read_only.PlannedDisable(true)&&ro.disables==0);
  auto emergency=config();emergency.emergency_disable_enabled=true;Transport b;Journal jb;AutoHomeController ctl(emergency,b,jb);start(ctl);assert(ctl.PlannedDisable(true));assert(ctl.EmergencyDisable());assert(ctl.status().state==AutoHomeState::FAULT_LATCHED&&jb.faults==1);
 }
+/**
+ * @brief Verify measured disable with the assertions in this regression fixture.
+ */
 void measured_disable(){
  Transport tr;Journal j;AutoHomeController c(config(),tr,j);start(c);
  assert(c.PlannedDisable(true,t(11)));
@@ -227,4 +400,80 @@ void measured_disable(){
  tr.read_ok=false;c.Tick(t(12));assert(!c.planned_disable_physically_confirmed());
  assert(tr.disables==1&&tr.enables==1);
 }
-int main(){measured_disable();planned_disable();mission_startup_home();control_ports();startup();readiness();incomplete_startup_frame();external_timer_jitter();journal();std::cout<<"PASS AUTO HOME mock: delay/reconnect, enable once, seven zeros, continuous stream, measured readiness, stale/send/disabled/ID/NaN/watchdogs, per-session fault latch and restart without journal guard; no hardware\n";}
+/**
+ * @brief Verify feedback frame identity with the assertions in this regression fixture.
+ */
+void feedback_frame_identity(){
+ Transport tr;Journal journal;AutoHomeController home(config(),tr,journal);start(home);
+ GraspAssessmentConfig geometry;geometry.enabled=true;
+ MeasuredGripperControl gripper({},geometry,0.,1.,100.,.1);
+ tr.joints.position[6]=.7F;
+ tr.frame=rars_arm::FeedbackFrame{100,t(10.019)};
+ tr.comm.valid_frames=100;
+ home.Tick(t(10.02),true,true);
+ assert(home.status().feedback_stamp==tr.frame->received_at&&home.status().feedback_sequence==100);
+ gripper.Begin(t(10.02),home.status());
+ assert(gripper.Update(t(10.02),home.status(),true,false));
+ const double first_target=gripper.target();
+ ArmTime provider_time;
+ home.SetMissionProvider([&](ArmTime now,const AutoHomeStatus& status)->std::optional<AutoHomeController::Command>{
+  provider_time=now;
+  gripper.Update(now,status,true,false);
+  return std::nullopt;
+ });
+ // The callback is delayed, and the receiver advances beyond the decoded frame.
+ // The SDK's latest-frame age belongs to frame 104, not the decoded frame 101.
+ tr.read_delay=std::chrono::milliseconds(31);
+ tr.frame=rars_arm::FeedbackFrame{101,t(10.029)};
+ tr.comm.valid_frames=104;
+ tr.comm.feedback_age=std::chrono::milliseconds(29);
+ home.Tick(t(10.03),true,true);
+ assert(provider_time==t(10.03)+tr.read_delay);
+ assert(home.status().feedback_stamp==tr.frame->received_at&&home.status().feedback_sequence==101);
+ assert(home.status().communication.valid_frames==104&&std::abs(home.status().feedback_age_s-.032)<1e-8);
+ assert(!gripper.failed()&&gripper.target()<first_target);
+ // A frame received after timer entry is valid as of the post-read observation.
+ tr.frame=rars_arm::FeedbackFrame{105,t(10.07)};
+ home.Tick(t(10.06),true,true);
+ assert(home.status().feedback_ready&&home.status().feedback_stamp==tr.frame->received_at&&!gripper.failed());
+ const double last_target=gripper.target();
+ tr.read_ok=false;
+ tr.comm.valid_frames=200;
+ home.Tick(t(10.08),true,true);
+ assert(home.status().feedback_sequence==105&&home.status().feedback_stamp==tr.frame->received_at);
+ assert(!gripper.failed()&&gripper.target()==last_target);
+ home.Tick(t(10.2),true,true);
+ assert(gripper.failed()&&gripper.reason()=="FEEDBACK_INVALID_OR_STALE");
+ home.Tick(t(10.4),true,true);
+ assert(!home.status().feedback_ready&&home.status().state==AutoHomeState::FAULT_LATCHED);
+}
+/**
+ * @brief Verify delayed read deadlines with the assertions in this regression fixture.
+ */
+void delayed_read_deadlines(){
+ for(bool return_home:{false,true}){
+  Transport transport;Journal journal;AutoHomeController home(config(),transport,journal);start(home);
+  const auto sends=transport.sends;
+  const auto accepted=home.status().accepted_stamp;
+  transport.read_delay=std::chrono::milliseconds(260);
+  if(return_home){
+   assert(!home.ReturnHome(t(10.02)));
+   assert(!home.status().target_fresh&&transport.sends==sends);
+  }else{
+   home.Tick(t(10.02),true,true);
+   assert(home.status().state==AutoHomeState::FAULT_LATCHED);
+   assert(home.status().last_error=="home_target_stream_stale");
+   assert(home.status().accepted_stamp==accepted&&transport.sends==sends);
+  }
+ }
+ Transport transport;Journal journal;AutoHomeController home(config(),transport,journal);start(home);
+ transport.read_delay=std::chrono::milliseconds(31);
+ home.Tick(t(10.02),true,true);
+ assert(home.status().accepted_stamp==t(10.02)+transport.read_delay);
+ assert(std::abs(home.status().last_send_gap_ms-41.)<1e-6);
+}
+/**
+ * @brief Run the assertions and fixtures for rars auto home contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
+int main(){startup_boundaries();early_enable_feedback();delayed_read_deadlines();feedback_frame_identity();measured_disable();planned_disable();mission_startup_home();control_ports();startup();readiness();incomplete_startup_frame();external_timer_jitter();journal();std::cout<<"PASS AUTO HOME mock: coherent feedback and command deadlines under delay, delay/reconnect, enable once, seven zeros, continuous stream, measured readiness, stale/send/disabled/ID/NaN/watchdogs, per-session fault latch and restart without journal guard; no hardware\n";}

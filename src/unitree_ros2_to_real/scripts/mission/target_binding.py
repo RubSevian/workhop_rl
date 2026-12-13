@@ -1,3 +1,5 @@
+## @file target_binding.py
+# @brief RGB-D target membership before NMS/IK; not contact or collision approval.
 """RGB-D target membership before NMS/IK; not contact or collision approval."""
 import time
 import numpy as np
@@ -5,6 +7,26 @@ import numpy as np
 from .config import validate_target_binding as validate_config
 
 
+## @brief Filter grasp candidates by measured target-mask/depth membership before NMS or IK.
+# @param grasps Candidate grasp transforms and scores from the current observation.
+# @param depth_mm Measured depth image in millimetres.
+# @param K Camera intrinsic matrix for projecting the measured RGB-D observation.
+# @param mask Target segmentation membership mask in image coordinates.
+# @param options Validated feature-specific options from the selected configuration.
+# @param mask_source Retained provenance of the target segmentation mask.
+# @param min_depth Minimum admitted depth in the configured camera range units.
+# @param max_depth Maximum admitted depth in the configured camera range units.
+# @param cancel_check Cancellation checkpoint invoked between geometry/search stages.
+# @return Tuple of `grasps`, `dict(enabled=False, candidates=[], input_count=len(grasps),
+#   kept_count=len(grasps))`. Tuple of `filtered`, `dict(enabled=True, input_count=len(grasps),
+#   kept_count=len(filtered), mask_source=mask_source, mask_pixels=int(mask.sum()),
+#   target_depth_points=int(target.sum()), elapsed_s=time.monotonic() - started, parameters=cfg,
+#   candidates=rows)`.
+# @throws ValueError when `TARGET_BINDING_INVALID_GRASPS`.
+# @throws ValueError when `TARGET_BINDING_SEGMENTATION_REQUIRED`.
+# @throws ValueError when `TARGET_BINDING_INVALID_MASK`.
+# @throws ValueError when `TARGET_BINDING_EMPTY_MASK`.
+# @throws ValueError when `TARGET_BINDING_INVALID_INTRINSICS`.
 def filter_target_binding(grasps,depth_mm,K,mask,options,*,mask_source,min_depth,max_depth,cancel_check=None):
     started=time.monotonic();cfg=validate_config(options);grasps=np.asarray(grasps)
     if grasps.ndim!=2 or grasps.shape[1]!=17 or not np.isfinite(grasps).all():

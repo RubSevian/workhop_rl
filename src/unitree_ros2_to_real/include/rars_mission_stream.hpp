@@ -1,3 +1,7 @@
+/**
+ * @file rars_mission_stream.hpp
+ * @brief Rars mission stream interfaces, state and value helpers.
+ */
 #pragma once
 #include "rars_auto_home.hpp"
 #include "grasp_assessment.hpp"
@@ -9,16 +13,49 @@
 namespace sim2real {
 // Trajectory preparation has no heartbeat TTL. Cancellation is a time fence,
 // including queued HOME plans that otherwise have controlled-stop authority.
+/**
+ * @brief Trajectory preparation has no heartbeat TTL.
+ *
+ * @details Trajectory preparation has no heartbeat TTL. Cancellation is a time fence, including
+ *   queued HOME plans that otherwise have controlled-stop authority.
+ * @param[in] observed_ns Host-monotonic observation timestamp in nanoseconds, not the current
+ *   getter time.
+ * @param[in] now_ns Current host-monotonic time in nanoseconds.
+ * @param[in] cancelled_ns Timestamp or duration in nanoseconds used for cancelled.
+ * @return The result of `observed_ns>0&&observed_ns<=now_ns&&observed_ns>cancelled_ns`.
+ */
 inline bool PlanTimestampAllowed(int64_t observed_ns,int64_t now_ns,int64_t cancelled_ns){
  return observed_ns>0&&observed_ns<=now_ns&&observed_ns>cancelled_ns;
 }
+/**
+ * @brief Allow HOME or the first initial move while the optional ready-observe restriction is
+ *   active.
+ * @param[in] enabled Whether the caller requests the feature or output path to be enabled.
+ * @param[in] initial_move_seen Whether initial move seen is selected for this operation.
+ * @param[in] kind Kind text used by this operation.
+ * @return The result of `!enabled||kind=="home"||(kind=="move"&&!initial_move_seen)`.
+ */
 inline bool ReadyObservePlanAllowed(bool enabled,bool initial_move_seen,const std::string& kind){
  return !enabled||kind=="home"||(kind=="move"&&!initial_move_seen);
 }
+/**
+ * @brief Restrict preset refinement, scan-step and scan-return plans to their admitted mission
+ *   phases.
+ * @param[in] operation Operation text used by this operation.
+ * @param[in] phase Phase text used by this operation.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 inline bool PresetSearchPlanAllowed(const std::string& operation,const std::string& phase){
  return (operation=="refine"&&phase=="VIEW_REFINEMENT")||(operation=="scan_step"&&phase=="ARM_SEARCH")||(operation=="scan_return"&&phase=="RETURN_HOME");
 }
 // SDK velocity limits apply only to the agreed operations in their live phases.
+/**
+ * @brief SDK velocity limits apply only to the agreed operations in their live phases.
+ * @param[in] operation Operation text used by this operation.
+ * @param[in] phase Phase text used by this operation.
+ * @param[in] kind Kind text used by this operation.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 inline bool MotorLimitPlanAllowed(const std::string& operation,const std::string& phase,const std::string& kind){
  if(kind!="move")return false;
  return (operation=="scan_pose"&&phase=="ARM_SCAN_POSE")||
@@ -28,6 +65,16 @@ inline bool MotorLimitPlanAllowed(const std::string& operation,const std::string
         (operation=="reverse_search"&&phase=="RETURN_SEARCH");
 }
 // Explicit operator policy; never label these paths collision checked.
+/**
+ * @brief Explicit operator policy; never label these paths collision checked.
+ * @param[in] policy Policy text used by this operation.
+ * @param[in] operation Operation text used by this operation.
+ * @param[in] phase Phase text used by this operation.
+ * @param[in] kind Kind text used by this operation.
+ * @param[in] holding Whether holding is selected for this operation.
+ * @param[in] points Points exposing `front`.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 inline bool UncheckedSearchPlanAllowed(const std::string& policy,const std::string& operation,
  const std::string& phase,const std::string& kind,bool holding,
  const std::vector<std::array<float,7>>& points){
@@ -40,17 +87,41 @@ inline bool UncheckedSearchPlanAllowed(const std::string& policy,const std::stri
  return true;
 }
 // Owner-local evidence: a cancelled/incomplete move never creates a scan reference.
+/**
+ * @brief Scan home reference state and value representation used by this component.
+ */
 class ScanHomeReference {
  public:
+ /**
+  * @brief Clear the current episode state so previous observations cannot complete a new episode.
+  */
  void Reset(){q_.reset();pending_=false;}
+ /**
+  * @brief Start a new evidence or command episode and reset its previous confirmation state.
+  * @param[in] operation Operation text used by this operation.
+  * @param[in] returns_to_scan Whether returns to scan is selected for this operation.
+  */
  void Begin(const std::string& operation,bool returns_to_scan=false){
   Reset();pending_=operation=="scan_pose"||operation=="scan_step"||operation=="scan_return"||operation=="refine"||(operation=="retreat"&&returns_to_scan);
  }
+ /**
+  * @brief Update cached input evidence without granting authority from an old receipt.
+  * @param[in] state State snapshot consumed or populated by this operation; ownership is determined
+  *   by the parameter qualifiers.
+  * @param[in] measured Measured elements in the ordering required by the declared container type.
+  */
  void Observe(const std::string& state,const std::array<float,7>& measured){
   if(!pending_)return;
   if(state=="SUCCEEDED"){q_=measured;pending_=false;}
   else if(state=="FAILED"||state=="CANCELLED")pending_=false;
  }
+ /**
+  * @brief Require a stored finite scan reference and six measured joints within the positive
+  *   tolerance.
+  * @param[in] measured Measured elements in the ordering required by the declared container type.
+  * @param[in] tolerance Tolerance value in the representation given by `double tolerance`.
+  * @return True when the documented check or admission condition holds; false otherwise.
+  */
  bool Matches(const std::array<float,7>& measured,double tolerance)const{
   if(!q_||!std::isfinite(tolerance)||tolerance<=0)return false;
   for(size_t j=0;j<6;++j)if(!std::isfinite(measured[j])||!std::isfinite((*q_)[j])||std::abs(measured[j]-(*q_)[j])>tolerance)return false;
@@ -59,29 +130,76 @@ class ScanHomeReference {
  private:
  std::optional<std::array<float,7>> q_;bool pending_=false;
 };
+/**
+ * @brief Admit unchecked scan-to-HOME only for the confirmed scan and allowed completed/cancelled
+ *   predecessor.
+ * @param[in] policy Policy text used by this operation.
+ * @param[in] operation Operation text used by this operation.
+ * @param[in] phase Phase text used by this operation.
+ * @param[in] kind Kind text used by this operation.
+ * @param[in] confirmed_scan Whether confirmed scan is selected for this operation.
+ * @param[in] previous_state Previous state text used by this operation.
+ * @param[in] controlled_stop Whether controlled stop is selected for this operation.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 inline bool UncheckedScanHomeAllowed(const std::string& policy,const std::string& operation,
  const std::string& phase,const std::string& kind,bool confirmed_scan,const std::string& previous_state,bool controlled_stop=false){
  return policy=="scan_to_home_unchecked"&&operation=="home"&&kind=="home"&&confirmed_scan&&
         ((phase=="RETURN_HOME"&&previous_state=="SUCCEEDED")||
          (controlled_stop&&previous_state=="CANCELLED"));
 }
+/**
+ * @brief Recognize the arm return, blocked and settling phases that permit controlled-stop HOME.
+ * @param[in] phase Phase text used by this operation.
+ * @return The result of
+ *   `phase=="ARM_RETURN_HOME"||phase=="ARM_HOME_BLOCKED"||phase=="ARM_HOME_SETTLE"`.
+ */
 inline bool ControlledStopHomePhaseAllowed(const std::string& phase){
  return phase=="ARM_RETURN_HOME"||phase=="ARM_HOME_BLOCKED"||phase=="ARM_HOME_SETTLE";
 }
 // An approximate open-jaw collision result is not physical clearance evidence.
 // Use both producer operation and owner health/hold facts, not message metadata alone.
+/**
+ * @brief An approximate open-jaw collision result is not physical clearance evidence.
+ *
+ * @details An approximate open-jaw collision result is not physical clearance evidence. Use both
+ *   producer operation and owner health/hold facts, not message metadata alone.
+ * @param[in] qualified Whether qualified is selected for this operation.
+ * @param[in] operation Operation text used by this operation.
+ * @param[in] phase Phase text used by this operation.
+ * @param[in] holding Whether holding is selected for this operation.
+ * @param[in] kind Kind text used by this operation.
+ * @return The result of
+ *   `qualified||!(operation=="retreat"||phase=="RETREAT"||(holding&&kind=="move"))`.
+ */
 inline bool PhysicalRetreatPlanAllowed(bool qualified,const std::string& operation,
                                       const std::string& phase,bool holding,const std::string& kind){
  return qualified||!(operation=="retreat"||phase=="RETREAT"||(holding&&kind=="move"));
 }
 // Explicit automatic-cycle authorization; not physical-clearance qualification.
 // Other authority/collision/start/limit checks remain mandatory at admission.
+/**
+ * @brief Explicit automatic-cycle authorization; not physical-clearance qualification.
+ *
+ * @details Explicit automatic-cycle authorization; not physical-clearance qualification. Other
+ *   authority/collision/start/limit checks remain mandatory at admission.
+ * @param[in] enabled Whether the caller requests the feature or output path to be enabled.
+ * @param[in] operation Operation text used by this operation.
+ * @param[in] phase Phase text used by this operation.
+ * @param[in] kind Kind text used by this operation.
+ * @param[in] ready Whether ready is selected for this operation.
+ * @return The result of
+ *   `enabled&&operation=="retreat"&&(phase=="RETREAT"||phase=="GRASP")&&kind=="move"&&ready`.
+ */
 inline bool AutomaticRetreatPlanAllowed(bool enabled,const std::string& operation,
                                        const std::string& phase,const std::string& kind,bool ready){
  return enabled&&operation=="retreat"&&(phase=="RETREAT"||phase=="GRASP")&&kind=="move"&&ready;
 }
 // No SDK, ROS, inference, IK or collision work in this bounded command sampler.
 // Admission is owned by ArmOwner; every tick rechecks its authority lease.
+/**
+ * @brief Mission stream config state and value representation used by this component.
+ */
 struct MissionStreamConfig {
  std::array<double,6> lower{},upper{},velocity{};
  std::optional<std::array<double,6>> search_velocity, motor_velocity;
@@ -94,14 +212,27 @@ struct MissionStreamConfig {
  double close_duration_s=8.,hard_stop=.01;
  GraspAssessmentConfig assessment;double feedback_ttl_s=.1;
 };
+/**
+ * @brief Motion timeout snapshot state and value representation used by this component.
+ */
 struct MotionTimeoutSnapshot {
  uint64_t plan_id=0;
  std::array<float,7> target{},final_target{},measured{},velocity{};
  size_t sample_index=0,sample_count=0,checked_joints=0;
  double elapsed_s=0,position_tolerance=0,velocity_tolerance=0,settled_s=0,required_settle_s=0;
 };
+/**
+ * @brief Admitted arm-trajectory stream with measured gripper control and completion evidence.
+ */
 class MissionStream {
  public:
+ /**
+  * @brief Construct MissionStream from the supplied dependencies and initial configuration.
+  * @param[in] config Configuration defining this instance limits, timing and transport behavior.
+  * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+  * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+  * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+  */
  explicit MissionStream(MissionStreamConfig config):cfg_(config),assessment_(config.assessment),gripper_(config.gripper_control,config.assessment,config.closed,config.open,config.rate,config.feedback_ttl_s){
   if(config.gripper_control.close_speed_rad_s>config.gripper_velocity)throw std::invalid_argument("closing speed exceeds SDK limit");
   for(size_t j=0;j<6;++j)if(!std::isfinite(cfg_.lower[j])||!std::isfinite(cfg_.upper[j])||cfg_.lower[j]>=cfg_.upper[j]||!std::isfinite(cfg_.velocity[j])||cfg_.velocity[j]<=0)throw std::invalid_argument("invalid mission joint limits");
@@ -115,6 +246,20 @@ class MissionStream {
   for(size_t j=0;j<7;++j)if(!std::isfinite(status.joints.position[j])||std::abs(status.joints.position[j]-held_.q[j])>cfg_.reached_tolerance)return false;
   return true;
  }
+
+ /**
+  * @brief Start a new owned operation after its supplied inputs have been validated.
+  * @param[in] id Id value checked against `last_id_`.
+  * @param[in] kind Kind text used by this operation.
+  * @param[in] points Points exposing `back`.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  * @param[in] status Status exposing `feedback_ready`, `motors_enabled`, `target_fresh`, `joints`.
+  * @param[in] search Whether search is selected for this operation.
+  * @param[in] motor_limits Whether motor limits is selected for this operation.
+  * @param[in,out] rejection Rejection text used by this operation.
+  * @return True when the documented check or admission condition holds; false otherwise.
+  */
  bool Start(uint64_t id,const std::string& kind,const std::vector<std::array<float,7>>& points,
             ArmTime now,const AutoHomeStatus& status,bool search=false,bool motor_limits=false,
             std::string* rejection=nullptr){
@@ -168,10 +313,25 @@ class MissionStream {
   Capture(status);last_id_=id;kind_=kind;points_=points;started_=now;settled_.reset();
   timeout_snapshot_.reset();next_index_=0;busy_=true;state_="EXECUTING";error_.clear();return true;
  }
+ /**
+  * @brief Capture available measured pose, stop gripper control and cancel the retained trajectory
+  *   with its diagnostic.
+  * @param[in] status Status exposing `feedback_ready`.
+  * @param[in] reason Diagnostic reason identifying why the operation is rejected, stopped or
+  *   invalidated.
+  */
  void Cancel(const AutoHomeStatus& status,const std::string& reason){
   if(status.feedback_ready)Capture(status);
   gripper_.Stop();busy_=false;points_.clear();settled_.reset();state_="CANCELLED";error_=reason;
  }
+ /**
+  * @brief Advance the current control state using the supplied time and accepted input evidence.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  * @param[in] status Status exposing `feedback_ready`, `joints`.
+  * @param[in] authority Whether authority is selected for this operation.
+  * @return Current `held_` value.
+  */
  AutoHomeController::Command Tick(ArmTime now,const AutoHomeStatus& status,bool authority){
   if(!initialized_)Capture(status);
   ObserveAssessment(now,status);
@@ -222,6 +382,14 @@ class MissionStream {
   }
   return held_;
  }
+ /**
+  * @brief Check measured and held six-axis HOME tolerance without requiring the gripper target to
+  *   be zero.
+  * @param[in] status Status exposing `arm_home_ready`, `feedback_ready`, `motors_enabled`,
+  *   `target_fresh`, `joints`.
+  * @param[in] tolerance Tolerance value in the representation given by `double tolerance`.
+  * @return True when the documented check or admission condition holds; false otherwise.
+  */
  bool home6(const AutoHomeStatus& status,double tolerance)const{
   if(!initialized_)return status.arm_home_ready;
   if(busy_||!status.feedback_ready||!status.motors_enabled||!status.target_fresh)return false;
@@ -229,45 +397,137 @@ class MissionStream {
   return true;
  }
  // holding() means a gripper command is retained; it is NOT object evidence.
+ /**
+  * @brief holding() means a gripper command is retained; it is NOT object evidence.
+  * @param[in] status Status exposing `feedback_ready`.
+  * @return The result of
+  *   `cfg_.assessment.enabled&&status.feedback_ready&&assessment_.state()=="GRASPED"`.
+  */
  bool HoldConfirmed(const AutoHomeStatus& status)const{return cfg_.assessment.enabled&&status.feedback_ready&&assessment_.state()=="GRASPED";}
  // Refresh before admission: unconfirmed contact is informational, invalid feedback is not.
+ /**
+  * @brief Refresh before admission: unconfirmed contact is informational, invalid feedback is not.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  * @param[in] status Status exposing `target_fresh`.
+  * @return True when the documented check or admission condition holds; false otherwise.
+  */
  bool RetreatReady(ArmTime now,const AutoHomeStatus& status){
   ObserveAssessment(now,status);
   return cfg_.assessment.enabled&&!busy_&&holding_&&gripper_.active()&&status.target_fresh&&
          (assessment_.state()=="GRASPED"||assessment_.state()=="NOT_GRASPED");
  }
+ /**
+  * @brief Observe assessment.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  * @param[in] status Status value in the representation given by `const AutoHomeStatus& status`.
+  */
  void ObserveAssessment(ArmTime now,const AutoHomeStatus& status){
   if((kind_=="close"&&(state_=="EXECUTING"||state_=="SUCCEEDED"))||(holding_&&kind_!="release"))assessment_.Observe(now,status,true,holding_,cfg_.feedback_ttl_s);
   else if(kind_!="release")assessment_.Reset();
  }
+ /**
+  * @brief Read contact target nm from the current stored state.
+  * @return The result of `cfg_.gripper_control.contact_torque_nm`.
+  */
  double contact_target_nm()const{return cfg_.gripper_control.contact_torque_nm;}
+ /**
+  * @brief Read assessment from the current stored state.
+  * @return Current `assessment_` value.
+  */
  const GraspAssessment& assessment()const{return assessment_;}
+ /**
+  * @brief Read operation from the current stored state.
+  * @return Current `kind_` value.
+  */
  const std::string& operation()const{return kind_;}
  // Terminal success may retain an already active hold after a completed HOME.
  // This grants no new trajectory authority and cannot restart a stopped regulator.
+ /**
+  * @brief Terminal success may retain an already active hold after a completed HOME.
+  *
+  * @details Terminal success may retain an already active hold after a completed HOME. This grants
+  *   no new trajectory authority and cannot restart a stopped regulator.
+  * @param[in] phase Phase text used by this operation.
+  * @return True when the documented check or admission condition holds; false otherwise.
+  */
  bool CompletedHomeHoldAllowed(const std::string& phase)const{
   return (phase=="GRASP_PRESUMED_SUCCESS"||phase=="TARGET_NOT_GRASPED"||phase=="HOME_RETRY_BLOCKED"||
           phase=="RETURN_NAV_PREPARE"||phase=="RETURN_NAVIGATING"||
           phase=="RETURN_NAV_SETTLE"||phase=="RETURNED_TO_START")&&kind_=="home"&&state_=="SUCCEEDED"&&
          !busy_&&holding_&&gripper_.active();
  }
+ /**
+  * @brief Check whether the same mission may retain arm HOME during return navigation.
+  * @param[in] phase Phase text used by this operation.
+  * @param[in] status Status value in the representation given by `const AutoHomeStatus& status`.
+  * @param[in] home_tolerance Home tolerance value in the representation given by `double
+  *   home_tolerance`.
+  * @return True when the documented check or admission condition holds; false otherwise.
+  */
  bool ReturnNavigationHoldAllowed(const std::string& phase,const AutoHomeStatus& status,double home_tolerance)const{
   return (phase=="RETURN_NAV_PREPARE"||phase=="RETURN_NAVIGATING"||phase=="RETURN_NAV_SETTLE")&&
          CompletedHomeHoldAllowed(phase)&&home6(status,home_tolerance)&&HoldConfirmed(status);
  }
+ /**
+  * @brief Read has command from the current stored state.
+  * @return Current `initialized_` value.
+  */
  bool has_command()const{return initialized_;}
- bool busy()const{return busy_;}bool holding()const{return holding_;}
+ /**
+  * @brief Read busy from the current stored state.
+  * @return Current `busy_` value.
+  */
+ bool busy()const{return busy_;}
+ /**
+  * @brief Read holding from the current stored state.
+  * @return Current `holding_` value.
+  */
+ bool holding()const{return holding_;}
+ /**
+  * @brief Read gripper active from the current stored state.
+  * @return The result of `gripper_.active()`.
+  */
  bool gripper_active()const{return gripper_.active();}
- uint64_t id()const{return last_id_;}const std::string& state()const{return state_;}
+ /**
+  * @brief Read id from the current stored state.
+  * @return Current `last_id_` value.
+  */
+ uint64_t id()const{return last_id_;}
+ /**
+  * @brief Read state from the current stored state.
+  * @return Current `state_` value.
+  */
+ const std::string& state()const{return state_;}
+ /**
+  * @brief Read error from the current stored state.
+  * @return Current `error_` value.
+  */
  const std::string& error()const{return error_;}
+ /**
+  * @brief Read timeout snapshot from the current stored state.
+  * @return Current `timeout_snapshot_` value.
+  */
  const std::optional<MotionTimeoutSnapshot>& timeout_snapshot()const{return timeout_snapshot_;}
+ /**
+  * @brief Read command from the current stored state.
+  * @return Current `held_` value.
+  */
  const AutoHomeController::Command& command()const{return held_;}
  private:
+ /**
+  * @brief Capture measured arm pose while preserving an active held-gripper target.
+  * @param[in] s S exposing `joints`.
+  */
  void Capture(const AutoHomeStatus& s){
   const float grip=held_.q[6];held_.q=s.joints.position;
   if(holding_)held_.q[6]=grip;else {held_.kp[6]=cfg_.move_kp;held_.kd[6]=cfg_.move_kd;held_.torque[6]=0;}
   initialized_=true;
  }
+ /**
+  * @brief Apply gripper.
+  */
  void ApplyGripper(){held_.q[6]=gripper_.target();held_.kp[6]=cfg_.gripper_control.kp;held_.kd[6]=cfg_.gripper_control.kd;held_.torque[6]=0;}
  MissionStreamConfig cfg_;GraspAssessment assessment_;MeasuredGripperControl gripper_;AutoHomeController::Command held_;
  std::vector<std::array<float,7>> points_;

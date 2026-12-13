@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file mission_frame_chain_audit.py
+# @brief Offline frame algebra audit. No ROS initialization, camera, SDK or commands.
 """Offline frame algebra audit. No ROS initialization, camera, SDK or commands.
 
 Derives a cloud-consistent candidate from current source/config/URDF. This is
@@ -18,6 +20,7 @@ sys.path.insert(0, str(ROOT/'repos/workhop_rl/src/unitree_ros2_to_real/scripts')
 from mission.transforms import fixed_joint, rigid, xyzrpy, EyeInHand
 
 
+## @brief Parse the command-line options and run the explicitly invoked component entry point.
 def main():
     nav_path = ROOT/'repos/autonomy_nav_go2/src/utilities/go2_navigation_bridge/config/real_navigation.yaml'
     urdf = ROOT/'repos/rars01_description/urdf/go2_arm_dynamic_base.urdf'

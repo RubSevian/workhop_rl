@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file stage4d_geometry_audit.py
+# @brief Reproducible Stage4D collision-geometry audit and optional walk recorder.
 """Reproducible Stage4D collision-geometry audit and optional walk recorder.
 
 The tool only reads the authoritative MJCF and `/stage4d/joint_states`; it has
@@ -17,6 +19,13 @@ from pathlib import Path
 COLLISION_CLASSES = {"go2_collision", "go2_foot"}
 
 
+## @brief Parse the configured fixed-length numeric vector.
+# @param text Serialized input or diagnostic text to parse.
+# @param n Required numeric-vector length.
+# @param default Explicit fallback used only when the source attribute is absent.
+# @return The result produced by `list` after the preceding validation/projection steps. The computed or
+#   retained `values` value.
+# @throws ValueError when the explicit error branch is reached.
 def vec(text, n, default=None):
     if text is None:
         return list(default if default is not None else [0.0] * n)
@@ -26,22 +35,40 @@ def vec(text, n, default=None):
     return values
 
 
+## @brief Construct the identity transform used by the geometry calculation.
+# @return 3x3 identity rotation matrix.
 def eye():
     return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
 
 
+## @brief Multiply the supplied transform matrices in the stated order.
+# @param a Left 3x3 rotation matrix.
+# @param b Right 3x3 rotation matrix composed after a.
+# @return Composed 3x3 matrix a times b.
 def mm(a, b):
     return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
 
 
+## @brief Apply the supplied matrix to the vector coordinates.
+# @param a 3x3 rotation matrix.
+# @param v XYZ vector to rotate; output retains its length units.
+# @return Rotated three-component vector in the input vector units.
 def mv(a, v):
     return [sum(a[i][k] * v[k] for k in range(3)) for i in range(3)]
 
 
+## @brief Add corresponding vector components for the geometry frame-chain calculation.
+# @param a First three-component vector.
+# @param b Second vector expressed in the same frame and units.
+# @return Three componentwise sums in the common input frame and units.
 def add(a, b):
     return [a[i] + b[i] for i in range(3)]
 
 
+## @brief Construct the axis-angle rotation matrix used by the MJCF geometry traversal.
+# @param axis Rotation-axis vector, normalized by the geometry helper.
+# @param angle Measured or candidate angle in radians.
+# @return 3x3 rotation matrix; a zero-length axis produces the identity matrix.
 def rot_axis(axis, angle):
     x, y, z = axis
     n = math.sqrt(x*x + y*y + z*z)
@@ -54,6 +81,9 @@ def rot_axis(axis, angle):
             [t*x*z-s*y, t*y*z+s*x, t*z*z+c]]
 
 
+## @brief Convert a normalized MJCF quaternion into a rotation matrix.
+# @param q MJCF rotation quaternion ordered (w,x,y,z), normalized internally.
+# @return 3x3 rotation matrix; a zero-norm quaternion produces the identity matrix.
 def quat_rot(q):
     w, x, y, z = q
     n = math.sqrt(w*w + x*x + y*y + z*z)
@@ -65,6 +95,10 @@ def quat_rot(q):
             [2*(x*z-y*w), 2*(y*z+x*w), 1-2*(x*x+y*y)]]
 
 
+## @brief Compute the requested empirical quantile from recorded finite samples.
+# @param values Observed numeric/status values used by this diagnostic or geometry calculation.
+# @param fraction Requested empirical quantile fraction in [0, 1].
+# @return Linearly interpolated empirical quantile in the sample units, or None for no samples.
 def percentile(values, fraction):
     values = sorted(values)
     if not values:
@@ -74,7 +108,12 @@ def percentile(values, fraction):
     return values[lo] if lo == hi else values[lo] + (values[hi]-values[lo]) * (index-lo)
 
 
+## @brief Read MJCF geometry and evaluate named collision extents for offline Stage4D audits.
 class Geometry:
+    ## @brief Parse the selected MJCF and retain its named body/joint/geometry records.
+    # @param xml_path Selected MJCF/XML robot or scene description path.
+    # @throws RuntimeError when `MJCF has no body named 'base'`.
+    # @throws RuntimeError when `MJCF has no home keyframe`.
     def __init__(self, xml_path):
         self.xml_path = str(xml_path)
         self.root = ET.parse(xml_path).getroot()
@@ -96,10 +135,17 @@ class Geometry:
         self.joint_names = names
         self.named = {body.get('name'): body for body in self.base.findall('.//body')}
 
+    ## @brief Return axis-aligned world/base-frame XY extents for all collision geoms.
+    # @param joint_values Measured or selected joint coordinates used for the geometry traversal.
+    # @return The computed or retained `boxes` value.
     def collision_boxes(self, joint_values):
         """Return axis-aligned world/base-frame XY extents for all collision geoms."""
         boxes = []
 
+        ## @brief Traverse MJCF child bodies while composing the current world/base collision placements.
+        # @param body Measured body pose and its localization identity.
+        # @param pos Current translated body position in the geometry traversal.
+        # @param rot Current composed body rotation matrix in the geometry traversal.
         def walk(body, pos, rot):
             # A body transform is parent transform then its XML body pose and its
             # hinge rotation.  The Go2 legs each have one joint at zero local pos.
@@ -133,6 +179,11 @@ class Geometry:
         walk(self.base, [0.0, 0.0, 0.0], eye())
         return boxes
 
+    ## @brief Calculate the planar union bounds of predicate-selected collision boxes, or return None for an
+    #   empty selection.
+    # @param boxes Named axis-aligned geometry bounds in the stated world/base frame.
+    # @param predicate Selector deciding which named geometry bounds contribute to the diagnostic extent.
+    # @return min_x/max_x/min_y/max_y bounds in metres, or None when no boxes match.
     @staticmethod
     def extent(boxes, predicate=lambda _: True):
         selected = [b for b in boxes if predicate(b)]
@@ -145,6 +196,11 @@ class Geometry:
             'max_y': max(b['center'][1]+b['half'][1] for b in selected),
         }
 
+    ## @brief Report the MJCF home-pose body, rigid assembly, leg and foot envelopes separately in metres.
+    # @return Mapping containing `source_mjcf`, `home_joint_angles_rad`, `base_body_box`,
+    #   `rigid_collision_envelope_including_head`, `nominal_standing_feet`, `nominal_full_leg_envelope`,
+    #   `hips`, `collision_geoms`, `notes`.
+    # @throws RuntimeError when `base_collision missing`.
     def static_report(self):
         boxes = self.collision_boxes(self.home)
         central = next((b for b in boxes if b['name'] == 'base_collision'), None)
@@ -175,6 +231,9 @@ class Geometry:
         }
 
 
+## @brief Summarize measured run samples for geometry-clearance and displacement diagnostics.
+# @param samples Recorded measured/commanded samples retained for offline statistics or geometry checks.
+# @return Mapping containing `sample_count`. The computed or retained `output` value.
 def summarise_samples(samples):
     if not samples:
         return {'sample_count': 0}
@@ -197,6 +256,10 @@ def summarise_samples(samples):
     return output
 
 
+## @brief Extract named Stage4D scene geometry and report axis-aligned free separation of legacy corridor
+#   pairs.
+# @param scene Coherent measured body, arm and leg geometry with original source stamps.
+# @return Mapping containing `source_scene`, `named_stage4d_geoms`, `named_corridor_pairs`.
 def scene_report(scene):
     root = ET.parse(scene).getroot()
     geoms = []
@@ -224,6 +287,9 @@ def scene_report(scene):
     return {'source_scene': str(scene), 'named_stage4d_geoms': geoms, 'named_corridor_pairs': pairs}
 
 
+## @brief Write the static MJCF geometry audit and optionally record measured simulation joint envelopes.
+# @details Uses existing ROS endpoints `/stage4d/joint_states`.
+# @throws SystemExit when the explicit error branch is reached.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--xml', default=None, help='authoritative go2_rars01.xml')
@@ -249,6 +315,10 @@ def main():
         rclpy.init()
         node = Node('stage4d_collision_envelope_recorder')
         samples = {'full_collision': [], 'leg_collision': [], 'foot_collision': []}
+        ## @brief Require all named geometry joints, then sample the full, leg and foot envelopes from
+        #   measured simulator joints.
+        # @param msg Received ROS message; its original header/producer metadata remain authoritative.
+        #   Reads `name`, `position`.
         def callback(msg):
             joints = dict(zip(msg.name, msg.position))
             if not all(name in joints for name in geometry.joint_names):

@@ -1,9 +1,19 @@
+/**
+ * @file arm_fast_snapshot_test.cpp
+ * @brief Arm fast snapshot test assertion fixtures and regression contracts.
+ */
 #include "arm_fast_snapshot.hpp"
 #include <cassert>
 #include <functional>
 #include <limits>
 using namespace sim2real;
 using Msg=rars01_state_interfaces::msg::ArmFastState;
+/**
+ * @brief Serialize the typed arm-evidence fixture into the legacy YAML fields.
+ * @param[in] m M exposing `observed_ns`, `frame_received_ns`, `accepted_ns`,
+ *   `common_feedback_age_s`, `feedback_ready`.
+ * @return Current `y` value.
+ */
 YAML::Node yaml(const Msg& m){YAML::Node y;
  y["observed_ns"] = m.observed_ns;
  y["frame_received_ns"] = m.frame_received_ns;
@@ -36,6 +46,11 @@ YAML::Node yaml(const Msg& m){YAML::Node y;
  for(auto x:m.home_target)y["home_target"].push_back(x);
  for(auto x:m.accepted_target)y["accepted_target"].push_back(x);
  if(!m.accepted_target_valid){y.remove("accepted_target");y.remove("accepted_ns");}return y;}
+/**
+ * @brief Require typed fast and YAML arm parsers to yield identical values, readiness and original
+ *   timestamps.
+ * @param[in] m M value in the representation given by `const Msg& m`.
+ */
 void compare(const Msg& m){
  auto now=SafetyTime(std::chrono::seconds(2));
  auto a=ParseArmStatus(YAML::Dump(yaml(m)),.15,now),b=ParseArmFastStatus(m,.15,now);
@@ -48,6 +63,10 @@ void compare(const Msg& m){
  assert(x.arm_emergency_validated==y.arm_emergency_validated);
  assert(x.ready.arm_feedback_ready==y.ready.arm_feedback_ready&&x.ready.arm_target_ready==y.ready.arm_target_ready);
 }
+/**
+ * @brief Run the assertions and fixtures for arm fast snapshot contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){
  Msg good;good.observed_ns=good.frame_received_ns=good.accepted_ns=1000000000;
  good.feedback_ready=good.arm_home_ready=good.connected=good.enabled_local=good.target_valid=good.accepted_target_valid=true;

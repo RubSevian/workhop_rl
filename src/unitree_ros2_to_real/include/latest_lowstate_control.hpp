@@ -1,12 +1,35 @@
+/**
+ * @file latest_lowstate_control.hpp
+ * @brief Latest lowstate control interfaces, state and value helpers.
+ */
 #pragma once
 #include "latest_lowstate_channel.hpp"
 
 namespace sim2real {
 // Owned only by the control side, serialized by the node's control mutex.
 // The receiver never touches the supervisor, decoder, or cached display status.
+/**
+ * @brief Control-side consumer of accepted low-state, rejection and operator-decision evidence.
+ */
 class LatestLowStateControl {
  public:
+  /**
+   * @brief Construct LatestLowStateControl from the supplied dependencies and initial
+   *   configuration.
+   * @param[in] remote_timeout Remote-input freshness timeout retained for display and control
+   *   evidence. Initializes `display_`, `remote_timeout_`.
+   */
   explicit LatestLowStateControl(double remote_timeout) : display_(.75,remote_timeout),remote_timeout_(remote_timeout) {}
+  /**
+   * @brief Apply newly accepted low-state evidence and preserve pending rejection and operator
+   *   decisions.
+   * @param channel Channel exposing `Read`, `LatestRejectionTick`, `TakeRejection`.
+   * @param reader Reader exposing `AssignSnapshot`, `snapshot`.
+   * @param[in,out] inputs Inputs exposing `lowstate_stamp`, `remote_stamp`, `ready`, `measured_q`.
+   * @param supervisor Supervisor exposing `output_enabled`, `Fault`, `fault_latched`, `last_fault`.
+   * @param[in] now Current control time; use the same monotonic clock domain as the retained
+   *   timestamps.
+   */
   void Apply(LatestLowStateChannel& channel,LowStateReader& reader,R3Inputs& inputs,
              R3Supervisor& supervisor,SafetyTime now) {
     LatestLowStateChannel::Sample sample;
@@ -37,10 +60,25 @@ class LatestLowStateControl {
     if(supervisor.fault_latched()&&supervisor.last_fault()=="invalid_lowstate"&&rejected)
       fault_rejection_frozen_=true;
   }
+  /**
+   * @brief Consume the retained operator decision associated with accepted low-state evidence.
+   * @param channel Channel exposing `TakeDecision`.
+   * @param[in] now Current control time; use the same monotonic clock domain as the retained
+   *   timestamps.
+   * @return The result of `channel.TakeDecision(current_,now)`.
+   */
   R3RemoteEvent TakeDecision(LatestLowStateChannel& channel,SafetyTime now) {
     return channel.TakeDecision(current_,now);
   }
+  /**
+   * @brief Read status from the current stored state.
+   * @return Current `status_` value.
+   */
   const RemoteStatus& status() const { return status_; }
+  /**
+   * @brief Read rejection from the current stored state.
+   * @return The result of `have_rejection_?&last_rejection_:nullptr`.
+   */
   const LatestLowStateChannel::Rejection* rejection() const { return have_rejection_?&last_rejection_:nullptr; }
  private:
   RemoteSafety display_;

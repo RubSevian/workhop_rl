@@ -1,7 +1,12 @@
+## @file scene_wait.py
+# @brief Wait for delayed measurements, never move a camera exposure timestamp.
 """Wait for delayed measurements, never move a camera exposure timestamp."""
 import time
 
 
+## @brief Classify scene failures that permit waiting for new measured data.
+# @param reason Retained diagnostic/rejection reason code.
+# @return Boolean result of the stated validation predicate.
 def transient_scene_error(reason):
     return (reason in ('BODY_SNAPSHOT_MISSING','COHERENT_JOINT_SNAPSHOT_MISSING',
                        'BODY_CAPTURE_AFTER_PENDING','BODY_CAPTURE_BEFORE_MISSING',
@@ -10,6 +15,15 @@ def transient_scene_error(reason):
             or reason.startswith('SCENE_SNAPSHOT_STALE:'))
 
 
+## @brief Wait for measured context supporting one fixed exposure timestamp.
+# @param read Callable reading current measured context without changing the fixed exposure time.
+# @param capture_ns Fixed camera exposure timestamp in ROS nanoseconds; waiting must not move this
+#   timestamp.
+# @param max_age_s Maximum permitted original observation age in seconds.
+# @param poll_s Polling interval in seconds; does not refresh source measurement times.
+# @return First available camera-scene context accepted before the original monotonic deadline;
+#   nonretryable or expired waits propagate their error.
+# @throws ValueError when `RGBD_STALE_OR_REPEATED`.
 def camera_context(read, capture_ns, max_age_s, poll_s):
     deadline=capture_ns+round(max_age_s*1e9)
     while True:
@@ -29,6 +43,14 @@ def camera_context(read, capture_ns, max_age_s, poll_s):
         return result
 
 
+## @brief Try bounded newest-first camera candidates while preserving each exposure TTL.
+# @param frames Bounded camera candidates or coordinate-frame adapter used by this operation.
+# @param admit Callable validating one camera or path candidate.
+# @param check_deadline Callable enforcing the original bounded operation deadline.
+# @param max_age_s Maximum permitted original observation age in seconds.
+# @param poll_s Polling interval in seconds; does not refresh source measurement times.
+# @return The computed or retained `result` value.
+# @throws ValueError when `RGBD_STALE_OR_REPEATED`.
 def select_camera_frame(frames, admit, check_deadline, max_age_s, poll_s):
     """Try a bounded burst, newest first; every exposure keeps its own TTL.
 

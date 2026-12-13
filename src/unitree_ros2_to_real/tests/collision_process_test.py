@@ -1,3 +1,5 @@
+## @file collision_process_test.py
+# @brief Process boundaries keep cancellation, deadlines and request identity.
 """Process boundaries keep cancellation, deadlines and request identity."""
 from pathlib import Path
 import sys
@@ -10,12 +12,16 @@ from mission.collision_process import CollisionProcess
 from mission.collision import CollisionCancelled,CollisionComputeTimeout
 
 
+## @brief Compute worker using `CollisionProcess` and the supplied data.
+# @param options Additional named values forwarded unchanged or attached to the diagnostic record.
+# @return The result produced by `CollisionProcess` after the preceding validation/projection steps.
 def worker(**options):
-    cfg=dict(compute=dict(inference_nice=0),**options)
+    cfg=dict(compute=dict(inference_nice=0,collision_ipc_poll_s=.02,collision_stop_timeout_s=1.,collision_io_join_timeout_s=.2),**options)
     local=Checker(cfg)
     return CollisionProcess(local,cfg,None,factory='collision_process_fixture:make_checker',startup_s=5.)
 
 
+## @brief Verify that sequential replies keep identity and failure evidence.
 def test_sequential_replies_keep_identity_and_failure_evidence():
     p=worker()
     try:
@@ -30,6 +36,7 @@ def test_sequential_replies_keep_identity_and_failure_evidence():
     assert not p.process.is_alive()
 
 
+## @brief Verify that cancelled calculation cannot become home reply.
 def test_cancelled_calculation_cannot_become_home_reply():
     p=worker()
     try:
@@ -44,6 +51,7 @@ def test_cancelled_calculation_cannot_become_home_reply():
     finally:p.close()
 
 
+## @brief Verify that expired budget remains timeout and worker can handle home.
 def test_expired_budget_remains_timeout_and_worker_can_handle_home():
     p=worker(timeout_s=.05)
     try:
@@ -54,10 +62,16 @@ def test_expired_budget_remains_timeout_and_worker_can_handle_home():
     finally:p.close()
 
 
+## @brief Verify that generation budget exception preserves type and next reply.
+# @param after_submission Synthetic after submission used to exercise this fixture specified
+#   acceptance/rejection branch.
 @pytest.mark.parametrize('after_submission',[False,True])
 def test_generation_budget_exception_preserves_type_and_next_reply(after_submission):
     from mission.grasp_generations import GenerationBudgetExceeded
     p=worker();calls=0
+    ## @brief Supply the synthetic budget behavior used by this regression fixture; delegates to
+    #   `GenerationBudgetExceeded`.
+    # @throws GenerationBudgetExceeded when `GRASP_GENERATION_BUDGET_EXHAUSTED`.
     def budget():
         nonlocal calls
         calls+=1
@@ -73,6 +87,7 @@ def test_generation_budget_exception_preserves_type_and_next_reply(after_submiss
     finally:p.close()
 
 
+## @brief Verify that worker exit fails closed without replaying request.
 def test_worker_exit_fails_closed_without_replaying_request():
     p=worker()
     try:
@@ -82,6 +97,7 @@ def test_worker_exit_fails_closed_without_replaying_request():
     finally:p.close()
 
 
+## @brief Verify that unserializable input does not leave an unbounded wait.
 def test_unserializable_input_does_not_leave_an_unbounded_wait():
     p=worker()
     try:
@@ -92,6 +108,7 @@ def test_unserializable_input_does_not_leave_an_unbounded_wait():
     finally:p.close()
 
 
+## @brief Verify that unresponsive cancel is terminated and never reused.
 def test_unresponsive_cancel_is_terminated_and_never_reused():
     p=worker()
     try:
@@ -103,13 +120,15 @@ def test_unresponsive_cancel_is_terminated_and_never_reused():
     finally:p.close()
 
 
+## @brief Verify that startup failure and timeout are bounded.
 def test_startup_failure_and_timeout_are_bounded():
     with pytest.raises(ValueError,match='START_FAILED'):worker(start_error=True)
-    cfg=dict(compute=dict(inference_nice=0),start_delay=5.)
+    cfg=dict(compute=dict(inference_nice=0,collision_ipc_poll_s=.02,collision_stop_timeout_s=1.,collision_io_join_timeout_s=.2),start_delay=5.)
     with pytest.raises(ValueError,match='START_TIMEOUT'):
         CollisionProcess(Checker(cfg),cfg,None,factory='collision_process_fixture:make_checker',startup_s=.05)
 
 
+## @brief Verify that shutdown unblocks inflight check and releases owned worker.
 def test_shutdown_unblocks_inflight_check_and_releases_owned_worker():
     p=worker();close=threading.Timer(.05,p.close)
     try:

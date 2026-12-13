@@ -1,9 +1,12 @@
+## @file owner_authority_callbacks_test.py
+# @brief Compile actual owner callback bodies; no ROS node or serial device is opened.
 """Compile actual owner callback bodies; no ROS node or serial device is opened."""
 from pathlib import Path
 import subprocess
 import tempfile
 
 
+## @brief Verify that replayed status preserves lease but invalid new status revokes.
 def test_replayed_status_preserves_lease_but_invalid_new_status_revokes():
     source = (Path(__file__).parents[1]/'src/rars_r3_owner.cpp').read_text()
     callbacks = []
@@ -12,6 +15,9 @@ def test_replayed_status_preserves_lease_but_invalid_new_status_revokes():
         body = source[source.index('[this]', start):].split('\n  });', 1)[0].split('{', 1)[1]
         callbacks.append('auto '+name+'=[&](std::shared_ptr<Message> msg){'+body+'\n};')
     authority = source.split('bool Authority(ArmTime now,bool home_request=false,bool retain_completed_hold=false){',1)[1].split('\n }',1)[0]
+    pending = source.split('void ConsumePendingAuthority(){',1)[1].split('\n }',1)[0]
+    poll = source.split('void Poll(){',1)[1]
+    assert poll.index('ConsumePendingAuthority();') < poll.index('Authority(ArmClock::now())')
     code = r'''
 #include <yaml-cpp/yaml.h>
 #include <chrono>
@@ -22,6 +28,8 @@ def test_replayed_status_preserves_lease_but_invalid_new_status_revokes():
 #include <cmath>
 #include <cassert>
 #include <memory>
+#include <deque>
+#include <functional>
 #include "mission_health_freshness.hpp"
 using ArmClock=std::chrono::steady_clock;
 using ArmTime=ArmClock::time_point;
@@ -38,6 +46,18 @@ struct Mission{
 };
 struct Scan{void Reset(){}};
 struct Message{std::string data;};
+namespace std_msgs::msg {using String=Message;}
+namespace rclcpp {struct MessageInfo {};}
+struct Subscription {
+ std::deque<std::string> queued;
+ std::function<void(std::shared_ptr<Message>)> callback;
+ int reads=0;
+ bool take(Message& msg,rclcpp::MessageInfo&){
+  ++reads;if(queued.empty())return false;
+  msg.data=queued.front();queued.pop_front();return true;
+ }
+ void handle_message(std::shared_ptr<void>& msg,const rclcpp::MessageInfo&){callback(std::static_pointer_cast<Message>(msg));}
+};
 int main(){
 Home home;auto home_=&home;Mission mission;auto mission_=&mission;Scan scan_home_reference_;
 bool r3_authority_=false,r3_return_hold_=false,r3_planned_disable_ready_=false,r3_active_=false,r3_stopping_=false,r3_home_phase_allowed_=false;
@@ -48,8 +68,12 @@ double health_callback_gap_s_=0,health_producer_gap_s_=0,health_age_at_callback_
 std::string r3_nav_session_,r3_session_,mission_session_,retired_session_,nav_session_,health_nav_session_,health_phase_;
 unsigned long long health_goal_revision_=0;
 '''+ '\n'.join(callbacks) + '\nsize_t publishers=1;auto count_publishers=[&](const char*){return publishers;};\ndouble mission_r3_ttl_=.25,mission_nav_ttl_=.25,mission_health_ttl_=.25,mission_feedback_ttl_=.25;\nauto authority=[&](ArmTime now,bool home_request=false,bool retain_completed_hold=false){'+authority+'\n};' + r'''
+auto r3_sub_=std::make_shared<Subscription>();r3_sub_->callback=r3;
+auto nav_sub_=std::make_shared<Subscription>();nav_sub_->callback=nav;
+auto health_sub_=std::make_shared<Subscription>();health_sub_->callback=health;
+''' + 'auto consume_pending=[&](){'+pending+'\n};' + r'''
 auto send=[](auto& callback,const std::string& s){callback(std::make_shared<Message>(Message{s}));};
-const std::string r3_fields=R"(, navigation_session_id: n, controller_session_id: c, state: ACTIVE, phase: RL_ZERO, motion_command: [0,0,0], operation_profile: full_mission, capabilities: {arm_motion: true}, fault_latched: false})";
+const std::string r3_fields=R"(, navigation_session_id: n, controller_session_id: c, state: ACTIVE, phase: RL_ZERO, motion_command: [0,0,0], operation_profile: full_navigation_mission, capabilities: {arm_motion: true}, fault_latched: false})";
 const std::string nav_fields=R"(, session_id: n, navigation_ready: true})";
 const std::string health_fields=R"(, session_id: m, navigation_session_id: n, ready: true, goal_revision: 1, phase: ARM_SEARCH})";
 auto check=[&](auto& callback,auto& stamp,auto& ready,const auto& fields){
@@ -103,12 +127,39 @@ for(const auto* field:{"fault_latched","command_source","motion_command","naviga
 }
 send(r3,"{observed_ns: 1800000100}");
 assert(!authority(return_time,false,true));
+// Reproduce a timer selected before an already queued, fresh heartbeat.
+mission_r3_ttl_=mission_nav_ttl_=mission_health_ttl_=.5;
+send(r3,"{observed_ns: 447670802624"+r3_fields);
+send(nav,"{observed_ns: 447670802624"+nav_fields);
+send(health,"{observed_ns: 447670802624"+health_fields);
+const auto expiry=ArmTime(std::chrono::nanoseconds(448176061624));
+assert(!authority(expiry));
+r3_sub_->queued.push_back("{observed_ns: 448138516624"+r3_fields);
+nav_sub_->queued.push_back("{observed_ns: 448131801624"+nav_fields);
+health_sub_->queued.push_back("{observed_ns: 448153154560"+health_fields);
+consume_pending();
+assert(authority(expiry));
+assert(Ns(health_stamp_)==448153154560);
+// Delayed/duplicate heartbeats cannot renew the original producer lease.
+health_sub_->queued.push_back("{observed_ns: 448153154560"+health_fields);
+consume_pending();
+assert(Ns(health_stamp_)==448153154560);
+assert(!authority(ArmTime(std::chrono::nanoseconds(448653154561))));
+health_sub_->queued.push_back("{observed_ns: 447670802624"+health_fields);
+consume_pending();assert(Ns(health_stamp_)==448153154560);
+health_sub_->queued.push_back("{observed_ns: 448176061625, ready: true}");
+health_sub_->queued.push_back("{observed_ns: 448176061626"+health_fields);
+consume_pending();assert(!health_ready_);assert(health_sub_->queued.size()==1);
+consume_pending();assert(health_ready_);
+health_sub_.reset();consume_pending(); // Also safe in the non-mission mode.
+// The following independent fixture uses its original, earlier timestamps.
+r3_stamp_=ArmTime{};
 // The RL owner has no MissionStream. Changing controller sessions must be safe.
 mission_=nullptr;
 const std::string lying=R"({observed_ns: 2000000000, navigation_session_id: '', controller_session_id: remote,
  state: SYSTEM_HOLD, phase: LIE_DOWN_HOLD, fault_latched: false,
  output_enabled: false, output_stop_confirmed: true, lowcmd_lease_present: false,
- passive_sequence_complete: true, motion_command: [0,0,0], operation_profile: remote_test})";
+ passive_sequence_complete: true, motion_command: [0,0,0], operation_profile: remote_rl})";
 send(r3,lying);assert(r3_planned_disable_ready_&&!r3_authority_);
 auto ns=2000000000LL;
 for(const auto& field:{"output_enabled","output_stop_confirmed","lowcmd_lease_present","passive_sequence_complete","fault_latched"}){
@@ -132,6 +183,7 @@ send(r3,YAML::Dump(pd));assert(!r3_planned_disable_ready_);
         subprocess.run([str(binary)],check=True)
 
 
+## @brief Verify that planned disable service rechecks freshness home and unique controller.
 def test_planned_disable_service_rechecks_freshness_home_and_unique_controller():
     source = (Path(__file__).parents[1]/'src/rars_r3_owner.cpp').read_text()
     start = source.index('  planned_disable_=create_service')

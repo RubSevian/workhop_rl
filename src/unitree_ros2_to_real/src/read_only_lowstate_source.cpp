@@ -1,3 +1,7 @@
+/**
+ * @file read_only_lowstate_source.cpp
+ * @brief Read only lowstate source component implementation and executable support.
+ */
 // Synthetic replay transport only: links messages/rclcpp, no SDK/controller.
 #include "isolated_replay.hpp"
 #include <rclcpp/rclcpp.hpp>
@@ -19,21 +23,48 @@
 #include <sched.h>
 #include <sys/resource.h>
 using Ns=int64_t;
+/**
+ * @brief Read or convert the clock value used by this timing interface.
+ * @return The result of `Ns(t.tv_sec)*1000000000+t.tv_nsec`.
+ */
 static Ns now(){timespec t{};clock_gettime(CLOCK_MONOTONIC,&t);return Ns(t.tv_sec)*1000000000+t.tv_nsec;}
+/**
+ * @brief Sleep to an absolute CLOCK_MONOTONIC deadline while respecting ROS shutdown and
+ *   interruption.
+ * @param[in] deadline Deadline value in the representation given by `Ns deadline`.
+ * @return The result of `rclcpp::ok()`.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 static bool sleep_until(Ns deadline){timespec t{deadline/1000000000,deadline%1000000000};int rc;do{rc=clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&t,nullptr);}while(rc==EINTR&&rclcpp::ok());if(rc&&rc!=EINTR)throw std::runtime_error("absolute sleep failed");return rclcpp::ok();}
 // Arm JSON/reliable publication must never execute on the 2 ms source thread.
 // Stop and join even when LowState publication throws during shutdown.
+/**
+ * @brief Arm worker state and value representation used by this component.
+ */
 struct ArmWorker {
  std::atomic<bool> stop{false};
  std::exception_ptr error;
  std::thread thread;
+ /**
+  * @brief Release the resources owned by this ArmWorker instance.
+  */
  ~ArmWorker(){stop.store(true);if(thread.joinable())thread.join();}
 };
 // Opt-in for the isolated synthetic source only. DDS and arm threads are
 // created BEFORE this scope; only the bounded 2 ms producer changes policy.
+/**
+ * @brief Source scheduling state and value representation used by this component.
+ */
 struct SourceScheduling {
  bool active=false;
  int policy=0,priority=0;
+ /**
+  * @brief Construct SourceScheduling from the supplied dependencies and initial configuration.
+  * @param[in] fifo Whether fifo is selected for this operation.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  */
  explicit SourceScheduling(bool fifo) {
   sched_param before{};
   if(sched_getscheduler(0)!=SCHED_OTHER || sched_getparam(0,&before)!=0 || before.sched_priority!=0)
@@ -47,16 +78,39 @@ struct SourceScheduling {
   if(sched_getparam(0,&current)!=0){Restore();throw std::runtime_error("source scheduler observation failed");}
   priority=current.sched_priority;
  }
+ /**
+  * @brief Demote this active replay source to SCHED_OTHER and clear its scheduling-activation
+  *   state.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  */
  void Restore() {
   if(active){sched_param p{};
    if(sched_setscheduler(0,SCHED_OTHER,&p)!=0)throw std::runtime_error("source FIFO10 demotion failed");
    active=false;
   }
  }
+ /**
+  * @brief Release the resources owned by this SourceScheduling instance.
+  */
  ~SourceScheduling(){if(active){sched_param p{};if(sched_setscheduler(0,SCHED_OTHER,&p)!=0)fprintf(stderr,"source demotion failed during unwind\n");}}
 };
+/**
+ * @brief Frame state and value representation used by this component.
+ */
 struct Frame {uint64_t recorded_ns;std::array<float,31> values;};
+/**
+ * @brief Row state and value representation used by this component.
+ */
 struct Row {uint64_t sequence,frame,recorded_ns,skipped;Ns expected,begin,end;};
+/**
+ * @brief Read frames.
+ * @param[in] path Path geometry or filesystem path handled by this operation, as identified by its
+ *   declared type.
+ * @return Current `result` value.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 static std::vector<Frame> read_frames(const char* path) {
  std::ifstream f(path,std::ios::binary);char magic[8]{};uint64_t count=0;
  f.read(magic,8);f.read(reinterpret_cast<char*>(&count),8);
@@ -65,11 +119,27 @@ static std::vector<Frame> read_frames(const char* path) {
  for(auto& r:result){f.read(reinterpret_cast<char*>(&r.recorded_ns),8);f.read(reinterpret_cast<char*>(r.values.data()),31*4);for(float x:r.values)if(!std::isfinite(x))throw std::runtime_error("nonfinite measured frame");}
  if(!f||f.peek()!=EOF)throw std::runtime_error("truncated/trailing frame data");return result;
 }
+/**
+ * @brief Format explicitly synthetic replay arm evidence using the supplied original nanosecond
+ *   timestamp.
+ * @param[in] stamp Stamp value in the representation given by `Ns stamp`.
+ * @return The formatted or selected text value defined by this operation.
+ */
 static std::string arm_json(Ns stamp) {
  const auto s=std::to_string(stamp);
  return "{\"synthetic_replay\":true,\"observed_ns\":"+s+",\"frame_received_ns\":"+s+",\"accepted_ns\":"+s+
  ",\"common_feedback_age_s\":0,\"feedback_ready\":true,\"measured_q\":[0,0,0,0,0,0],\"measured_dq\":[0,0,0,0,0,0],\"motor_ids\":[1,2,3,4,5,6],\"valid\":[true,true,true,true,true,true],\"static_hold\":true,\"arm_emergency_validated\":false,\"arm_home_ready\":true,\"motor_id\":[1,2,3,4,5,6,7],\"motor_status\":[1,1,1,1,1,1,1],\"valid7\":[true,true,true,true,true,true,true],\"q\":[0,0,0,0,0,0,0],\"dq\":[0,0,0,0,0,0,0],\"home_target\":[0,0,0,0,0,0,0],\"connected\":true,\"enabled_local\":true,\"watchdog_tripped\":false,\"stm32_watchdog_tripped\":false,\"owner_state\":\"HOLD_HOME\",\"target_valid\":true,\"accepted_target\":[0,0,0,0,0,0]}";
 }
+/**
+ * @brief Initialize this executable and run the rclcpp component with its configured interfaces.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 int main(int argc,char** argv){try{
  sim2real::RequireIsolatedReplay();
  if(argc!=5 && argc!=6)throw std::runtime_error("usage: read_only_lowstate_source frames.bin seconds start.ns NEW_OUTPUT_DIR [fifo10]");

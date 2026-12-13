@@ -1,3 +1,5 @@
+## @file stage4c_pointlio_navigation.launch.py
+# @brief ROS launch composition for stage4c pointlio navigation.
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
@@ -7,6 +9,8 @@ from launch_ros.substitutions import FindPackageShare
 from launch.substitutions import PathJoinSubstitution
 
 
+## @brief Build the configured ROS launch description without executing it in this function.
+# @return The result produced by `LaunchDescription` after the preceding validation/projection steps.
 def generate_launch_description():
     pointlio_default = PathJoinSubstitution([FindPackageShare("point_lio_unilidar"), "config", "unilidar_sim.yaml"])
     rviz_default = PathJoinSubstitution([FindPackageShare("point_lio_unilidar"), "rviz_cfg", "loam_unilidar_default.rviz"])

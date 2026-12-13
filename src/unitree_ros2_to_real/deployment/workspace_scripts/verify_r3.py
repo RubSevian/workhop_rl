@@ -1,3 +1,5 @@
+## @file verify_r3.py
+# @brief Offline config/isolation checks; does not authorize physical gates.
 """Offline config/isolation checks; does not authorize physical gates."""
 from pathlib import Path
 import subprocess

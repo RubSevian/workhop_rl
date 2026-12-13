@@ -1,3 +1,7 @@
+/**
+ * @file rars_r3_owner.cpp
+ * @brief Rars r3 owner component implementation and executable support.
+ */
 #include "rars_auto_home.hpp"
 #include "rars_mission_stream.hpp"
 #include "mission_plan_identity.hpp"
@@ -20,25 +24,110 @@
 #include <cmath>
 using namespace sim2real;
 namespace {
+/**
+ * @brief Convert the supplied steady-clock duration to integer nanoseconds.
+ * @param[in] t Steady-clock instant; compare only with timestamps from the same clock domain.
+ * @return The result of
+ *   `std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count()`.
+ */
 int64_t Ns(ArmTime t){return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();}
+/**
+ * @brief Copy a fixed-size value array into a vector without changing its element order.
+ * @param[in] a A elements in the ordering required by the declared container type.
+ * @return The result of `std::vector<T>(a.begin(),a.end())`.
+ */
 template<class T,size_t N> std::vector<T> Values(const std::array<T,N>& a){return std::vector<T>(a.begin(),a.end());}
+/**
+ * @brief Read the current Linux boot ID, rejecting unavailable or empty boot identity.
+ * @return Current `id` value.
+ * @throws std::runtime_error when its explicit validation or runtime guard fails.
+ */
 std::string BootId(){std::ifstream file("/proc/sys/kernel/random/boot_id");std::string id;std::getline(file,id);if(id.empty())throw std::runtime_error("Cannot read boot ID");return id;}
+/**
+ * @brief Sdk home transport state and value representation used by this component.
+ */
 class SdkHomeTransport final:public AutoHomeTransport {
  public:
+ /**
+  * @brief Construct SdkHomeTransport from the supplied dependencies and initial configuration.
+  * @param sdk Arm SDK interface retained by reference for transport operations. Initializes
+  *   `sdk_`.
+  */
  explicit SdkHomeTransport(rars_arm::RarsArm& sdk):sdk_(sdk){}
+ /**
+  * @brief Read connect from the current stored state.
+  * @return The result of `sdk_.connect()`.
+  */
  bool Connect() override{return sdk_.connect();}
+ /**
+  * @brief Read enable from the current stored state.
+  * @return The result of `sdk_.enable()`.
+  */
  bool Enable() override{return sdk_.enable();}
+ /**
+  * @brief Read disable from the current stored state.
+  * @return The result of `sdk_.disable()`.
+  */
  bool Disable() override{return sdk_.disable();}
+ /**
+  * @brief Send the supplied command through this interface after its caller-side authority checks.
+  * @param[in] q Joint or motor position values in radians, in the order and coordinates declared by
+  *   the interface.
+  * @return The result of `sdk_.sendPositionTargets(q)`.
+  */
  bool Send(const rars_arm::RarsArm::MotorValues& q) override{return sdk_.sendPositionTargets(q);}
+ std::optional<ArmTime> ControlStreamStartedAt() const override{return sdk_.controlStreamStartedAt();}
+ /**
+  * @brief Send arm targets with the explicitly supplied control gains through the transport
+  *   boundary.
+  * @param[in] q Joint or motor position values in radians, in the order and coordinates declared by
+  *   the interface.
+  * @param[in] kp Position-control gains in the declared motor order.
+  * @param[in] kd Velocity-control gains in the declared motor order.
+  * @param[in] tau Tau value in the representation given by `const rars_arm::RarsArm::MotorValues&
+  *   tau`.
+  * @return The result of `sdk_.sendConfigured(q,zero,kp,kd,tau)`.
+  */
  bool SendConfigured(const rars_arm::RarsArm::MotorValues& q,const rars_arm::RarsArm::MotorValues& kp,const rars_arm::RarsArm::MotorValues& kd,const rars_arm::RarsArm::MotorValues& tau) override{rars_arm::RarsArm::MotorValues zero{};return sdk_.sendConfigured(q,zero,kp,kd,tau);}
- bool Read(rars_arm::JointState& q) override{return sdk_.tryReadJointState(q);}
+ /**
+  * @brief Read the current accepted data through this transport or snapshot interface.
+  * @param[out] feedback Joint measurements and the sequence/receipt time of the same accepted
+  *   serial frame.
+  * @param[out] communication Communication/watchdog evidence returned by the transport, with its
+  *   original feedback age.
+  * @param[out] observed_at Output host-steady-clock time sampled after the transport read.
+  * @return Current `received` value.
+  */
+ bool Read(rars_arm::JointFeedback& feedback,rars_arm::CommunicationStatus& communication,ArmTime& observed_at) override {
+  const bool received=sdk_.tryReadJointFeedback(feedback);
+  communication=sdk_.communicationStatus();
+  observed_at=ArmClock::now();
+  return received;
+ }
+ /**
+  * @brief Read status from the current stored state.
+  * @return The result of `sdk_.communicationStatus()`.
+  */
  rars_arm::CommunicationStatus Status() const override{return sdk_.communicationStatus();}
+ /**
+  * @brief Read error from the current stored state.
+  * @return The result of `sdk_.lastError()`.
+  */
  std::string Error() const override{return sdk_.lastError();}
  private:rars_arm::RarsArm& sdk_;
 };
 }
+/**
+ * @brief ROS serial owner that admits mission plans and remains the only sender of arm commands.
+ */
 class ArmOwner final:public rclcpp::Node {
  public:
+ /**
+  * @brief Construct ArmOwner from the supplied dependencies and initial configuration.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  */
  ArmOwner():Node("rars01_r3_serial_owner") {
   const auto path=declare_parameter<std::string>("sdk_config_path","");
   const auto deployment_path=declare_parameter<std::string>("config_path","");
@@ -147,6 +236,9 @@ class ArmOwner final:public rclcpp::Node {
   RCLCPP_INFO(get_logger(),"RARS owner: device=%s read_only=%d delay=%.3fs rate=%.3fHz HOME=[0,0,0,0,0,0,0]",config.port_name.c_str(),read_only,home.startup_delay_s,home.command_rate_hz);
   for(size_t i=0;i<7;++i)RCLCPP_INFO(get_logger(),"saved calibration motor%zu direction=%g offset=%g",i+1,config.motors[i].direction,config.motors[i].zero_offset);
  }
+ /**
+  * @brief Prepare the arm-owner memory state before entering the active control path.
+  */
  void PrepareMemory() {
   if(!memory_lock_.required())return;
   PrefaultControlStack();memory_lock_.Activate();PrefaultControlStack();memory_lock_.VerifyAndPublish();
@@ -157,6 +249,9 @@ class ArmOwner final:public rclcpp::Node {
  }
  private:
  bool christmas_=false,r3_christmas_hold_=false;
+ /**
+  * @brief Accept controller ownership evidence with its original receipt and session identity.
+  */
  void ObserveController(){
   r3_sub_=create_subscription<std_msgs::msg::String>("/go2/locomotion_status",1,[this](std_msgs::msg::String::SharedPtr msg){
    try{auto v=YAML::Load(msg->data);const auto ns=v["observed_ns"].as<int64_t>();
@@ -176,13 +271,21 @@ class ArmOwner final:public rclcpp::Node {
       !v["lowcmd_lease_present"].as<bool>()&&v["passive_sequence_complete"].as<bool>()));
     const auto command=v["motion_command"].as<std::vector<double>>();
     const bool valid_command=command.size()==3&&std::all_of(command.begin(),command.end(),[](double x){return std::isfinite(x);});
-    const bool arm_allowed=valid_command&&v["operation_profile"].as<std::string>()==(christmas_?"christmas":"full_mission")&&v["capabilities"]["arm_motion"].as<bool>()&&!v["fault_latched"].as<bool>();
+    const bool arm_allowed=valid_command&&v["operation_profile"].as<std::string>()==(christmas_?"christmas":"full_navigation_mission")&&v["capabilities"]["arm_motion"].as<bool>()&&!v["fault_latched"].as<bool>();
     r3_authority_=arm_allowed&&std::all_of(command.begin(),command.end(),[](double x){return std::abs(x)<1e-6;});
     r3_christmas_hold_=christmas_&&arm_allowed&&active&&(phase=="RL_ACTIVE"||phase=="RL_ZERO")&&v["command_source"].as<std::string>("")=="REMOTE";
     r3_return_hold_=arm_allowed&&active&&phase=="RL_ACTIVE"&&v["command_source"].as<std::string>("")=="NAVIGATION";
    }catch(...){r3_authority_=r3_return_hold_=r3_christmas_hold_=r3_planned_disable_ready_=false;}
   });
  }
+ /**
+  * @brief Validate the current mission and controller lease before allowing arm commands.
+  * @param[in] now Current control time; use the same monotonic clock domain as the retained
+  *   timestamps.
+  * @param[in] home_request Whether home request is selected for this operation.
+  * @param[in] retain_completed_hold Whether retain completed hold is selected for this operation.
+  * @return True when the documented check or admission condition holds; false otherwise.
+  */
  bool Authority(ArmTime now,bool home_request=false,bool retain_completed_hold=false){
   const auto age=[&](ArmTime stamp){return stamp==ArmTime{}?-1.:std::chrono::duration<double>(now-stamp).count();};
   const bool return_hold=retain_completed_hold&&r3_return_hold_;
@@ -210,6 +313,18 @@ class ArmOwner final:public rclcpp::Node {
   return (r3_active_&&health_goal_revision_>0&&(health_manipulating_||(retain_completed_hold&&mission_->CompletedHomeHoldAllowed(health_phase_))))||
     (home_request&&r3_stopping_&&r3_home_phase_allowed_)||reject("MISSION_PHASE_NOT_ALLOWED");
  }
+ /**
+  * @brief Configure mission.
+  * @param[in] path Path geometry or filesystem path handled by this operation, as identified by its
+  *   declared type.
+  * @param[in] workspace Workspace text used by this operation.
+  * @param[in] sdk_config Sdk config exposing `position_velocity_limits`, `default_kp`,
+  *   `default_kd`, `command_rate_hz`.
+  * @param[in] read_only Whether read only is selected for this operation.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  */
  void ConfigureMission(const std::string& path,const std::string& workspace,const rars_arm::ArmConfiguration& sdk_config,const std::string&,bool read_only){
   const auto y=YAML::LoadFile(path)["go2_mission"];christmas_=y["task_mode"].as<std::string>("")=="christmas";mission_ttl_=y["execution"]["heartbeat_ttl_s"].as<double>();
   mission_r3_ttl_=y["execution"]["arm_r3_status_ttl_s"]?y["execution"]["arm_r3_status_ttl_s"].as<double>():mission_ttl_;
@@ -332,12 +447,26 @@ class ArmOwner final:public rclcpp::Node {
    });
   });
  }
+ /**
+  * @brief Reject a mission plan and retain its diagnostic identity.
+  * @param[in] identity Identity value in the representation given by `const
+  *   std::optional<MissionPlanIdentity>& identity`.
+  * @param[in] reason Diagnostic reason identifying why the operation is rejected, stopped or
+  *   invalidated.
+  */
  void RejectPlan(const std::optional<MissionPlanIdentity>& identity,const std::string& reason){
   mission_blocker_=reason;
   // No stream cancellation or disable here. This is a correlated admission
   // result; Mission applies its existing cancellation policy for its own ID.
   if(identity){rejected_plan_=identity;rejection_reason_=reason;rejected_ns_=Ns(ArmClock::now());}
  }
+ /**
+  * @brief Validate plan identity, timestamps and motion permissions before handing it to the
+  *   stream.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  * @throws std::runtime_error when its explicit validation or runtime guard fails.
+  */
  void AdmitPlan(){
   if(!mission_)return;
   ParsedPlan result;bool approved_trial=false;
@@ -414,16 +543,46 @@ class ArmOwner final:public rclcpp::Node {
    mission_blocker_.clear();active_home_=is_home;if(is_home)home_requested_=false;
   }catch(const std::exception& e){RejectPlan(result.identity,e.what());if(approved_trial)RevokeRetreatTrial("ADMISSION_REJECTED");}
  }
+ /**
+  * @brief Clear pending retreat authorization and its service while retaining the revocation
+  *   diagnostic.
+  * @param[in] reason Diagnostic reason identifying why the operation is rejected, stopped or
+  *   invalidated.
+  */
  void RevokeRetreatTrial(const std::string& reason){
   if(!trial_approval_.ticket().empty()||trial_pending_)trial_state_=reason;
   if(trial_pending_)mission_blocker_="RETREAT_TRIAL_"+reason;
   trial_pending_.reset();trial_approval_.Revoke();trial_service_.reset();trial_service_name_.clear();
  }
+ /**
+  * @brief Drain pending authority updates before deciding whether the arm may continue.
+  */
+ void ConsumePendingAuthority(){
+  // The single-thread executor may select the command timer before ready
+  // subscriptions. Apply at most one queued sample per depth-one stream,
+  // through its normal decoder, before testing the producer timestamps.
+  for(const auto& subscription:{r3_sub_,nav_sub_,health_sub_}){
+   if(!subscription)continue;
+   auto message=std::make_shared<std_msgs::msg::String>();
+   rclcpp::MessageInfo info;
+   if(subscription->take(*message,info)){
+    std::shared_ptr<void> erased=message;
+    subscription->handle_message(erased,info);
+   }
+  }
+ }
+ /**
+  * @brief Admit pending authority/plans, advance measured arm supervision and publish coherent
+  *   retained evidence.
+  */
  void Poll(){
   if(!memory_lock_.allows_control())return; // No serial connect/enable before startup memory admission.
+  ConsumePendingAuthority();
   if(trial_pending_&&(!Authority(ArmClock::now())||(health_phase_!="WAIT_RETREAT_APPROVAL"&&health_phase_!="GRASP")))RevokeRetreatTrial("AUTHORITY_REVOKED");
   AdmitPlan();
   const bool gripper_active_before=gripper_was_active_||(mission_&&mission_->gripper_active());
+  const auto previous_feedback_sequence=home_->status().feedback_sequence;
+  const auto previous_feedback_stamp=home_->status().feedback_stamp;
   // ROS already schedules this callback at ArmConfiguration.command_rate_hz.
   // A second deadline gate would drop early callbacks under normal jitter.
   try{home_->Tick(ArmClock::now(),connect_,true);}catch(const std::exception& e){home_->Fault(std::string("owner_exception: ")+e.what());}
@@ -431,10 +590,13 @@ class ArmOwner final:public rclcpp::Node {
   const bool gripper_active=mission_&&mission_->gripper_active();
   if(gripper_active_before&&!gripper_active){
    // One edge event, using existing feedback. No extra serial reads or DDS queries.
-   RCLCPP_WARN(get_logger(),"GRIPPER_CONTROL_STOPPED plan=%llu operation=%s phase=%s reason=%s authority_reason=%s holding=%d q7=%.6f target7=%.6f torque7_nm=%.6f feedback_age_s=%.6f assessment=%s",
+   RCLCPP_WARN(get_logger(),"GRIPPER_CONTROL_STOPPED plan=%llu operation=%s phase=%s reason=%s authority_reason=%s holding=%d q7=%.6f target7=%.6f torque7_nm=%.6f feedback_age_s=%.6f feedback_sequence=%llu previous_feedback_sequence=%llu sdk_valid_frames=%llu feedback_received_ns=%lld previous_feedback_received_ns=%lld assessment=%s",
     static_cast<unsigned long long>(mission_->id()),mission_->operation().c_str(),health_phase_.c_str(),
     mission_->error().empty()?"PLANNED_RELEASE":mission_->error().c_str(),authority_reason_,int(mission_->holding()),
-    double(s.joints.position[6]),double(mission_->command().q[6]),double(s.joints.torque[6]),s.feedback_age_s,mission_->assessment().state().c_str());
+    double(s.joints.position[6]),double(mission_->command().q[6]),double(s.joints.torque[6]),s.feedback_age_s,
+    static_cast<unsigned long long>(s.feedback_sequence),static_cast<unsigned long long>(previous_feedback_sequence),
+    static_cast<unsigned long long>(s.communication.valid_frames),static_cast<long long>(s.feedback_stamp?Ns(*s.feedback_stamp):0),
+    static_cast<long long>(previous_feedback_stamp?Ns(*previous_feedback_stamp):0),mission_->assessment().state().c_str());
   }
   gripper_was_active_=gripper_active;
   // Diagnostic-only snapshot from the existing owner; no extra serial reads.
@@ -663,4 +825,11 @@ class ArmOwner final:public rclcpp::Node {
  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr temperatures_;
  ArmClock::time_point next_temperature_{};
 };
+/**
+ * @brief Initialize this executable and run the ArmOwner component with its configured interfaces.
+ * @param[in] argc Number of command-line arguments, including the executable name.
+ * @param argv Command-line argument vector; mode and configuration choices are parsed by this
+ *   executable.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(int argc,char** argv){rclcpp::init(argc,argv);try{auto owner=std::make_shared<ArmOwner>();owner->PrepareMemory();rclcpp::spin(owner);}catch(const std::exception& e){RCLCPP_ERROR(rclcpp::get_logger("rars_r3"),"Failed closed: %s",e.what());rclcpp::shutdown();return 1;}rclcpp::shutdown();}

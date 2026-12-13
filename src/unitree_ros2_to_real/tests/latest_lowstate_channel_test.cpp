@@ -1,18 +1,50 @@
+/**
+ * @file latest_lowstate_channel_test.cpp
+ * @brief Latest lowstate channel test assertion fixtures and regression contracts.
+ */
 #include "latest_lowstate_channel.hpp"
 #include <cassert>
 #include <limits>
 #include <thread>
 using namespace sim2real;
+/**
+ * @brief Construct a synthetic steady-clock instant at the supplied elapsed seconds for offline
+ *   evidence checks.
+ * @param[in] s S value in the representation given by `double s`.
+ * @return The result of
+ *   `SafetyTime(std::chrono::duration_cast<SafetyClock::duration>(std::chrono::duration<double>(s)))`.
+ */
 SafetyTime at(double s){return SafetyTime(std::chrono::duration_cast<SafetyClock::duration>(std::chrono::duration<double>(s)));}
+/**
+ * @brief Build a valid LowState fixture with known motor values and encoded remote buttons.
+ * @param[in] buttons Buttons value in the representation given by `uint16_t buttons`.
+ * @param[in] q Joint or motor position values in radians, in the order and coordinates declared by
+ *   the interface.
+ * @return Current `m` value.
+ */
 unitree_go::msg::LowState frame(uint16_t buttons=0,float q=1) {
  unitree_go::msg::LowState m;m.imu_state.quaternion[0]=1;
  for(auto& motor:m.motor_state){motor.q=q;motor.dq=2*q;}
  m.wireless_remote[2]=buttons&255;m.wireless_remote[3]=buttons>>8;return m;
 }
+/**
+ * @brief Construct a latest-state channel with explicit takeover/emergency test chords.
+ * @return The `LatestLowStateChannel` result computed from the accepted input values.
+ */
 LatestLowStateChannel channel(){return LatestLowStateChannel(.5,{"L1","L2","X"},{"L1","L2","B"});}
+/**
+ * @brief Feed repeated remote-button samples across the configured hold interval.
+ * @param c C exposing `Receive`.
+ * @param[in] buttons Buttons value in the representation given by `uint16_t buttons`.
+ * @param[in] start Start value in the representation given by `double start`.
+ */
 void hold(LatestLowStateChannel& c,uint16_t buttons,double start=1) {
  for(int i=0;i<5;++i)c.Receive(frame(buttons),at(start+i*.2));
 }
+/**
+ * @brief Run the assertions and fixtures for latest lowstate channel contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main() {
  LatestLowStateChannel::Sample sample;
  for(uint16_t buttons:{0x422,0x222,0x722}) {

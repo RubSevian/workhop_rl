@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file ros_perception_delivery_smoke.py
+# @brief Actual Perception guard-condition delivery, physical=false, isolated DDS only.
 """Actual Perception guard-condition delivery, physical=false, isolated DDS only."""
 import json
 import os
@@ -18,6 +20,8 @@ from std_msgs.msg import String
 from grasp_perception import Perception
 
 
+## @brief Parse the command-line options and run the explicitly invoked component entry point.
+# @details Uses existing ROS endpoints `/rars01/mission/computed`.
 def main():
     raw=yaml.safe_load((ROOT/'repos/rars01_graspnet/config/jetson_orin_nano.yaml').read_text())
     raw['go2_mission']['execution'].update(short_journal_enabled=False,diagnostic_recording_enabled=False)
@@ -30,6 +34,12 @@ def main():
         received=[]
         observer.create_subscription(String,'/rars01/mission/computed',
             lambda m:received.append((time.monotonic_ns(),json.loads(m.data))),10)
+        ## @brief Supply the synthetic spin until behavior used by this regression fixture; delegates to
+        #   `time.monotonic`.
+        # @param predicate Selector deciding which named geometry bounds contribute to the diagnostic
+        #   extent.
+        # @param seconds Synthetic seconds used to exercise this fixture specified acceptance/rejection
+        #   branch.
         def spin_until(predicate,seconds):
             end=time.monotonic()+seconds
             while time.monotonic()<end and not predicate():executor.spin_once(timeout_sec=.01)

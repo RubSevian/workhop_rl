@@ -1,7 +1,15 @@
+/**
+ * @file mission_health_freshness_test.cpp
+ * @brief Mission health freshness test assertion fixtures and regression contracts.
+ */
 #include "mission_health_freshness.hpp"
 #include <cassert>
 #include <limits>
 #include <string>
+/**
+ * @brief Run the assertions and fixtures for mission health freshness contracts.
+ * @return Process exit status: zero for normal completion, otherwise the implemented failure code.
+ */
 int main(){
  assert(!MissionFreshnessFailure(.02,.02,.5,.016,.25,.5,.1,.5));
  assert(std::string(MissionFreshnessFailure(.02,.02,.501,.016,.25,.5,.1,.5))=="MISSION_HEALTH_STALE");

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file architecture_monitor_ros_smoke.py
+# @brief Installed monitor, synthetic status publishers on isolated loopback; no SDK.
 """Installed monitor, synthetic status publishers on isolated loopback; no SDK."""
 import copy,json,os,signal,subprocess,tempfile,time
 from pathlib import Path
@@ -13,7 +15,7 @@ rclpy.init();node=rclpy.create_node('architecture_monitor_synthetic_status_probe
 TOPICS={'r3':'/go2/locomotion_status','mission':'/go2/mission/status','nav':'/go2/navigation/status',
         'perception':'/rars01/mission/perception_health','arm':'/rars01/commissioning/state'}
 pubs={name:node.create_publisher(String,topic,1) for name,topic in TOPICS.items()}
-base={'r3':dict(state='ACTIVE',phase='RL_ZERO',operation_profile='full_mission',fault_latched=False,fault='',phase_warnings=[],blockers=[]),
+base={'r3':dict(state='ACTIVE',phase='RL_ZERO',operation_profile='full_navigation_mission',fault_latched=False,fault='',phase_warnings=[],blockers=[]),
       'mission':dict(state='WAIT_GOAL',test_mode='full',pending=None,availability=dict(navigation=True,manipulation=True)),
       'nav':dict(navigation_ready=True,input_mode='stack',block_reason='',tf_pair=dict(reason='OK')),
       'perception':dict(ready=True,camera_mode='standby',model_ready=True,busy=False),
@@ -21,8 +23,15 @@ base={'r3':dict(state='ACTIVE',phase='RL_ZERO',operation_profile='full_mission',
 process=None;counter=0
 with tempfile.TemporaryDirectory(prefix='architecture-monitor-smoke-') as folder:
     journal=Path(folder)/'snapshots.jsonl';console=Path(folder)/'terminal.log'
+    ## @brief Supply the synthetic events behavior used by this regression fixture; delegates to
+    #   `json.loads`.
+    # @return Ordered values selected from the supplied samples by the documented comprehension/filter.
     def events():
         return [json.loads(line) for line in console.read_text().splitlines() if line.startswith('{')]
+    ## @brief Supply the synthetic publish behavior used by this regression fixture; delegates to
+    #   `status.items`.
+    # @param status Published native/owner status whose source age remains independently checked. Reads
+    #   `items`.
     def publish(status):
         global counter
         counter+=1
@@ -31,6 +40,11 @@ with tempfile.TemporaryDirectory(prefix='architecture-monitor-smoke-') as folder
             if name=='nav':d['tf_pair'].update(age_s=counter/1e6,frames=counter)
             pubs[name].publish(String(data=json.dumps(d)))
         rclpy.spin_once(node,timeout_sec=.02)
+    ## @brief Supply the synthetic settle behavior used by this regression fixture; delegates to
+    #   `time.monotonic`.
+    # @param status Published native/owner status whose source age remains independently checked.
+    # @param expected Expected same-session measured identity or reference transform.
+    # @throws AssertionError when the explicit error branch is reached.
     def settle(status,expected):
         deadline=time.monotonic()+4
         while time.monotonic()<deadline:

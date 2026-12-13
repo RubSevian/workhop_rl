@@ -1,3 +1,7 @@
+/**
+ * @file r3_commissioning.cpp
+ * @brief R3 commissioning component implementation and executable support.
+ */
 #include "r3_commissioning.hpp"
 #include <cmath>
 #include <algorithm>
@@ -5,8 +9,19 @@
 #include <utility>
 #include <stdexcept>
 namespace sim2real {
+/**
+ * @brief Return the diagnostic label for a commissioning state, or UNKNOWN for an unrecognized
+ *   value.
+ * @param[in] s S value in the representation given by `R3State s`.
+ * @return The result of `"UNKNOWN"`.
+ */
 const char* R3StateName(R3State s) {
  switch(s) {
+ /**
+  * @def STATE
+  * @brief Emit a commissioning-state switch case returning the enum spelling.
+  * @param x R3State enumerator token used for the case and stringized label.
+  */
  #define STATE(x) case R3State::x:return #x
  STATE(STOCK);STATE(DISARMED);STATE(TAKEOVER_REQUESTED);STATE(PRECHECK);STATE(SPORT_RELEASE_REQUIRED);
  STATE(SPORT_RELEASE_VERIFIED);STATE(LOW_LEVEL_ARMED);STATE(HOLD_CURRENT);STATE(STAND_TRANSITION);
@@ -16,14 +31,34 @@ const char* R3StateName(R3State s) {
  }return "UNKNOWN";
 }
 namespace {
+/**
+ * @brief Load exactly twelve finite motor-profile values from YAML.
+ * @param[in] n N exposing `as`.
+ * @return Current `a` value.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ */
 std::array<float,12> Array12(const YAML::Node& n) {
  const auto v=n.as<std::vector<float>>();if(v.size()!=12)throw std::invalid_argument("Expected twelve values");
  std::array<float,12> a;std::copy(v.begin(),v.end(),a.begin());
  for(float f:a)if(!std::isfinite(f))throw std::invalid_argument("Nonfinite profile");return a;
 }
+/**
+ * @brief Reorder a twelve-element policy array into the physical LowCmd motor order.
+ * @param[in] p P elements in the ordering required by the declared container type.
+ * @return Current `m` value.
+ */
 std::array<float,12> Hardware(const std::array<float,12>& p) {
  std::array<float,12> m;for(size_t i=0;i<12;++i)m[i]=p[io_motor_to_policy[i]];return m;
 }
+/**
+ * @brief Convert unique recognized remote-button names into a bit mask, rejecting unknown or
+ *   duplicate names.
+ * @param[in] names Names elements in the ordering required by the declared container type.
+ * @return Current `mask` value.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ */
 uint16_t Chord(const std::vector<std::string>& names) {
  constexpr std::array<const char*,16> all{"R1","L1","start","select","R2","L2","F1","F2","A","B","X","Y","up","right","down","left"};
  uint16_t mask=0;for(const auto& n:names) {
@@ -33,25 +68,29 @@ uint16_t Chord(const std::vector<std::string>& names) {
  }return mask;
 }
 }
+/**
+ * @brief Load r3 profile.
+ * @param[in] yaml Graph node used as yaml in the connectivity or route calculation.
+ * @return Current `p` value.
+ */
 R3Profile LoadR3Profile(const YAML::Node& yaml) {
  R3Profile p;const auto actor=yaml["go2_rars01"],d=yaml["real_deployment"],r=d["r3_commissioning"];
  p.stand=Hardware(Array12(actor["default_dof_pos"]));p.kp=Hardware(Array12(actor["fixed_kp"]));p.kd=Hardware(Array12(actor["fixed_kd"]));
  p.rl_kp=Hardware(Array12(actor["rl_kp"]));p.rl_kd=Hardware(Array12(actor["rl_kd"]));
- p.capture_hold_s=d["capture_hold_sec"]?d["capture_hold_sec"].as<double>():.02;
+ p.capture_hold_s=d["capture_hold_sec"].as<double>();
  p.stand_s=d["stand_duration_sec"].as<double>();p.hold_s=d["hold_transition_sec"].as<double>();
  p.command_timeout_s=d["cmd_vel_timeout_sec"].as<double>();p.sport_timeout_s=d["sport_mode"]["observation_timeout_s"].as<double>();
  p.sport_startup_only=d["sport_mode"]["startup_only"].as<bool>();
  p.lowstate_timeout_s=d["lowstate"]["stale_timeout_s"].as<double>();p.remote_timeout_s=d["remote"]["stale_timeout_s"].as<double>();
  p.arm_timeout_s=d["rars01"]["feedback_timeout_s"].as<double>();
- if(d["rars01"]["require_home_ready_for_leg_takeover"])p.require_arm_home_ready=d["rars01"]["require_home_ready_for_leg_takeover"].as<bool>();
- p.vx_bound=r["manual"]["max_vx"].as<double>();p.vy_bound=r["manual"]["max_vy"].as<double>();p.wz_bound=r["manual"]["max_wz"].as<double>();
- if(r["navigation_command_limits"]){const auto limits=r["navigation_command_limits"];
-  p.navigation_bounds=std::array<double,3>{limits["max_vx"].as<double>(),limits["max_vy"].as<double>(),limits["max_wz"].as<double>()};
- }
- if(r["remote"]["command_limits"]){const auto limits=r["remote"]["command_limits"];
-  p.remote_stick_bounds=std::array<double,3>{limits["max_vx"].as<double>(),limits["max_vy"].as<double>(),limits["max_wz"].as<double>()};
- }
- p.max_command_duration_s=r["manual"]["max_duration_s"].as<double>();p.q_capture_tolerance=r["hold_current_tolerance_rad"].as<double>();
+ p.require_arm_home_ready=d["rars01"]["require_home_ready_for_leg_takeover"].as<bool>();
+ // Compatibility profile may point at the single source, never carry its own values.
+ const auto motion_source=yaml["motion_limits_profile"]?YAML::LoadFile(yaml["motion_limits_profile"].as<std::string>()):yaml;
+ const auto limits=motion_source["motion_limits"],nav=limits["full_navigation_mission"],remote=limits["remote_rl"];
+ p.navigation_bounds=std::array<double,3>{nav["max_linear_speed"].as<double>(),nav["max_linear_speed"].as<double>(),nav["max_wz"].as<double>()};
+ p.remote_stick_bounds=std::array<double,3>{remote["max_vx"].as<double>(),remote["max_vy"].as<double>(),remote["max_wz"].as<double>()};
+ p.remote_deadband=r["remote"]["stick_deadband"].as<double>();
+p.q_capture_tolerance=r["hold_current_tolerance_rad"].as<double>();
  p.deadline_burst_limit=r["deadline_burst_limit"].as<int>();
  p.policy_observation_timeout_s=r["policy_observation_timeout_s"].as<double>();
  {const auto t=r["timing"];
@@ -73,34 +112,57 @@ R3Profile LoadR3Profile(const YAML::Node& yaml) {
   p.sdk_release_timeout_ms=t["sdk_release_timeout_ms"].as<int>();
  }
 
- if(r["lowcmd_discovery_timeout_s"])p.lowcmd_discovery_timeout_s=r["lowcmd_discovery_timeout_s"].as<double>();
- if(r["lowcmd_clear_duration_s"])p.lowcmd_clear_duration_s=r["lowcmd_clear_duration_s"].as<double>();
+ p.lowcmd_discovery_timeout_s=r["lowcmd_discovery_timeout_s"].as<double>();
+ p.lowcmd_clear_duration_s=r["lowcmd_clear_duration_s"].as<double>();
  p.policy_timing_reviewed=r["policy_timing_reviewed"].as<bool>();
  p.gate0_verified=r["gate0_verified"].as<bool>();p.mapping_verified=r["mapping_imu_verified"].as<bool>();
  p.remote_chords_verified=r["remote_chords_verified"].as<bool>();p.robot_supported=r["robot_supported"].as<bool>();
  p.emergency_validated=r["emergency"]["operator_validated"].as<bool>();p.emergency_evidence=r["emergency"]["evidence"].as<std::string>();
  if(r["emergency"]["motor_kd"] && !r["emergency"]["motor_kd"].IsNull())p.emergency_kd=Array12(r["emergency"]["motor_kd"]);
- if(r["controlled_stop"]){const auto x=r["controlled_stop"];
-  if(x["failed_arm_pd_stop_enabled"])p.failed_arm_pd_stop_enabled=x["failed_arm_pd_stop_enabled"].as<bool>();
-  if(x["lie_down_trial"])p.controlled_stop_lie_down_trial=x["lie_down_trial"].as<bool>();
-  if(x["arm_home_timeout_s"])p.arm_home_timeout_s=x["arm_home_timeout_s"].as<double>();
-  if(x["arm_home_settle_s"])p.arm_home_settle_s=x["arm_home_settle_s"].as<double>();
+ {const auto x=r["controlled_stop"];
+  p.failed_arm_pd_stop_enabled=x["failed_arm_pd_stop_enabled"].as<bool>();
+  p.controlled_stop_lie_down_trial=x["lie_down_trial"].as<bool>();
+  p.arm_home_timeout_s=x["arm_home_timeout_s"].as<double>();
+  p.arm_home_settle_s=x["arm_home_settle_s"].as<double>();
  }
- if(r["lie_down"]["timeout_s"])p.lie_down_timeout_s=r["lie_down"]["timeout_s"].as<double>();
- if(r["lie_down"]["reached_tolerance_rad"])p.lie_down_tolerance=r["lie_down"]["reached_tolerance_rad"].as<double>();
- if(r["lie_down"]["settle_s"])p.lie_down_settle_s=r["lie_down"]["settle_s"].as<double>();
+ p.lie_down_timeout_s=r["lie_down"]["timeout_s"].as<double>();
+ p.lie_down_tolerance=r["lie_down"]["reached_tolerance_rad"].as<double>();
+ p.lie_down_settle_s=r["lie_down"]["settle_s"].as<double>();
  p.lie_down_validated=r["lie_down"]["operator_validated"].as<bool>();p.lie_down_s=r["lie_down"]["duration_s"].as<double>();
  if(r["lie_down"]["motor_q"]&&!r["lie_down"]["motor_q"].IsNull())p.lie_down=Array12(r["lie_down"]["motor_q"]);
  return p;
 }
+/**
+ * @brief Construct LowCmdDiscoveryWait from the supplied dependencies and initial configuration.
+ * @param[in] timeout_s Maximum permitted wait or age in seconds.
+ * @param[in] clear_s Time value in seconds used for clear.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ */
 LowCmdDiscoveryWait::LowCmdDiscoveryWait(double timeout_s,double clear_s):timeout_s_(timeout_s),clear_s_(clear_s) {
  if(!std::isfinite(timeout_s)||!std::isfinite(clear_s)||clear_s<=0||timeout_s<=clear_s)
   throw std::invalid_argument("Discovery timeout must exceed positive finite clear duration");
 }
+/**
+ * @brief Clear the current episode state so previous observations cannot complete a new episode.
+ */
 void LowCmdDiscoveryWait::Reset(){active_=false;clear_started_=false;}
+/**
+ * @brief Report elapsed steady-clock seconds since the retained operation timestamp.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The result of `active_?std::chrono::duration<double>(now-started_).count():0`.
+ */
 double LowCmdDiscoveryWait::AgeSeconds(SafetyTime now) const {
  return active_?std::chrono::duration<double>(now-started_).count():0;
 }
+/**
+ * @brief Update this episode from the supplied measurements and return its current decision.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @param[in] sport_released Whether sport released is selected for this operation.
+ * @param[in] publishers Publishers value in the representation given by `size_t publishers`.
+ * @return The `LowCmdWaitResult` result computed from the accepted input values.
+ */
 LowCmdWaitResult LowCmdDiscoveryWait::Update(SafetyTime now,bool sport_released,size_t publishers) {
  if(!active_){active_=true;started_=now;clear_started_=false;}
  if(AgeSeconds(now)>=timeout_s_)return LowCmdWaitResult::TIMEOUT;
@@ -108,8 +170,18 @@ LowCmdWaitResult LowCmdDiscoveryWait::Update(SafetyTime now,bool sport_released,
  if(!clear_started_){clear_started_=true;clear_stamp_=now;}
  return std::chrono::duration<double>(now-clear_stamp_).count()>=clear_s_?LowCmdWaitResult::CLEAR:LowCmdWaitResult::WAITING;
 }
+/**
+ * @brief Construct R3Supervisor from the supplied dependencies and initial configuration.
+ * @param[in] p Controller profile moved into the supervisor. Initializes `profile_`.
+ * @param[in] operation Selected operation profile used to derive the retained capabilities.
+ *   Initializes `operation_`, `capabilities_`.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ */
 R3Supervisor::R3Supervisor(R3Profile p,OperationProfile operation):profile_(std::move(p)),operation_(operation),capabilities_(ResolveOperationCapabilities(operation)) {
  Dispatch(SystemEvent::INITIALIZE,SafetyTime{});
+ if(!std::isfinite(profile_.remote_deadband)||profile_.remote_deadband<0||profile_.remote_deadband>=1)throw std::invalid_argument("Invalid configured stick deadband");
  LowCmdDiscoveryWait validate_discovery(profile_.lowcmd_discovery_timeout_s,profile_.lowcmd_clear_duration_s);
  for(double v:{profile_.policy_result_timeout_s,profile_.policy_inference_timeout_s,profile_.zero_policy_handoff_timeout_s,profile_.pd_handoff_lowstate_timeout_s})
   if(!std::isfinite(v)||v<=0||v>.04)throw std::invalid_argument("Policy/PD watchdog outside (0,40ms] contract");
@@ -123,8 +195,7 @@ R3Supervisor::R3Supervisor(R3Profile p,OperationProfile operation):profile_(std:
  if(!std::isfinite(profile_.policy_observation_timeout_s)||profile_.policy_observation_timeout_s<=0||profile_.policy_observation_timeout_s>.06)
   throw std::invalid_argument("RL observation timeout must be finite in (0, 0.06] seconds");
  for(double v:{profile_.capture_hold_s,profile_.stand_s,profile_.hold_s,profile_.lie_down_s,profile_.sport_timeout_s,profile_.command_timeout_s,
-  profile_.lowstate_timeout_s,profile_.remote_timeout_s,profile_.arm_timeout_s,profile_.vx_bound,profile_.vy_bound,
-  profile_.wz_bound,profile_.max_command_duration_s,profile_.q_capture_tolerance})
+  profile_.lowstate_timeout_s,profile_.remote_timeout_s,profile_.arm_timeout_s,profile_.q_capture_tolerance})
   if(!std::isfinite(v)||v<=0)throw std::invalid_argument("Positive finite commissioning settings required");
  for(double v:{profile_.arm_home_timeout_s,profile_.lie_down_timeout_s,profile_.lie_down_tolerance})
   if(!std::isfinite(v)||v<=0)throw std::invalid_argument("Positive finite controlled-stop criteria required");
@@ -132,16 +203,19 @@ R3Supervisor::R3Supervisor(R3Profile p,OperationProfile operation):profile_(std:
   if(!std::isfinite(v)||v<0)throw std::invalid_argument("Finite nonnegative optional settle required");
  if((profile_.lie_down_validated||profile_.controlled_stop_lie_down_trial)&&profile_.lie_down_timeout_s<profile_.lie_down_s)throw std::invalid_argument("Lie timeout before trajectory completes");
  if(profile_.failed_arm_pd_stop_enabled&&(profile_.lie_down_s!=8.||profile_.lie_down_timeout_s!=12.))throw std::invalid_argument("Failed-arm stop requires agreed 8s trajectory and 12s timeout");
- for(double v:profile_.RemoteBounds())if(!std::isfinite(v)||v<=0||v>.5)throw std::invalid_argument("Remote stick bounds must be finite in (0,0.5]");
- const auto nav_bounds=profile_.NavigationBounds();
- const std::array<double,3> nav_max{.35,.35,.35};
- for(size_t i=0;i<3;++i)if(!std::isfinite(nav_bounds[i])||nav_bounds[i]<=0||nav_bounds[i]>nav_max[i])throw std::invalid_argument("NAV bounds exceed vx/vy 0.35 m/s, wz 0.35 rad/s contract");
- if(profile_.vx_bound>.20||profile_.deadline_burst_limit<1)throw std::invalid_argument("R3 vx bound/valid deadline limit");
+ for(const auto& bounds:{profile_.RemoteBounds(),profile_.NavigationBounds()})
+  for(double value:bounds)if(!std::isfinite(value)||value<=0)
+   throw std::invalid_argument("Motion limits must be finite and positive");
+ if(profile_.deadline_burst_limit<1)throw std::invalid_argument("Invalid deadline burst limit");
  for(float q:profile_.stand)if(!std::isfinite(q)||std::abs(q)>3.5F)throw std::invalid_argument("Stand q outside software contract");
  if(profile_.lie_down)for(float q:*profile_.lie_down)if(!std::isfinite(q)||std::abs(q)>3.5F)throw std::invalid_argument("Invalid lie-down pose");
  if(profile_.emergency_kd)for(float kd:*profile_.emergency_kd)if(!std::isfinite(kd)||kd<=0)throw std::invalid_argument("Invalid damping profile");
  MakeLowCmd(profile_.stand,profile_.kp,profile_.kd);MakeLowCmd(profile_.stand,profile_.rl_kp,profile_.rl_kd);
 }
+/**
+ * @brief Map detailed stop/lie-down phases to the compatibility commissioning state.
+ * @return The `R3State` result computed from the accepted input values.
+ */
 R3State R3Supervisor::state() const {
  switch(phase_) {
  case SystemPhase::ARM_RETURN_HOME:case SystemPhase::ARM_HOME_BLOCKED:case SystemPhase::ARM_HOME_SETTLE:return R3State::RL_ZERO;
@@ -155,7 +229,19 @@ R3State R3Supervisor::state() const {
  default:return static_cast<R3State>(phase_);
  }
 }
+/**
+ * @brief Change the supervisor phase and record its transition time.
+ * @param[in] phase Phase value in the representation given by `R3State phase`.
+ */
 void R3Supervisor::SetPhase(R3State phase){Dispatch(SystemEvent::ADVANCE_PHASE,SafetyTime{},static_cast<SystemPhase>(phase));}
+/**
+ * @brief Apply one system event through the central phase and emergency-admission rules.
+ * @param[in] e E value checked against `SystemEvent`.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @param[in] p P value in the representation given by `SystemPhase p`.
+ * @return The `R3Reply` result computed from the accepted input values.
+ */
 R3Reply R3Supervisor::Dispatch(SystemEvent e,SafetyTime now,SystemPhase p) {
  if(e==SystemEvent::REQUEST_B)return Emergency(now);
  if(fault_&&e!=SystemEvent::ADVANCE_PHASE&&e!=SystemEvent::INITIALIZE&&e!=SystemEvent::DISABLE_OUTPUT&&e!=SystemEvent::OUTPUT_STOPPED)return Fail("central emergency latched");
@@ -192,17 +278,48 @@ R3Reply R3Supervisor::Dispatch(SystemEvent e,SafetyTime now,SystemPhase p) {
  default:return Fail("unknown system event");
  }
 }
+/**
+ * @brief Consume simultaneous operator events in emergency, critical-fault, abort and takeover
+ *   priority order.
+ * @param[in] events Events value in the representation given by `std::span<const SystemEvent>
+ *   events`.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `R3Reply` result computed from the accepted input values.
+ */
 R3Reply R3Supervisor::DispatchEvents(std::span<const SystemEvent> events,SafetyTime now){
  for(auto wanted:{SystemEvent::REQUEST_B,SystemEvent::CRITICAL_FAULT,SystemEvent::REQUEST_X,SystemEvent::REQUEST_A})
   if(std::find(events.begin(),events.end(),wanted)!=events.end())return Dispatch(wanted,now);
  return {true,"no request"};
 }
+/**
+ * @brief Move out pending orchestration requests and clear them so they are dispatched once.
+ * @return The `SystemPortRequests` result computed from the accepted input values.
+ */
 SystemPortRequests R3Supervisor::ConsumePortRequests(){return std::exchange(ports_,{});}
+/**
+ * @brief Record HOME-request admission during controlled stop and initiate the configured fallback
+ *   on rejection.
+ * @param[in] accepted Whether accepted is selected for this operation.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ */
 void R3Supervisor::ArmHomeRequestAccepted(bool accepted,SafetyTime now){
  if(system_state_!=SystemState::CONTROLLED_STOP||!NeedsPolicy())return;
  arm_home_accepted_=accepted;if(!accepted){stop_blocker_="arm_home_request_not_accepted";if(profile_.failed_arm_pd_stop_enabled)BeginFailedArmStop(now);}
 }
+/**
+ * @brief Retain the arm emergency-result diagnostic for subsequent supervision and reporting.
+ * @param[in] detail Detail text used by this operation.
+ */
 void R3Supervisor::ArmEmergencyResult(bool,const std::string& detail){arm_emergency_detail_=detail;}
+/**
+ * @brief Stop handoff ready.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @param[in] capturing_pd Whether capturing pd is selected for this operation.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool R3Supervisor::StopHandoffReady(SafetyTime now,bool capturing_pd) {
  if(fault_||!output_enabled_)return false;
  if(NeedsPolicy()) {
@@ -215,6 +332,14 @@ bool R3Supervisor::StopHandoffReady(SafetyTime now,bool capturing_pd) {
  if(capturing_pd&&!Fresh(now,inputs_.lowstate_stamp,profile_.pd_handoff_lowstate_timeout_s)){Fault("pd_handoff_lowstate_stale",now);return false;}
  return true;
 }
+/**
+ * @brief Invalidate policy work and initiate task cancellation before the configured PD capture
+ *   fallback.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @param[in] from_pd Whether from pd is selected for this operation.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool R3Supervisor::BeginFailedArmStop(SafetyTime now,bool from_pd) {
  if(!profile_.failed_arm_pd_stop_enabled)return false;
  if(from_pd?!PdLiftActive():(!NeedsPolicy()||system_state_!=SystemState::CONTROLLED_STOP))return false;
@@ -225,20 +350,53 @@ bool R3Supervisor::BeginFailedArmStop(SafetyTime now,bool from_pd) {
  stop_blocker_.clear();Dispatch(SystemEvent::ADVANCE_PHASE,now,SystemPhase::CANCEL_TASKS);
  return true;
 }
+/**
+ * @brief Admit the current planned-disable result or retain PD hold with the appropriate failure
+ *   blocker.
+ * @param[in] accepted Whether accepted is selected for this operation.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ */
 void R3Supervisor::ArmPlannedDisableResult(bool accepted,SafetyTime now) {
  if(fault_||!failed_arm_stop_||!pd_hold_confirmed_||planned_disable_accepted_||phase_!=SystemPhase::ARM_DISABLE)return;
  if(!Fresh(now,planned_disable_started_,profile_.arm_home_timeout_s)){stop_blocker_="planned_disable_timeout_pd_hold";Dispatch(SystemEvent::ADVANCE_PHASE,now,SystemPhase::ARM_DISABLE_BLOCKED);return;}
  planned_disable_accepted_=accepted;
  if(!accepted){stop_blocker_="planned_disable_failed_pd_hold";Dispatch(SystemEvent::ADVANCE_PHASE,now,SystemPhase::ARM_DISABLE_BLOCKED);}
 }
+/**
+ * @brief Check that the accepted measurement remains within its configured age limit.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @param[in] stamp Stamp value in the representation given by `SafetyTime stamp`.
+ * @param[in] limit Limit value in the representation given by `double limit`.
+ * @return The result of `age>=0&&age<=limit`.
+ */
 bool R3Supervisor::Fresh(SafetyTime now,SafetyTime stamp,double limit) const {
  const double age=std::chrono::duration<double>(now-stamp).count();return age>=0&&age<=limit;
 }
+/**
+ * @brief Check latched startup Sport release or fresh continuous-release evidence as configured.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool R3Supervisor::Released(SafetyTime now) const {
  if(profile_.sport_startup_only)return sport_release_verified_;
  return seen_&&inputs_.sport==SportMode::RELEASED&&Fresh(now,inputs_.sport_stamp,profile_.sport_timeout_s);
 }
+/**
+ * @brief Build a rejected commissioning reply carrying the supplied diagnostic.
+ * @param[in] message Diagnostic text or incoming middleware message handled by this interface.
+ * @return The `R3Reply` result computed from the accepted input values.
+ */
 R3Reply R3Supervisor::Fail(const std::string& message) const {return {false,message};}
+/**
+ * @brief Collect the currently unsatisfied readiness or authority conditions.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @param[in] physical Whether physical is selected for this operation.
+ * @return Current `b` value.
+ */
 std::vector<std::string> R3Supervisor::Blockers(SafetyTime now,bool physical) const {
  auto b=inputs_.ready.Blockers();std::erase(b,std::string("explicit_output_enable"));
  const bool pd_lift=PdLiftActive();
@@ -274,10 +432,22 @@ std::vector<std::string> R3Supervisor::Blockers(SafetyTime now,bool physical) co
  for(float q:inputs_.measured_q)if(!std::isfinite(q)||std::abs(q)>3.5F){b.emplace_back("invalid_measured_q");break;}
  return b;
 }
+/**
+ * @brief Return readiness admission or a rejected reply containing every current blocker.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `R3Reply` result computed from the accepted input values.
+ */
 R3Reply R3Supervisor::Require(SafetyTime now) const {
  const auto b=Blockers(now);if(b.empty())return {true,"ready"};
  std::ostringstream s;for(const auto& v:b)s<<v<<',';return Fail(s.str());
 }
+/**
+ * @brief Collect degraded future-task readiness warnings while physical output remains admitted.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return Current `result` value.
+ */
 std::vector<std::string> R3Supervisor::PhaseWarnings(SafetyTime now) const {
  std::vector<std::string> result;
  if(!output_enabled_||fault_)return result;
@@ -286,10 +456,32 @@ std::vector<std::string> R3Supervisor::PhaseWarnings(SafetyTime now) const {
  if(PdLiftActive()&&!ArmReadyForRl(now))result.emplace_back("ARM_FEEDBACK_UNAVAILABLE:RL_entry_blocked");
  return result;
 }
+/**
+ * @brief Clear retained velocity and navigation-command activity.
+ */
 void R3Supervisor::Zero(){command_={};navigation_active_=false;have_command_=false;}
+/**
+ * @brief Advance the policy generation so old inference results cannot regain authority.
+ */
 void R3Supervisor::InvalidatePolicyWork(){++policy_generation_;pending_policy_.reset();zero_policy_handoff_started_.reset();}
+/**
+ * @brief Invalidate policy work and capture measured leg pose as both transition start and held
+ *   target.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ */
 void R3Supervisor::Capture(SafetyTime now){InvalidatePolicyWork();start_=inputs_.measured_q;target_=start_;transition_=now;have_policy_=false;}
+/**
+ * @brief Read is active from the current stored state.
+ * @return Current `output_enabled_` value.
+ */
 bool R3Supervisor::IsActive() const {return output_enabled_;}
+/**
+ * @brief Update cached input evidence without granting authority from an old receipt.
+ * @param[in] in In exposing `sport_stamp`, `sport`.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ */
 void R3Supervisor::Observe(const R3Inputs& in,SafetyTime now) {
  inputs_=in;seen_=true;
  // Only initial admission can establish the release latch. No age-based
@@ -308,11 +500,24 @@ void R3Supervisor::Observe(const R3Inputs& in,SafetyTime now) {
   else SetPhase(Released(now)?R3State::SPORT_RELEASE_VERIFIED:R3State::SPORT_RELEASE_REQUIRED);
  }
 }
+/**
+ * @brief Record a fresh operator takeover intent without enabling actuator output.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `R3Reply` result computed from the accepted input values.
+ */
 R3Reply R3Supervisor::Takeover(SafetyTime now) {
  if(fault_||output_enabled_||!seen_||!inputs_.ready.remote_fresh||!Fresh(now,inputs_.remote_stamp,profile_.remote_timeout_s))return Fail("takeover blocked: remote/state");
  if(state()!=R3State::STOCK&&state()!=R3State::DISARMED)return Fail("takeover already requested");
  SetPhase(R3State::TAKEOVER_REQUESTED);return {true,"intent only; no output or Sport switch"};
 }
+/**
+ * @brief Collect profile, physical-readiness and original Sport-evidence blockers for automated
+ *   takeover.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return Current `b` value.
+ */
 std::vector<std::string> R3Supervisor::RemoteSequenceBlockers(SafetyTime now) const {
  auto b=Blockers(now);std::erase(b,std::string("sport_release_not_fresh_verified"));
  if(!capabilities_.physical_leg_output||!capabilities_.allow_sport_release)b.emplace_back("profile_disallows_leg_takeover");
@@ -324,7 +529,16 @@ std::vector<std::string> R3Supervisor::RemoteSequenceBlockers(SafetyTime now) co
  if(capabilities_.allow_rl&&!profile_.policy_timing_reviewed)b.emplace_back("policy_timing_not_reviewed");
  return b;
 }
+/**
+ * @brief Clear automated takeover progress and pending release/hold/readiness-wait state.
+ */
 void R3Supervisor::CancelRemoteSequence(){remote_sequence_=false;release_requested_=false;sequence_hold_started_=false;preoutput_readiness_waiting_=false;}
+/**
+ * @brief Start remote sequence.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `R3Reply` result computed from the accepted input values.
+ */
 R3Reply R3Supervisor::StartRemoteSequence(SafetyTime now) {
  const auto b=RemoteSequenceBlockers(now);
  if(!b.empty()){std::ostringstream out;for(const auto& x:b)out<<x<<',';return Fail(out.str());}
@@ -355,6 +569,13 @@ R3Reply R3Supervisor::StartRemoteSequence(SafetyTime now) {
  remote_sequence_=true;release_requested_=false;sequence_hold_started_=false;
  return {true,"remote sequence: release verified -> current hold -> stand -> PD hold -> RL_ZERO"};
 }
+/**
+ * @brief Choose the next admitted takeover step while preserving readiness, release and settling
+ *   gates.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `R3SequenceAction` result computed from the accepted input values.
+ */
 R3SequenceAction R3Supervisor::RemoteSequenceNext(SafetyTime now) {
  if(!remote_sequence_)return R3SequenceAction::NONE;
  if(fault_){CancelRemoteSequence();return R3SequenceAction::NONE;}
@@ -402,6 +623,13 @@ R3SequenceAction R3Supervisor::RemoteSequenceNext(SafetyTime now) {
  if(state()==R3State::RL_ZERO||state()==R3State::RL_ACTIVE)CancelRemoteSequence();
  return R3SequenceAction::NONE;
 }
+/**
+ * @brief Enable output.
+ * @param[in] enable Whether enable is selected for this operation.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `R3Reply` result computed from the accepted input values.
+ */
 R3Reply R3Supervisor::EnableOutput(bool enable,SafetyTime now) {
  if(enable&&!capabilities_.physical_leg_output)return Fail("profile_disallows_leg_output");
  if(!enable){
@@ -419,6 +647,12 @@ R3Reply R3Supervisor::EnableOutput(bool enable,SafetyTime now) {
  passive_packets_sent_=0;passive_packet_pending_=passive_sequence_complete_=false;
  return {true,"first packet HOLD_CURRENT measured q; no stand/RL"};
 }
+/**
+ * @brief Request the guarded fixed-position hold transition.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `R3Reply` result computed from the accepted input values.
+ */
 R3Reply R3Supervisor::RequestHold(SafetyTime now) {
  if(capabilities_.require_arm_home_for_takeover&&!inputs_.arm_home_ready)return Fail("fixed hold requires HOME; use controlled stop from ACTIVE");
  if(system_state_==SystemState::CONTROLLED_STOP)return Fail("controlled_stop_in_progress");
@@ -426,6 +660,12 @@ R3Reply R3Supervisor::RequestHold(SafetyTime now) {
  auto r=Require(now);if(!r.success)return r;
  Zero();Capture(now);SetPhase(R3State::HOLD_CURRENT);return {true,"capture measured current pose"};
 }
+/**
+ * @brief Request the guarded stand transition using the current measured legs.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `R3Reply` result computed from the accepted input values.
+ */
 R3Reply R3Supervisor::RequestStand(SafetyTime now) {
  if(system_state_==SystemState::CONTROLLED_STOP)return Fail("controlled_stop_in_progress");
  if(!IsActive())return Fail("active custom output required; use A to reacquire from SYSTEM_HOLD");
@@ -434,11 +674,24 @@ R3Reply R3Supervisor::RequestStand(SafetyTime now) {
  auto r=Require(now);if(!r.success)return r;
  Capture(now);Zero();SetPhase(R3State::STAND_TRANSITION);return {true,"linear measured->stand"};
 }
+/**
+ * @brief Require fault-free fresh arm feedback, target and static hold, plus configured HOME
+ *   readiness.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool R3Supervisor::ArmReadyForRl(SafetyTime now) const {
  return !inputs_.arm_fault_confirmed&&inputs_.arm_control_ready&&inputs_.ready.arm_feedback_ready&&inputs_.ready.arm_target_ready&&
   Fresh(now,inputs_.arm_stamp,profile_.arm_timeout_s)&&Fresh(now,inputs_.target_stamp,profile_.arm_timeout_s)&&
   (!profile_.require_arm_home_ready||inputs_.arm_home_ready)&&inputs_.arm_static_hold;
 }
+/**
+ * @brief Request RL operation only after all profile and freshness gates pass.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `R3Reply` result computed from the accepted input values.
+ */
 R3Reply R3Supervisor::RequestRl(SafetyTime now) {
  if(system_state_==SystemState::CONTROLLED_STOP)return Fail("controlled_stop_in_progress");
  if(!IsActive())return Fail("active custom output required; use A to reacquire from SYSTEM_HOLD");
@@ -449,6 +702,12 @@ R3Reply R3Supervisor::RequestRl(SafetyTime now) {
  auto r=Require(now);if(!r.success)return r;
  InvalidatePolicyWork();Zero();reset_policy_=true;have_policy_=false;policy_stamp_=now;SetPhase(R3State::RL_ZERO);return {true,"zero + ResetPolicyState before any inference"};
 }
+/**
+ * @brief Request the approved controlled lie-down sequence.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `R3Reply` result computed from the accepted input values.
+ */
 R3Reply R3Supervisor::RequestLieDown(SafetyTime now) {
  if(system_state_==SystemState::CONTROLLED_STOP)return Fail("controlled_stop_in_progress");
  if(!IsActive())return Fail("active custom output required; use A to reacquire from SYSTEM_HOLD");
@@ -458,6 +717,12 @@ R3Reply R3Supervisor::RequestLieDown(SafetyTime now) {
  if(!profile_.lie_down||!profile_.lie_down_validated)return Fail("no operator-verified lie-down pose");
  Capture(now);Zero();SetPhase(R3State::LIE_DOWN_TRANSITION);return {true,"smooth measured->lie-down"};
 }
+/**
+ * @brief Start the coordinated stop path while retaining the required arm-stop sequencing.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `R3Reply` result computed from the accepted input values.
+ */
 R3Reply R3Supervisor::ControlledAbort(SafetyTime now) {
  CancelRemoteSequence();
  if(system_state_==SystemState::SYSTEM_HOLD&&!output_enabled_&&!fault_)return {true,"already in system hold"};
@@ -495,6 +760,12 @@ R3Reply R3Supervisor::ControlledAbort(SafetyTime now) {
  Zero();arm_hold_request_=true;Capture(now);abort_sequence_=false;SetPhase(R3State::CONTROLLED_ABORT);
  return {true,"takeover interrupted; fixed measured hold"};
 }
+/**
+ * @brief Latch an emergency event and revoke normal operation authority.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `R3Reply` result computed from the accepted input values.
+ */
 R3Reply R3Supervisor::Emergency(SafetyTime now) {
  if(system_state_==SystemState::EMERGENCY_FAULT)return {true,"central emergency already latched"};
  CancelRemoteSequence();++orchestration_generation_;
@@ -511,6 +782,12 @@ R3Reply R3Supervisor::Emergency(SafetyTime now) {
  }
  SetPhase(R3State::EMERGENCY_DAMP);return {true,"latched leg damping; cancel missions; asynchronous validated arm emergency; no recovery"};
 }
+/**
+ * @brief Latch the supplied failure and revoke the affected control authority.
+ * @param[in] why Why text used by this operation.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ */
 void R3Supervisor::Fault(const std::string& why,SafetyTime now) {
  if(fault_)return; // Preserve the first cause; downstream failures are consequences.
  if(!fault_) {
@@ -523,54 +800,90 @@ void R3Supervisor::Fault(const std::string& why,SafetyTime now) {
  InvalidatePolicyWork();CancelRemoteSequence();last_fault_=why;fault_=true;
  Emergency(now);
 }
-R3Reply R3Supervisor::ManualCommand(const std::array<double,3>& cmd,double duration,SafetyTime now) {
- if(system_state_==SystemState::CONTROLLED_STOP)return Fail("controlled_stop_velocity_gate_closed");
- if(cmd!=std::array<double,3>{}&&(!capabilities_.allow_nonzero_velocity||capabilities_.command_source!=CommandSource::REMOTE))return Fail("profile_disallows_manual_velocity");
- if(state()!=R3State::RL_ZERO&&state()!=R3State::RL_ACTIVE)return Fail("manual only from RL_ZERO/RL_ACTIVE");
- auto r=Require(now);if(!r.success)return r;
- int axes=0;for(double v:cmd){if(!std::isfinite(v))return Fail("nonfinite command");axes+=v!=0;}
- if(axes>1||std::abs(cmd[0])>profile_.vx_bound||std::abs(cmd[1])>profile_.vy_bound||std::abs(cmd[2])>profile_.wz_bound||
-    !std::isfinite(duration)||duration<=0||duration>profile_.max_command_duration_s)return Fail("single-axis bounds/duration violated");
- if(axes==0){Zero();Capture(now);SetPhase(R3State::CONTROLLED_ABORT);abort_sequence_=false;return {true,"zero -> controlled hold"};}
- if(state()==R3State::RL_ZERO&&!have_policy_)return Fail("RL_ZERO has no valid policy sample yet");
- if(command_!=cmd)InvalidatePolicyWork();
- command_=cmd;navigation_active_=false;have_command_=true;command_stamp_=now;
- command_end_=now+std::chrono::duration_cast<SafetyClock::duration>(std::chrono::duration<double>(duration));
- SetPhase(R3State::RL_ACTIVE);return {true,"bounded one-axis deadman command"};
+/**
+ * @brief Handle an expired movement command without reusing its previous permission.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `R3Reply` result computed from the accepted input values.
+ */
+R3Reply R3Supervisor::CommandTimeout(SafetyTime now) {
+ if(!NeedsPolicy())return Fail("velocity timeout outside RL");
+ const auto ready=Require(now);if(!ready.success)return ready;
+ Zero();Capture(now);SetPhase(R3State::CONTROLLED_ABORT);abort_sequence_=false;
+ return {true,"velocity timeout -> controlled hold"};
 }
+/**
+ * @brief Renew the operator hold-to-run evidence at the supplied control time.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ */
 void R3Supervisor::RenewDeadman(SafetyTime now) {
  if(state()==R3State::RL_ACTIVE && have_command_ && now>=command_stamp_)command_stamp_=now;
 }
+/**
+ * @brief Map valid remote sticks through deadband and configured forward/lateral/yaw bounds.
+ * @param[in] r R exposing `remote_valid`, `ly`, `rx`, `lx`.
+ * @param[in] p P exposing `remote_deadband`, `RemoteBounds`.
+ * @return The computed values in the declared result-container order.
+ */
 std::array<double,3> RemoteStickCommand(const RemoteStatus& r,const R3Profile& p) {
  if(!r.remote_valid)return {};
  // Existing workshop sim controller: vx=ly, vy=-rx, wz=-lx.
- auto axis=[](double v,double limit){return std::isfinite(v)&&std::abs(v)>.01?std::clamp(v,-1.,1.)*limit:0.;};
+ auto axis=[&p](double v,double limit){return std::isfinite(v)&&std::abs(v)>p.remote_deadband?std::clamp(v,-1.,1.)*limit:0.;};
  const auto bounds=p.RemoteBounds();
  return {axis(r.ly,bounds[0]),axis(-r.rx,bounds[1]),axis(-r.lx,bounds[2])};
 }
+/**
+ * @brief Submit a remote-sourced velocity command through the common command-admission gates.
+ * @param[in] cmd Cmd elements in the ordering required by the declared container type.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The result of `VelocityCommand(cmd,now,false)`.
+ */
 R3Reply R3Supervisor::RemoteTestCommand(const std::array<double,3>& cmd,SafetyTime now) {return VelocityCommand(cmd,now,false);}
+/**
+ * @brief Submit a navigation velocity command, substituting zero while navigation readiness is
+ *   unavailable.
+ * @param[in] cmd Cmd elements in the ordering required by the declared container type.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `R3Reply` result computed from the accepted input values.
+ */
 R3Reply R3Supervisor::NavigationCommand(const std::array<double,3>& cmd,SafetyTime now) {return VelocityCommand(capabilities_.command_source==CommandSource::NAVIGATION&&!inputs_.navigation_ready?std::array<double,3>{}:cmd,now,true);}
+/**
+ * @brief Admit finite bounded velocity only for the allowed source and active policy phase.
+ * @param[in] cmd Cmd elements in the ordering required by the declared container type.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @param[in] navigation Whether navigation is selected for this operation.
+ * @return The `R3Reply` result computed from the accepted input values.
+ */
 R3Reply R3Supervisor::VelocityCommand(const std::array<double,3>& cmd,SafetyTime now,bool navigation) {
  if(system_state_==SystemState::CONTROLLED_STOP)return Fail("controlled_stop_velocity_gate_closed");
  if(cmd!=std::array<double,3>{}&&(!capabilities_.allow_nonzero_velocity||
     capabilities_.command_source!=(navigation?CommandSource::NAVIGATION:CommandSource::REMOTE)))return Fail("profile_disallows_command_source");
- if(!NeedsPolicy())return Fail("remote test requires RL_ZERO/RL_ACTIVE");
+ if(!NeedsPolicy())return Fail("velocity command requires RL_ZERO/RL_ACTIVE");
  const auto ready=Require(now);if(!ready.success)return ready;
- for(double v:cmd)if(!std::isfinite(v))return Fail("nonfinite remote test command");
+ for(double v:cmd)if(!std::isfinite(v))return Fail("nonfinite velocity command");
  const auto bounds=navigation?profile_.NavigationBounds():profile_.RemoteBounds();
  if(std::abs(cmd[0])>bounds[0]||std::abs(cmd[1])>bounds[1]||std::abs(cmd[2])>bounds[2])
-  return Fail("remote test bounds violated");
+  return Fail("configured velocity bounds violated");
  const bool moving=cmd!=std::array<double,3>{};
- if(moving&&!have_policy_)return Fail("remote test awaits valid zero policy sample");
+ if(moving&&!have_policy_)return Fail("velocity command awaits valid zero policy sample");
  // A velocity sample belongs to the next inference snapshot, not a new
  // control session. IO may update it while the previous snapshot is running.
  // X/B/ownership changes still invalidate tickets through their own paths.
  if(command_!=cmd&&!moving)InvalidatePolicyWork(); // revoke an in-flight moving snapshot on stop
  command_=cmd;navigation_active_=navigation&&moving;have_command_=moving;command_stamp_=now;
- command_end_=now+std::chrono::duration_cast<SafetyClock::duration>(std::chrono::duration<double>(profile_.max_command_duration_s));
  SetPhase(moving?R3State::RL_ACTIVE:R3State::RL_ZERO);
  return {true,moving?(navigation?"bounded navigation command":"bounded workshop sticks"):"zero velocity: RL_ZERO"};
 }
+/**
+ * @brief Capture the current observation and generation for one policy evaluation.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The available value, or an empty optional when the required result is not available.
+ */
 std::optional<PolicyTicket> R3Supervisor::BeginPolicy(SafetyTime now) {
  if(!NeedsPolicy()||fault_||!output_enabled_||pending_policy_)return std::nullopt;
  if(reset_policy_){Fault("policy_reset_not_consumed",now);return std::nullopt;}
@@ -582,28 +895,74 @@ std::optional<PolicyTicket> R3Supervisor::BeginPolicy(SafetyTime now) {
  pending_policy_=PolicyTicket{++next_policy_id_,policy_generation_,now,observation,inputs_.arm_stamp,inputs_.target_stamp};
  return pending_policy_;
 }
+/**
+ * @brief Require a ticket to match the pending work identity, generation and original observation
+ *   timestamps.
+ * @param[in] ticket Ticket exposing `id`, `generation`, `started`, `observation_stamp`,
+ *   `arm_stamp`.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool R3Supervisor::CurrentPolicy(const PolicyTicket& ticket) const {
  return pending_policy_&&ticket.id==pending_policy_->id&&ticket.generation==policy_generation_&&
   ticket.generation==pending_policy_->generation&&ticket.started==pending_policy_->started&&
   ticket.observation_stamp==pending_policy_->observation_stamp&&ticket.arm_stamp==pending_policy_->arm_stamp&&
   ticket.target_stamp==pending_policy_->target_stamp&&NeedsPolicy()&&!fault_&&output_enabled_;
 }
+/**
+ * @brief Report seconds since the accepted policy result, retaining the captured value after a
+ *   fault.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `double` result computed from the accepted input values.
+ */
 double R3Supervisor::PolicyAgeSeconds(SafetyTime now) const {
  if(fault_)return fault_policy_age_s_;
  return have_policy_?std::chrono::duration<double>(now-policy_stamp_).count():-1;
 }
+/**
+ * @brief Report seconds since pending inference began, retaining the captured value after a fault.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `double` result computed from the accepted input values.
+ */
 double R3Supervisor::PolicyInferenceAgeSeconds(SafetyTime now) const {
  if(fault_)return fault_inference_age_s_;
  return pending_policy_?std::chrono::duration<double>(now-pending_policy_->started).count():-1;
 }
+/**
+ * @brief Report age of the observation that produced the accepted policy result, including fault
+ *   capture.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `double` result computed from the accepted input values.
+ */
 double R3Supervisor::PolicyObservationAgeSeconds(SafetyTime now) const {
  if(fault_)return fault_observation_age_s_;
  return have_policy_?std::chrono::duration<double>(now-policy_observation_stamp_).count():-1;
 }
+/**
+ * @brief Reject failed inference work and enter the policy failure path.
+ * @param[in] ticket Ticket value in the representation given by `const PolicyTicket& ticket`.
+ * @param[in] reason Diagnostic reason identifying why the operation is rejected, stopped or
+ *   invalidated.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool R3Supervisor::PolicyFailed(const PolicyTicket& ticket,const std::string& reason,SafetyTime now) {
  if(!CurrentPolicy(ticket)){++rejected_policy_results_;return false;}
  Fault(reason,now);return true;
 }
+/**
+ * @brief Admit a policy result only for the current observation and authority generation.
+ * @param[in] ticket Ticket exposing `started`, `observation_stamp`, `arm_stamp`, `target_stamp`.
+ * @param[in] q Joint or motor position values in radians, in the order and coordinates declared by
+ *   the interface.
+ * @param[in] ms Ms value checked against `profile_.policy_deadline_ms`.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool R3Supervisor::PolicyResult(const PolicyTicket& ticket,const std::array<float,12>& q,double ms,SafetyTime now) {
  if(!CurrentPolicy(ticket)){++rejected_policy_results_;return false;}
  if(!std::isfinite(ms)||ms<0||now<ticket.started){Fault("invalid_policy_timing",now);return false;}
@@ -625,8 +984,22 @@ bool R3Supervisor::PolicyResult(const PolicyTicket& ticket,const std::array<floa
  zero_policy_handoff_started_.reset();
  policy_q_=q;policy_stamp_=now;policy_observation_stamp_=ticket.observation_stamp;have_policy_=true;return true;
 }
+/**
+ * @brief Read consume policy reset from the current stored state.
+ * @return The result of `std::exchange(reset_policy_,false)`.
+ */
 bool R3Supervisor::ConsumePolicyReset(){return std::exchange(reset_policy_,false);}
+/**
+ * @brief Read consume arm hold request from the current stored state.
+ * @return The result of `std::exchange(arm_hold_request_,false)`.
+ */
 bool R3Supervisor::ConsumeArmHoldRequest(){return std::exchange(arm_hold_request_,false);}
+/**
+ * @brief Advance the current control state using the supplied time and accepted input evidence.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The available value, or an empty optional when the required result is not available.
+ */
 std::optional<unitree_go::msg::LowCmd> R3Supervisor::Tick(SafetyTime now) {
  if(!output_enabled_)return std::nullopt;
  if(state()==R3State::EMERGENCY_DAMP) {
@@ -645,7 +1018,7 @@ std::optional<unitree_go::msg::LowCmd> R3Supervisor::Tick(SafetyTime now) {
   }
   passive_packet_pending_=true;return MakePassiveLowCmd();
  }
- if(system_state_==SystemState::ACTIVE&&state()==R3State::RL_ACTIVE&&(!have_command_||!Fresh(now,command_stamp_,profile_.command_timeout_s)||now>=command_end_)) {
+ if(system_state_==SystemState::ACTIVE&&state()==R3State::RL_ACTIVE&&(!have_command_||!Fresh(now,command_stamp_,profile_.command_timeout_s))) {
   Zero();Capture(now);abort_sequence_=false;SetPhase(R3State::CONTROLLED_ABORT);
  }
  if(failed_arm_stop_&&phase_==SystemPhase::CANCEL_TASKS) {
@@ -776,6 +1149,13 @@ std::optional<unitree_go::msg::LowCmd> R3Supervisor::Tick(SafetyTime now) {
  }
  return MakeLowCmd(target_,profile_.kp,profile_.kd);
 }
+/**
+ * @brief Decide whether this packet is permitted by the current supervisor state.
+ * @param[in] cmd Cmd exposing `motor_cmd`.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool R3Supervisor::AllowsPacket(const unitree_go::msg::LowCmd& cmd,SafetyTime now) const {
  if(!output_enabled_||!Released(now))return false;
  if(state()!=R3State::EMERGENCY_DAMP&&!Require(now).success)return false;
@@ -794,6 +1174,12 @@ bool R3Supervisor::AllowsPacket(const unitree_go::msg::LowCmd& cmd,SafetyTime no
   else if(kp[i]!=expect_kp[i]||kd[i]!=expect_kd[i])return false;
  }return true;
 }
+/**
+ * @brief Record a successfully published command and advance bounded shutdown accounting.
+ * @param[in] packet Packet exposing `motor_cmd`.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ */
 void R3Supervisor::NotifyPacketPublished(const unitree_go::msg::LowCmd& packet,SafetyTime now) {
  if(failed_arm_stop_&&phase_==SystemPhase::PD_CAPTURE&&output_enabled_&&!fault_&&!pd_packet_published_&&
     SerializeLowCmd(packet)==SerializeLowCmd(MakeLowCmd(target_,profile_.kp,profile_.kd)))pd_packet_published_=now;
@@ -804,6 +1190,9 @@ void R3Supervisor::NotifyPacketPublished(const unitree_go::msg::LowCmd& packet,S
   if(!Fresh(now,passive_started_,profile_.passive_timeout_s))Fault("passive_transition_timeout",now);
  }else if(output_enabled_&&packet.motor_cmd[0].mode==1)last_commanded_leg_mode_=1;
 }
+/**
+ * @brief Record explicit confirmation that the command output path has stopped.
+ */
 void R3Supervisor::ConfirmOutputStopped() {
  if(output_enabled_)return;output_stopped_=true;
  if(!fault_) {
@@ -812,23 +1201,50 @@ void R3Supervisor::ConfirmOutputStopped() {
   else if(phase_!=SystemPhase::LIE_DOWN_HOLD)SetPhase(R3State::DISARMED);
  }
 }
+/**
+ * @brief Request the guarded handoff back to the stock controller.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `R3Reply` result computed from the accepted input values.
+ */
 R3Reply R3Supervisor::RequestReturnToStock(SafetyTime now) {
  if(output_enabled_||!output_stopped_)return Fail("stop and remove LowCmd publisher first");
  if(!seen_||!inputs_.ready.lowstate_fresh||!inputs_.ready.motor_state_valid||!Fresh(now,inputs_.lowstate_stamp,profile_.lowstate_timeout_s)||!profile_.lie_down||!profile_.lie_down_validated)return Fail("fresh lying pose confirmation required");
  for(int i=0;i<12;++i)if(!std::isfinite(inputs_.measured_q[i])||std::abs(inputs_.measured_q[i]-(*profile_.lie_down)[i])>profile_.q_capture_tolerance)return Fail("robot not confirmed lying");
  SetPhase(R3State::RETURN_TO_STOCK);return {true,"separate SDK enable still requires operator gate"};
 }
+/**
+ * @brief Accept measured evidence of the stock-controller handoff.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ */
 void R3Supervisor::ConfirmStockObserved(SafetyTime now) {
  if(state()==R3State::RETURN_TO_STOCK&&output_stopped_&&!output_enabled_&&inputs_.sport==SportMode::ACTIVE&&Fresh(now,inputs_.sport_stamp,profile_.sport_timeout_s)) {
   SetPhase(R3State::STOCK); // fault_ remains latched; no re-arm in this session.
  }
 }
+/**
+ * @brief Construct R3RemoteCommands from the supplied dependencies and initial configuration.
+ * @param[in] abort Abort elements in the ordering required by the declared container type.
+ * @param[in] emergency Emergency elements in the ordering required by the declared container type.
+ * @param[in] hold Required chord-hold duration retained by the remote-command tracker.
+ *   Initializes `remote_`, `hold_s_`.
+ * @param[in] stale Remote-input freshness timeout retained by the tracker. Initializes `remote_`,
+ *   `stale_s_`.
+ * @throws std::invalid_argument when its explicit validation or runtime guard fails.
+ */
 R3RemoteCommands::R3RemoteCommands(std::vector<std::string> abort,std::vector<std::string> emergency,double hold,double stale)
  :remote_(hold,stale),hold_s_(hold),stale_s_(stale) {
  abort_.mask=Chord(abort);emergency_.mask=Chord(emergency);
  if(abort_.mask==0||emergency_.mask==0||abort_.mask==emergency_.mask||abort_.mask==takeover_button_mask||emergency_.mask==takeover_button_mask)
   throw std::invalid_argument("Distinct nonempty operator chords required");
 }
+/**
+ * @brief Validate and retain a newly received input while preserving ordering information.
+ * @param[in] raw Raw value in the representation given by `std::span<const uint8_t> raw`.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ */
 void R3RemoteCommands::Receive(std::span<const uint8_t> raw,SafetyTime now) {
  const double gap=std::chrono::duration<double>(now-received_).count();
  if(seen_&&(gap<0||gap>stale_s_)){abort_.holding=false;emergency_.holding=false;}
@@ -840,11 +1256,24 @@ void R3RemoteCommands::Receive(std::span<const uint8_t> raw,SafetyTime now) {
   else if(!e->holding&&!e->fired){e->holding=true;e->began=now;}
  }
 }
+/**
+ * @brief Consume a held remote-button edge once its duration qualifies and its input remains valid.
+ * @param[in,out] e E exposing `holding`, `fired`, `began`.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return True when the documented check or admission condition holds; false otherwise.
+ */
 bool R3RemoteCommands::EdgeEvent(Edge& e,SafetyTime now) {
  if(!remote_.status().remote_valid){e.holding=false;return false;}
  if(e.holding&&!e.fired&&std::chrono::duration<double>(now-e.began).count()>=hold_s_){e.fired=true;e.holding=false;return true;}
  return false;
 }
+/**
+ * @brief Consume qualified remote edges once, giving emergency priority over abort and takeover.
+ * @param[in] now Current control time; use the same monotonic clock domain as the retained
+ *   timestamps.
+ * @return The `R3RemoteEvent` result computed from the accepted input values.
+ */
 R3RemoteEvent R3RemoteCommands::Poll(SafetyTime now) {
  const bool takeover=remote_.Poll(now);
  const bool abort=EdgeEvent(abort_,now),emergency=EdgeEvent(emergency_,now);

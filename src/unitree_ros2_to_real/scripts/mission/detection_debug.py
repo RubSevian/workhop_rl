@@ -1,3 +1,5 @@
+## @file detection_debug.py
+# @brief Bounded best-effort image diagnostics; never grants motion authority.
 """Bounded best-effort image diagnostics; never grants motion authority."""
 import json
 from pathlib import Path
@@ -7,7 +9,11 @@ import time
 from .leg_plan_trace import diagnostic_json
 
 
+## @brief Persist bounded target-detection diagnostics asynchronously without influencing motion admission.
 class DetectionDebug:
+    ## @brief Create the bounded detection-image writer and optional archive destinations.
+    # @param directory Directory for bounded asynchronous diagnostics or cached geometry.
+    # @param archive Whether saved detection diagnostics also receive timestamped archive copies.
     def __init__(self, directory, archive=True):
         self.root=Path(directory);self.archive=archive
         self.directory=self.root/(str(time.time_ns()) if archive else "live")
@@ -15,12 +21,17 @@ class DetectionDebug:
         self.thread=threading.Thread(target=self._write,daemon=True,name='detection-images')
         self.thread.start()
 
+    ## @brief Queue the latest image/provenance record without blocking the detection producer.
+    # @param image Diagnostic image copied or queued for asynchronous output.
+    # @param metadata Diagnostic provenance attached to the measured snapshot.
     def submit(self, image, metadata):
         if self.closed or image is None:return
         try:self.queue.put_nowait((image.copy(),dict(metadata)))
         except queue.Full:self.dropped+=1
         except Exception as error:self.error=str(error)
 
+    ## @brief Save queued detection images and metadata while retaining diagnostic I/O failures.
+    # @throws OSError when `JPEG write failed`.
     def _write(self):
         try:
             import cv2
@@ -56,6 +67,7 @@ class DetectionDebug:
                 temp=self.root/'latest.tmp';temp.write_text(json.dumps(meta,ensure_ascii=False,default=diagnostic_json));temp.replace(self.root/'latest.json')
         except Exception as error:self.error=str(error)
 
+    ## @brief Release the resources owned by this component and stop its background work.
     def close(self):
         self.closed=True
         try:self.queue.put_nowait(None)

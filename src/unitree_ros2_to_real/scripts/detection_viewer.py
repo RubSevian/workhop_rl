@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file detection_viewer.py
+# @brief Read-only YOLO + GraspNet viewer. No ROS, camera or motor access.
 """Read-only YOLO + GraspNet viewer. No ROS, camera or motor access."""
 import argparse
 import json
@@ -10,6 +12,7 @@ from tkinter import ttk
 from PIL import Image, ImageTk
 
 
+## @brief Open the diagnostic YOLO/GraspNet image viewer from saved files and poll for new snapshots.
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory',type=Path,default=Path(os.environ.get('SIM2REAL_RUNTIME_DIR',str(Path.cwd()/'.local/state')))/'detection_debug')
@@ -80,6 +83,7 @@ def main():
     arm_stamp=None;arm_data=None;arm_rendered=None
     last=None;original=None;last_size=None;snapshot=None;grasp_stamp=None;rendered=None
 
+    ## @brief Refresh the viewer from saved observations rather than opening camera/motor interfaces.
     def refresh():
         nonlocal last,original,last_size,snapshot,grasp_stamp,rendered
         nonlocal arm_stamp,arm_data,arm_rendered,arm_ax

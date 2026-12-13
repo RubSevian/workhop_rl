@@ -1,3 +1,5 @@
+## @file gripper_width_parity_test.py
+# @brief Check native owner linkage math against the existing Python geometry.
 """Check native owner linkage math against the existing Python geometry."""
 from pathlib import Path
 import subprocess,sys

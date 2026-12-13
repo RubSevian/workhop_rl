@@ -1,12 +1,26 @@
+/**
+ * @file policy_thread.hpp
+ * @brief Policy thread interfaces, state and value helpers.
+ */
 #pragma once
 #include <ATen/Parallel.h>
 #include <omp.h>
 #include <stdexcept>
 
 namespace sim2real {
+/**
+ * @brief Policy thread settings state and value representation used by this component.
+ */
 struct PolicyThreadSettings { int openmp_max, interop; };
 // Supported ATen thread-initialization API. The constructor's setter records
 // the process setting; each new executor thread must install its OpenMP ICV.
+/**
+ * @brief Supported ATen thread-initialization API.
+ *
+ * @details Supported ATen thread-initialization API. The constructor's setter records the process
+ *   setting; each new executor thread must install its OpenMP ICV.
+ * @return Current `settings` value.
+ */
 inline const PolicyThreadSettings& InitializePolicyThread() {
   thread_local const PolicyThreadSettings settings=[] {
     at::init_num_threads();

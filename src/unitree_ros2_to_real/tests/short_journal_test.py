@@ -1,3 +1,5 @@
+## @file short_journal_test.py
+# @brief Short event journal without ROS, devices, image payloads or mission effects.
 """Short event journal without ROS, devices, image payloads or mission effects."""
 import json
 import os
@@ -11,7 +13,10 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from mission.short_journal import ShortJournal,compute_summary,make_short_journal
 
 
+## @brief Check short journal contracts, including factory uses configured state directory, ten thousand
+#   unchanged statuses write one transition, failed ik summary is bounded and preserves identity and stages.
 class Tests(unittest.TestCase):
+    ## @brief Verify that factory uses configured state directory.
     def test_factory_uses_configured_state_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
@@ -21,6 +26,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(journal.path.parent,root/'state/short_journal')
             self.assertFalse((root/'workspace/runtime').exists())
 
+    ## @brief Verify that ten thousand unchanged statuses write one transition.
     def test_ten_thousand_unchanged_statuses_write_one_transition(self):
         with tempfile.TemporaryDirectory() as directory:
             journal=ShortJournal(directory,'mission','test')
@@ -37,6 +43,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(rows[0]['pending']['operation'],'grasp_plan')
             self.assertLess(journal.path.stat().st_size,3000)
 
+    ## @brief Verify that failed ik summary is bounded and preserves identity and stages.
     def test_failed_ik_summary_is_bounded_and_preserves_identity_and_stages(self):
         metrics=dict(last_scene_rejection={'selection':{'body_ns':100,'arm_ns':160,'skew_s':.06}},elapsed_s=2.,ik_summary=dict(calls=70),grasp_filter_counts=dict(after_bbox=20,after_nms=2,selected_candidate=None),
             ik_calls=[dict(success=False,candidate='rank=1 flip=0',stage='pregrasp',waypoint=0,
@@ -60,6 +67,7 @@ class Tests(unittest.TestCase):
             self.assertNotIn('giant_raw_array',summary)
             self.assertEqual(summary['filter_counts']['after_nms'],2)
 
+    ## @brief Verify that nonfinite diagnostics and disk cap do not break writer.
     def test_nonfinite_diagnostics_and_disk_cap_do_not_break_writer(self):
         with tempfile.TemporaryDirectory() as directory:
             journal=ShortJournal(directory,'test','finite')
@@ -70,6 +78,7 @@ class Tests(unittest.TestCase):
             self.assertTrue(capped.limit_reached);self.assertLessEqual(capped.path.stat().st_size,100)
             self.assertFalse(capped.error)
 
+    ## @brief Verify that disabled factory creates no directory and bad path is diagnostic.
     def test_disabled_factory_creates_no_directory_and_bad_path_is_diagnostic(self):
         with tempfile.TemporaryDirectory() as directory:
             self.assertIsNone(make_short_journal(dict(execution=dict(short_journal_enabled=False)),directory,'test','session'))

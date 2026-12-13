@@ -1,3 +1,5 @@
+## @file approved_motion.py
+# @brief Reverse a previously checked segment; never solve IK or renew approval time.
 """Reverse a previously checked segment; never solve IK or renew approval time."""
 import copy
 import numpy as np
@@ -5,6 +7,18 @@ from .scene import distance
 from .gripper_measurement import gripper_start_error, closed_zero, empty_at_closed_stop
 
 
+## @brief Reverse an already checked trajectory segment without solving new IK or refreshing approval time.
+# @param segment Previously checked motion segment eligible for the stated reverse/release operation.
+# @param current Current measured joint configuration or retained observation.
+# @param cfg Validated mission configuration containing the limits and operation settings used here. Reads
+#   `frames`, `collision`, `execution`.
+# @param known_empty Measured confirmation that release/reverse planning carries no object.
+# @return The computed or retained `result` value.
+# @throws ValueError when `REVERSE_OBJECT_HOLD_UNKNOWN`.
+# @throws ValueError when `REVERSE_APPROVAL_MISSING`.
+# @throws ValueError when `REVERSE_PATH_INVALID`.
+# @throws ValueError when `REVERSE_SCENE_PROVENANCE_MISSING`.
+# @throws ValueError when `REVERSE_EPOCH_CHANGED`.
 def reverse_segment(segment, current, cfg, *, known_empty):
     if not known_empty:raise ValueError('REVERSE_OBJECT_HOLD_UNKNOWN')
     if segment.get('collision_checked') is not True or segment.get('payload_checked') is not False:
@@ -25,7 +39,7 @@ def reverse_segment(segment, current, cfg, *, known_empty):
     if pe>cfg['frames']['continuity_translation_m'] or re>cfg['frames']['continuity_rotation_rad']:
         raise ValueError('REVERSE_BODY_DISCONTINUITY')
     error=np.abs(np.asarray(current['q7'])-points[-1])
-    error[6]=gripper_start_error(current['q7'][6],points[-1,6],cfg['collision'].get('gripper_closed_measurement_tolerance_rad',0.))
+    error[6]=gripper_start_error(current['q7'][6],points[-1,6],cfg['collision']['gripper_closed_measurement_tolerance_rad'])
     if np.max(error)>cfg['execution']['start_tolerance_rad']+1e-9:
         raise ValueError('REVERSE_START_CHANGED')
     result=copy.deepcopy(segment)
@@ -37,6 +51,21 @@ def reverse_segment(segment, current, cfg, *, known_empty):
     return result
 
 
+## @brief Construct a release at the checked approach endpoint after measured closed-stop confirmation.
+# @param segment Previously checked motion segment eligible for the stated reverse/release operation.
+# @param current Current measured joint configuration or retained observation.
+# @param cfg Validated mission configuration containing the limits and operation settings used here. Reads
+#   `collision`, `execution`.
+# @param open_angle Requested gripper opening linkage angle in radians.
+# @param rate Joint command/sample rate in Hz.
+# @param velocity Configured joint speed limits in rad/s.
+# @param owner Measured arm-owner status, including feedback validity, sessions and grip evidence.
+# @return The computed or retained `validated` value.
+# @throws ValueError when `RETRY_RELEASE_EMPTY_UNCONFIRMED`.
+# @throws ValueError when `RETRY_OPEN_APPROXIMATION_MISSING`.
+# @throws ValueError when `REVERSE_PATH_INVALID`.
+# @throws ValueError when `RETRY_OPEN_ORIGINAL_TARGET_MISMATCH`.
+# @throws ValueError when `RETRY_RELEASE_RATE_INVALID`.
 def release_for_retry(segment, current, cfg, *, open_angle, rate, velocity, owner):
     """Open at the checked approach endpoint after confirmation at the closed stop."""
     if not empty_at_closed_stop(owner):raise ValueError('RETRY_RELEASE_EMPTY_UNCONFIRMED')
@@ -50,7 +79,7 @@ def release_for_retry(segment, current, cfg, *, open_angle, rate, velocity, owne
     validated=reverse_segment(segment,check,cfg,known_empty=True)
     if not np.isfinite(rate) or not np.isfinite(velocity) or rate<=0 or velocity<=0:raise ValueError('RETRY_RELEASE_RATE_INVALID')
     start=np.array(current['q7'],dtype=float,copy=True)
-    band=cfg['collision'].get('gripper_closed_measurement_tolerance_rad',0.)
+    band=cfg['collision']['gripper_closed_measurement_tolerance_rad']
     if closed_zero(start[6],band)!=0.:raise ValueError('RETRY_RELEASE_EMPTY_UNCONFIRMED')
     start[6]=0.
     # Same quintic blend as Planning.samples; peak derivative is 1.875.

@@ -1,3 +1,5 @@
+## @file navigation_continuation_mission_test.py
+# @brief Mission state integration for retained FAR goals; no hardware or ROS init.
 """Mission state integration for retained FAR goals; no hardware or ROS init."""
 import copy
 import sys
@@ -7,13 +9,20 @@ sys.path.insert(0,str(Path(__file__).parent))
 from first_grasp_mission_test import Fixture
 
 
+## @brief Check navigation continuation mission contracts, including pending states do not cancel or begin
+#   arm work, expired continuation has explicit reason, navigation success cannot bypass deadline.
 class MissionContinuationTests(unittest.TestCase):
+    ## @brief Supply the synthetic outbound behavior used by this regression fixture; delegates to
+    #   `Fixture`.
+    # @param state Measured or synthetic component state supplied to the stated validation/projection path.
+    # @return The computed or retained `f` value.
     def outbound(self,state='REPLANNING'):
         f=Fixture();f.tick();self.assertEqual(f.m.state,'WAIT_GOAL')
         f.nav['goal']=dict(revision=1,stamp_ns=int((f.now+.01)*1e9),state=state)
         f.tick(False);self.assertEqual(f.m.state,'NAVIGATING')
         return f
 
+    ## @brief Verify that pending states do not cancel or begin arm work.
     def test_pending_states_do_not_cancel_or_begin_arm_work(self):
         f=self.outbound()
         for state in ('REPLANNING','ACTIVE','ARRIVAL_CONFIRMING','REPLANNING','ACTIVE'):
@@ -24,12 +33,14 @@ class MissionContinuationTests(unittest.TestCase):
         f.nav['goal']['state']='SUCCEEDED';f.tick(False)
         self.assertEqual(f.m.state,'BASE_SETTLE')
 
+    ## @brief Verify that expired continuation has explicit reason.
     def test_expired_continuation_has_explicit_reason(self):
         for state in ('CONTINUATION_NOT_FOUND','ARRIVAL_NOT_CONFIRMED','REPEATED_ATTEMPT','PROGRESS_HISTORY_EXHAUSTED'):
             f=self.outbound();f.nav['goal']['state']=state;f.tick(False)
             self.assertEqual(f.m.state,'CANCELLED')
             self.assertEqual(f.m.reason,'NAV_'+state)
 
+    ## @brief Verify that navigation success cannot bypass deadline.
     def test_navigation_success_cannot_bypass_deadline(self):
         for limit,elapsed,expected in ((1.,2.,'BLOCKED'),(1.,1.,'BASE_SETTLE'),(None,100.,'BASE_SETTLE')):
             with self.subTest(limit=limit,elapsed=elapsed):
@@ -43,6 +54,7 @@ class MissionContinuationTests(unittest.TestCase):
                     self.assertEqual(f.m.reason,'NAV_TIMEOUT')
                     self.assertEqual([kind for kind,_ in effects],['cancel'])
 
+    ## @brief Verify that navigation failure identity and authority keep priority.
     def test_navigation_failure_identity_and_authority_keep_priority(self):
         for cause,reason in (('failure','NAV_FAILED'),('goal','GOAL_REPLACED'),('authority','R3_AUTHORITY_REVOKED')):
             with self.subTest(cause=cause):
@@ -54,6 +66,7 @@ class MissionContinuationTests(unittest.TestCase):
                 self.assertEqual(f.m.reason,reason)
                 self.assertEqual([kind for kind,_ in effects],['cancel'])
 
+    ## @brief Verify that replaced goal and cancel still win.
     def test_replaced_goal_and_cancel_still_win(self):
         f=self.outbound();f.nav['goal']['revision']=2;f.tick(False)
         self.assertEqual(f.m.reason,'GOAL_REPLACED')
@@ -61,6 +74,7 @@ class MissionContinuationTests(unittest.TestCase):
         f.nav['goal']['state']='ACTIVE';f.tick(False)
         self.assertEqual(f.m.state,'CANCELLED')
 
+    ## @brief Verify that return navigation accepts same intermediate states.
     def test_return_navigation_accepts_same_intermediate_states(self):
         completed=Fixture();self.assertEqual(completed.run(),'GRASP_PRESUMED_SUCCESS')
         f=copy.deepcopy(completed);f.feed()
