@@ -262,6 +262,11 @@ class R3Node final:public rclcpp::Node {
   const auto nav_transport=declare_parameter<std::string>("navigation_state_transport","json",immutable);
   if(nav_transport!="json"&&nav_transport!="typed")throw std::runtime_error("invalid navigation_state_transport");
   navigation_readiness_topic_=nav_transport=="typed"?"/go2/mission/readiness_typed":"/go2/mission/readiness";
+  // Only the FAR bridge configured for validated room goals publishes this envelope.
+  if(operation==OperationProfile::MAP_NAVIGATION) {
+   if(nav_transport!="typed")throw std::runtime_error("map_navigation requires typed readiness");
+   navigation_readiness_topic_="/go2/room/readiness_typed";
+  }
   if(nav_transport=="typed") {
    typed_readiness_sub_=create_subscription<go2_navigation_interfaces::msg::NavigationReadiness>(navigation_readiness_topic_,rclcpp::QoS(1),[this](go2_navigation_interfaces::msg::NavigationReadiness::ConstSharedPtr m){
     ControlLock lock(mutex_,control_latency_.get(),__LINE__);

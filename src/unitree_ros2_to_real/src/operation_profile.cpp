@@ -6,7 +6,7 @@
 #include <array>
 #include <stdexcept>
 namespace sim2real {
-namespace {constexpr std::array<const char*,4> names{"read_only","remote_rl","full_navigation_mission","christmas"};}
+namespace {constexpr std::array<const char*,5> names{"read_only","remote_rl","full_navigation_mission","christmas","map_navigation"};}
 /**
  * @brief Return the stable profile label, rejecting an out-of-range profile enum.
  * @param[in] p P value in the representation given by `OperationProfile p`.
@@ -24,7 +24,8 @@ OperationProfile ParseOperationProfile(std::string_view s){
  if(s=="remote_rl")return OperationProfile::REMOTE_RL;
  if(s=="full_navigation_mission")return OperationProfile::FULL_NAVIGATION_MISSION;
  if(s=="christmas")return OperationProfile::CHRISTMAS;
- throw std::invalid_argument("Expected remote_rl, full_navigation_mission or christmas: "+std::string(s));
+ if(s=="map_navigation")return OperationProfile::MAP_NAVIGATION;
+ throw std::invalid_argument("Expected remote_rl, full_navigation_mission, map_navigation or christmas: "+std::string(s));
 }
 /**
  * @brief Return the configured command-source label, rejecting unknown enum values.
@@ -50,6 +51,10 @@ OperationCapabilities ResolveOperationCapabilities(OperationProfile p){Operation
   return c;
  }
  c.command_source=CommandSource::NAVIGATION;
+ if(p==OperationProfile::MAP_NAVIGATION){
+  c.allow_navigation_commands=c.require_navigation_ready=true;
+  return c;
+ }
  c.allow_navigation_commands=c.require_navigation_ready=c.allow_arm_motion=c.require_perception_ready=true;
  return c;
 }

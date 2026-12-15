@@ -8,7 +8,7 @@ namespace sim2real {
 /**
  * @brief Operation profile states and diagnostic values.
  */
-enum class OperationProfile { READ_ONLY, REMOTE_RL, FULL_NAVIGATION_MISSION, CHRISTMAS };
+enum class OperationProfile { READ_ONLY, REMOTE_RL, FULL_NAVIGATION_MISSION, CHRISTMAS, MAP_NAVIGATION };
 /**
  * @brief Command source states and diagnostic values.
  */

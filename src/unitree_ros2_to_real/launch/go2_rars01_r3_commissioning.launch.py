@@ -7,7 +7,7 @@ from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, Envi
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare, FindPackagePrefix
 
-PROFILES = ('remote_rl', 'full_navigation_mission', 'christmas')
+PROFILES = ('remote_rl', 'full_navigation_mission', 'christmas', 'map_navigation')
 
 ## @brief Interpret the supported launch boolean spellings true/1 without accepting arbitrary truthy
 #   strings.
