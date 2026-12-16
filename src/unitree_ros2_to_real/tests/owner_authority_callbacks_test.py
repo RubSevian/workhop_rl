@@ -3,12 +3,17 @@
 """Compile actual owner callback bodies; no ROS node or serial device is opened."""
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).parents[1]/'scripts'))
+from mission.status_codec import decode_status
 
 
 ## @brief Verify that replayed status preserves lease but invalid new status revokes.
 def test_replayed_status_preserves_lease_but_invalid_new_status_revokes():
     source = (Path(__file__).parents[1]/'src/rars_r3_owner.cpp').read_text()
+    session_field = next(line for line in source.splitlines() if '<<YAML::Key<<"controller_session_id"' in line)
     callbacks = []
     for name in ('r3', 'nav', 'health'):
         start = source.index(name+'_sub_=create_subscription')
@@ -20,6 +25,7 @@ def test_replayed_status_preserves_lease_but_invalid_new_status_revokes():
     assert poll.index('ConsumePendingAuthority();') < poll.index('Authority(ArmClock::now())')
     code = r'''
 #include <yaml-cpp/yaml.h>
+#include <iostream>
 #include <chrono>
 #include <array>
 #include <string>
@@ -42,6 +48,7 @@ struct Mission{
  bool held_home=false;
  void Cancel(Status,const char*){}
  bool CompletedHomeHoldAllowed(const std::string&){return false;}
+ bool CompletedBoxHoldAllowed(Status){return false;}
  bool ReturnNavigationHoldAllowed(const std::string& phase,Status,double){return held_home&&phase=="RETURN_NAVIGATING";}
 };
 struct Scan{void Reset(){}};
@@ -61,6 +68,7 @@ struct Subscription {
 int main(){
 Home home;auto home_=&home;Mission mission;auto mission_=&mission;Scan scan_home_reference_;
 bool r3_authority_=false,r3_return_hold_=false,r3_planned_disable_ready_=false,r3_active_=false,r3_stopping_=false,r3_home_phase_allowed_=false;
+bool christmas_=false,r3_christmas_hold_=false;
 bool nav_ready_=false,health_ready_=false,health_manipulating_=false;
 const char* authority_reason_="NOT_EVALUATED";std::array<int,3> authority_publishers_{{-1,-1,-1}};
 ArmTime r3_stamp_{},nav_stamp_{},health_stamp_{},health_callback_stamp_{};
@@ -156,11 +164,17 @@ health_sub_.reset();consume_pending(); // Also safe in the non-mission mode.
 r3_stamp_=ArmTime{};
 // The RL owner has no MissionStream. Changing controller sessions must be safe.
 mission_=nullptr;
-const std::string lying=R"({observed_ns: 2000000000, navigation_session_id: '', controller_session_id: remote,
+const std::string lying=R"({observed_ns: 2000000000, navigation_session_id: '', controller_session_id: "74145207104",
  state: SYSTEM_HOLD, phase: LIE_DOWN_HOLD, fault_latched: false,
  output_enabled: false, output_stop_confirmed: true, lowcmd_lease_present: false,
  passive_sequence_complete: true, motion_command: [0,0,0], operation_profile: remote_rl})";
 send(r3,lying);assert(r3_planned_disable_ready_&&!r3_authority_);
+// The mode manager compares this echoed ID with the original string after decoding.
+YAML::Emitter status;
+status<<YAML::Flow<<YAML::BeginMap
+''' + session_field + r'''
+ <<YAML::EndMap;
+std::cout<<status.c_str();
 auto ns=2000000000LL;
 for(const auto& field:{"output_enabled","output_stop_confirmed","lowcmd_lease_present","passive_sequence_complete","fault_latched"}){
  auto bad=YAML::Load(lying);bad["observed_ns"]=++ns;bad[field]=!bad[field].as<bool>();
@@ -180,7 +194,8 @@ send(r3,YAML::Dump(pd));assert(!r3_planned_disable_ready_);
         cpp=Path(directory)/'callbacks.cpp';binary=Path(directory)/'callbacks'
         cpp.write_text(code)
         subprocess.run(['g++','-std=c++17','-I',str(Path(__file__).parents[1]/'include'),str(cpp),'-lyaml-cpp','-o',str(binary)],check=True)
-        subprocess.run([str(binary)],check=True)
+        wire = subprocess.check_output([str(binary)], text=True)
+        assert decode_status(wire)['controller_session_id'] == '74145207104', wire
 
 
 ## @brief Verify that planned disable service rechecks freshness home and unique controller.

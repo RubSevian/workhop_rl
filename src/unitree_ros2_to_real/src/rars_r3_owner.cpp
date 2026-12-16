@@ -727,7 +727,8 @@ class ArmOwner final:public rclcpp::Node {
    <<YAML::Key<<"planned_disable_attempted"<<YAML::Value<<home_->planned_disable_attempted()
    <<YAML::Key<<"planned_disable_sent"<<YAML::Value<<home_->planned_disable_accepted()
    <<YAML::Key<<"planned_disable_physically_confirmed"<<YAML::Value<<home_->planned_disable_physically_confirmed()
-   <<YAML::Key<<"controller_session_id"<<YAML::Value<<r3_session_
+   // Match R3's string type even when the session ID contains only digits.
+   <<YAML::Key<<"controller_session_id"<<YAML::Value<<YAML::DoubleQuoted<<r3_session_<<YAML::Auto
    <<YAML::Key<<"home_requested"<<YAML::Value<<home_requested_
    <<YAML::Key<<"grasp_assessment"<<YAML::Value<<(mission_?mission_->assessment().state():"UNKNOWN")
    <<YAML::Key<<"grasp_assessment_reason"<<YAML::Value<<(mission_?mission_->assessment().reason():"NO_MISSION")
